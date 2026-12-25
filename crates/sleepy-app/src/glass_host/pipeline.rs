@@ -514,7 +514,7 @@ fn build_pipeline(
 /// (初始化路径一次性,非每帧)。wgpu 原生端 future 由 device.poll 驱动完成。
 fn poll_scope(device: &wgpu::Device, scope: wgpu::ErrorScopeGuard) -> Option<wgpu::Error> {
     let result = Arc::new(Mutex::new(None));
-    let mut fut = Box::pin(scope.pop());
+    let mut fut = std::pin::pin!(scope.pop());
     use std::future::Future as _;
     let waker = std::task::Waker::noop();
     let mut cx = std::task::Context::from_waker(waker);
