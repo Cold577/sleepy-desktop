@@ -23,6 +23,16 @@
 
 crates/sleepy-app/src/screens/mine/assets/** text eol=lf
 
+#   - crates/sleepy-jw/assets/schools.json 同理被 shared_catalog.rs 的
+#     vendored_asset_is_byte_identical_to_the_reference_file sha256 verbatim
+#     锁测试逐字节比对。2026-12-19 windows-latest CI 跑 feat/desktop-port 首次
+#     暴露: 本机(LF)sha256=9aa15935...与 windows 检出(CRLF)sha256=448810cf...
+#     不符, 根因与上面同一模式(该文件未被任何 .gitattributes 规则覆盖, 走了
+#     windows-latest 默认 core.autocrlf 转换)。只锁这一个被 sha256 测试点名的
+#     文件, 不扩大到整个 assets/third_party(那批文件的测试走 lf_sha256
+#     自归一化, 本就不受换行转换影响, 没有证据表明它们也受影响)。
+crates/sleepy-jw/assets/schools.json text eol=lf
+
 # 显式保护: 以下目录是跨平台字节级 verbatim fixture, 任何 git 换行符改写都可能
 # 悄悄破坏测试数据, 一律按二进制对待 (不参与 text 属性探测/转换/diff)。
 tests/fixtures/** -text
