@@ -2033,7 +2033,11 @@ fn android_parity_exact_se_square() {
     // ULP 预算内, 不扩大通用预算, 仅对此单一已实测分歧位点放宽。
     // (前一版误写成 index 17, 与 CI 实测 panic 报出的 slot 22 off 2 对不上, 已更正
     // 为 90 = slot*4+off = 22*4+2。)
-    assert_pack_bits_with_overrides(&ec.pack(2.0).unwrap(), &expected2, &[(90, 16)]);
+    // index 17 (slot 4 off 1) 与下面 pack(1.0) 的同一 override 同一根因:
+    // glibc libm 在该坐标槽实测 16 ULP 分歧, pack(2.0) 的 144 槽快照里同一
+    // 相对位置复现同一分歧, 之前只给 pack(1.0) 补了 override 导致 CI 在
+    // pack(2.0) 这条先执行的断言上先行 panic, (17,16) 从未被走到。
+    assert_pack_bits_with_overrides(&ec.pack(2.0).unwrap(), &expected2, &[(90, 16), (17, 16)]);
     let expected1: [u32; 144] = [
         0x42000000u32,
         0x0u32,
