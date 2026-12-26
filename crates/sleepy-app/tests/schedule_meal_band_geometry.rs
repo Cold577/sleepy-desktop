@@ -236,7 +236,13 @@ fn meal_bands_are_not_filled() {
             .fills
             .iter()
             .copied()
-            .filter(|r| r.top() > snap.origin.y + 0.5 && r.width() > snap.col_w + 0.5)
+            // 时间列节次卡(CourseTableView.kt:1663 surfaceContainerLow)宽于单列但住在时间列内,
+            // 不是跨列通栏, 先排除; 只看伸进日列区的填充。
+            .filter(|r| {
+                r.top() > snap.origin.y + 0.5
+                    && r.width() > snap.col_w + 0.5
+                    && r.right() > snap.origin.x + snap.time_w + 0.5
+            })
             .collect();
         if !banded.is_empty() {
             failures.push(format!("{label}: {} 块通栏填充 {banded:.1?}", banded.len()));
