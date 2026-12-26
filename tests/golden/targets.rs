@@ -1112,7 +1112,7 @@ pub fn capture_target_to_png(
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = {
-        let fut = Box::pin(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        let mut fut = std::pin::pin!(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::LowPower,
             force_fallback_adapter: false,
             compatible_surface: None,
@@ -1121,7 +1121,6 @@ pub fn capture_target_to_png(
         use std::future::Future as _;
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
-        let mut fut = fut;
         loop {
             if let std::task::Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
                 break v.map_err(|e| format!("adapter: {e}"))?;
@@ -1266,7 +1265,7 @@ fn block_on_device_request(
     adapter: &wgpu::Adapter,
 ) -> Result<(wgpu::Device, wgpu::Queue), String> {
     use std::future::Future as _;
-    let mut fut = Box::pin(adapter.request_device(&wgpu::DeviceDescriptor {
+    let mut fut = std::pin::pin!(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("golden-device"),
         ..Default::default()
     }));
