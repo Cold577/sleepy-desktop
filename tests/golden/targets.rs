@@ -913,11 +913,17 @@ fn paint_widget_frame(
     if long_names {
         // 竖排极矮卡夹具: 长课名触发贪心截断/首字缩放 (fit_vertical_name
         // 的极端矮卡分支), 数据确定性不变 (固定覆盖首两门)。
+        // 审计发现(parity_audit/report.md 7.5): vert_small(110x110) 与
+        // 普通 small(110x110) 同尺寸, 原替换名「高等数学（下）...」首字
+        // 仍是「高」, 与未替换前的「高等数学A」同首字; fit_vertical_name
+        // 矮卡兜底分支(:832-841)只画首字缩放, 极矮卡下两者渲染出同一个
+        // 字形, 导致整张截图逐字节相同。这里换成首字与原名不同的替换名,
+        // 让矮卡兜底分支也能在截图上体现差异, 不改渲染代码也不改场景表。
         for c in courses.iter_mut().take(2) {
             c.course_name = if c.id == 1 {
-                "高等数学（下）Advanced Mathematics II".to_string()
+                "综合素养与创新实践（高等数学先修）Advanced Practice".to_string()
             } else {
-                "线性代数与空间解析几何提高课程".to_string()
+                "跨学科项目研讨与线性代数应用提高课程".to_string()
             };
         }
     }

@@ -21,7 +21,11 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime};
 use egui::{Color32, FontFamily, Painter};
 
 use sleepy_core::model::Course;
-use sleepy_core::prefs::keys::{KEY_HOLIDAY_STYLE, KEY_SHOW_DATE};
+use sleepy_core::prefs::keys::{
+    KEY_HOLIDAY_STYLE, KEY_PERIOD_HEADER_HANGING, KEY_PERIOD_HEADER_LAYOUT,
+    KEY_PERIOD_HEADER_SHOW_X, KEY_PERIOD_HEADER_STYLE, KEY_PERIOD_HEADER_TIME_ALIGNMENT,
+    KEY_SHOW_DATE,
+};
 use sleepy_glass::vertical::fit::{
     day_avail_width, unified_char_size, CardBudget, Measure, NameBudget,
 };
@@ -267,6 +271,122 @@ fn paint_widget_dash_time_text(
         egui::pos2(center_x + dash_half, baseline_y - end_ascent),
         end_galley,
         color,
+    );
+}
+
+/// 三行式节次表头卡(WeekGridWidgetProvider.kt:596-647 对应 three_line 分支): 固定时间列宽
+/// time_w 内, 用自适应字号(LayoutModel.kt:172-211 adaptive_font_compute)与悬挂排布
+/// (LayoutModel.kt:53-62 solve_placement)画「开始时间/节次标签/结束时间」三行, 卡底
+/// surfaceContainerLow 圆角 8dp(:600-602), 卡宽贴合元素矩形、轨道内居中(:596-597)。
+/// 行高取各自 galley 渲染高度(对位安卓 Paint.FontMetrics descent-ascent 的等效量, 本文件
+/// 统一走 galley 几何, 不借 FontMetrics)。
+#[allow(clippy::too_many_arguments)]
+fn paint_widget_period_header_three_line(
+    painter: &Painter,
+    slot: &sleepy_core::time_table::TimeSlot,
+    center_x: f32,
+    row_y: f32,
+    slot_h: f32,
+    time_w: f32,
+    header_style: &str,
+    header_hanging: f32,
+    header_show_x: bool,
+    label_color: Color32,
+    time_color: Color32,
+    card_bg: Color32,
+    dp: impl Fn(f32) -> f32,
+) {
+    use crate::render::measure::{PainterMeasurer, TextMeasurer};
+    use crate::screens::schedule::header::{
+        adaptive_font_compute, header_label_text, solve_placement, PeriodHeaderMetrics,
+        BASE_LABEL_SP, BASE_TIME_SP, PERIOD_HEADER_CARD_PAD_DP,
+    };
+    let is_single_node = slot.node_start == slot.node_end;
+    let show_x = header_show_x && is_single_node;
+    let label = header_label_text(slot.node_start, slot.node_end, header_style, header_show_x);
+    let time_m = PainterMeasurer::new(painter, FontFamily::Proportional);
+    let label_m = PainterMeasurer::new(painter, crate::theme::fonts::bold_family());
+    let card_pad = dp(PERIOD_HEADER_CARD_PAD_DP);
+    let card_inner_w = (time_w - 2.0 * card_pad).max(1.0);
+    let card_inner_h = (slot_h - 2.0 * card_pad).max(1.0);
+    // 第一遍: 基础字号(11/12sp 对位, 本文件以 dp 为同一单位域直译)实测墨迹宽, 喂自适应算法
+    // (WeekGridWidgetProvider.kt:619-630 baseTimeSize/baseLabelSize 同一流程)。
+    let base_start_w = time_m.text_width(&slot.display_start, BASE_TIME_SP);
+    let base_end_w = time_m.text_width(&slot.display_end, BASE_TIME_SP);
+    let base_label_w = label_m.text_width(&label, BASE_LABEL_SP);
+    let base_metrics = PeriodHeaderMetrics {
+        start_width: base_start_w,
+        end_width: base_end_w,
+        label_width: base_label_w,
+        show_x,
+    };
+    let adaptive = adaptive_font_compute(
+        card_inner_w,
+        card_inner_h,
+        base_metrics.ink_width(header_hanging),
+        base_metrics.time_max(),
+        base_label_w,
+    );
+    // 第二遍: 按自适应字号二次实测, 得到绘制阶段真正使用的宽度/行高
+    // (WeekGridWidgetProvider.kt:639-656 同一注释: 测量与绘制须用同一组字号)。
+    let start_w = time_m.text_width(&slot.display_start, adaptive.time_size);
+    let end_w = time_m.text_width(&slot.display_end, adaptive.time_size);
+    let label_w = label_m.text_width(&label, adaptive.label_size);
+    let metrics = PeriodHeaderMetrics {
+        start_width: start_w,
+        end_width: end_w,
+        label_width: label_w,
+        show_x,
+    };
+    let placement = solve_placement(&metrics, header_hanging);
+    let card_w = (placement.content_width + 2.0 * card_pad).max(1.0);
+    let card_h = slot_h.max(1.0);
+    let card_left = center_x - card_w / 2.0;
+    let card_rect = egui::Rect::from_min_size(
+        egui::pos2(card_left, row_y),
+        egui::vec2(card_w, card_h),
+    );
+    painter.rect_filled(card_rect, dp(8.0), card_bg);
+    let base_x = card_left + card_pad;
+    let (start_galley, _) = widget_text_galley(
+        painter,
+        &slot.display_start,
+        adaptive.time_size,
+        FontFamily::Proportional,
+        time_color,
+    );
+    let (label_galley, _) = widget_text_galley(
+        painter,
+        &label,
+        adaptive.label_size,
+        crate::theme::fonts::bold_family(),
+        label_color,
+    );
+    let (end_galley, _) = widget_text_galley(
+        painter,
+        &slot.display_end,
+        adaptive.time_size,
+        FontFamily::Proportional,
+        time_color,
+    );
+    let time_row_h = start_galley.size().y;
+    let label_row_h = label_galley.size().y;
+    let content_h = time_row_h + label_row_h + end_galley.size().y;
+    let content_top = card_rect.top() + (card_h - content_h).max(0.0) / 2.0;
+    painter.galley(
+        egui::pos2(base_x + placement.time_base_left, content_top),
+        start_galley,
+        time_color,
+    );
+    painter.galley(
+        egui::pos2(base_x + placement.label_left, content_top + time_row_h),
+        label_galley,
+        label_color,
+    );
+    painter.galley(
+        egui::pos2(base_x + placement.time_base_left, content_top + time_row_h + label_row_h),
+        end_galley,
+        time_color,
     );
 }
 
@@ -1547,18 +1667,51 @@ fn paint_week_grid_compact(
     }
 
     // 时间列节次标签(WeekGridWidgetProvider.kt:538-542、:642-669): 逐节 1..=maxNode, 中线
-    // x + timeW / 2, 行顶与课卡同用 week_grid_row_top_px, 行高 slotH(:400)。桌面宿主与夹具不读
-    // 节次表头偏好, 只用默认值(legacy 布局、dash 对齐, prefs/store.rs:1133-1204), 所以这里只译
-    // legacy 分支: 节次数字加 dash 三段时间; three_line 布局与 center 对齐未接, 记在报告已知事项。
+    // x + timeW / 2, 行顶与课卡同用 week_grid_row_top_px, 行高 slotH(:400)。六项节次表头偏好
+    // 现与安卓同源读取(AppPrefs.kt:941-996 归一, prefs/store.rs:1133-1204 对位);
+    // widgetHeaderLayout=="three_line" 走三行卡(:596-647), 否则 legacy 两行(:648-669),
+    // legacy 下再按 widgetHeaderTimeAlignment 选 dash(:650-658)或 center(:659-661)。
     let slots = sleepy_core::time_table::time_slots_for(
         data.days.first().map_or("", |d| d.time_json.as_str()),
     );
     let label_x = rect.left() + outer_pad + time_w / 2.0;
     let node_color = crate::widgets::scheme_host::argb_to_color32(header_colors.fg_on_surface);
     let time_color = crate::widgets::scheme_host::argb_to_color32(header_colors.fg_on_surface_var);
+    let header_layout = crate::screens::schedule::header::normalize_header_layout(
+        &prefs.get_string(KEY_PERIOD_HEADER_LAYOUT, "legacy"),
+    );
+    let header_style = prefs.get_string(KEY_PERIOD_HEADER_STYLE, "arabic");
+    let header_hanging = crate::screens::schedule::header::clamp_hanging(
+        prefs.get_float(KEY_PERIOD_HEADER_HANGING, 0.0),
+    );
+    let header_show_x = prefs.get_bool(KEY_PERIOD_HEADER_SHOW_X, false);
+    let header_time_alignment = crate::screens::schedule::header::normalize_time_alignment(
+        &prefs.get_string(KEY_PERIOD_HEADER_TIME_ALIGNMENT, "dash"),
+    );
     for node in 1..=max_node {
         let row_y =
             week_grid_row_top_px(body_top, gap_h, slot_h, node - 1, break_after_rows, band_px);
+        let Some(slot) = slots.get((node - 1) as usize) else {
+            continue;
+        };
+        if header_layout == "three_line" {
+            paint_widget_period_header_three_line(
+                painter,
+                slot,
+                label_x,
+                row_y,
+                slot_h,
+                time_w,
+                &header_style,
+                header_hanging,
+                header_show_x,
+                node_color,
+                time_color,
+                scheme.surface_container_low,
+                dp,
+            );
+            continue;
+        }
         let node_size = (slot_h * 0.40).min(dp(13.0)).max(dp(8.0));
         let cy = row_y + slot_h / 2.0 + node_size * 0.35;
         paint_widget_baseline_text(
@@ -1570,20 +1723,29 @@ fn paint_week_grid_compact(
             crate::theme::fonts::bold_family(),
             node_color,
         );
-        let Some(slot) = slots.get((node - 1) as usize) else {
-            continue;
-        };
         if slot_h > dp(18.0) && !hide_time {
             let time_size = (slot_h * 0.20).min(dp(7.0)).max(dp(4.0));
-            paint_widget_dash_time_text(
-                painter,
-                &slot.display_start,
-                &slot.display_end,
-                label_x,
-                cy + time_size * 1.6,
-                time_size,
-                time_color,
-            );
+            if header_time_alignment == "center" {
+                paint_widget_baseline_text(
+                    painter,
+                    &slot.time_string(),
+                    label_x,
+                    cy + time_size * 1.6,
+                    time_size,
+                    FontFamily::Proportional,
+                    time_color,
+                );
+            } else {
+                paint_widget_dash_time_text(
+                    painter,
+                    &slot.display_start,
+                    &slot.display_end,
+                    label_x,
+                    cy + time_size * 1.6,
+                    time_size,
+                    time_color,
+                );
+            }
         }
     }
 
