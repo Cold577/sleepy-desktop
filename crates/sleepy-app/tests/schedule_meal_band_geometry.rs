@@ -197,14 +197,15 @@ fn band_spans(snap: &ScheduleGridSnapshot) -> Vec<(f32, f32)> {
         .collect()
 }
 
-/// 时间标签的文本形如 08:00。
+/// 时间标签的文本形如 08:00, 或接上节次号后的起止范围 08:00-08:45
+/// (pages.rs::show_schedule_page_dated time_text = "{display_start}-{display_end}"):
+/// 只认开头 5 个字符的 HH:MM 形状, 不要求整串长度。
 fn is_clock(text: &str) -> bool {
     let b = text.as_bytes();
-    b.len() == 5
+    b.len() >= 5
         && b[2] == b':'
-        && b.iter()
-            .enumerate()
-            .all(|(i, c)| i == 2 || c.is_ascii_digit())
+        && b[..2].iter().all(u8::is_ascii_digit)
+        && b[3..5].iter().all(u8::is_ascii_digit)
 }
 
 /// 不变量一(:1057 只在 showSeparators 打开时画线, 带区不填充): 出厂环境与留白打开时, 除整页
@@ -395,7 +396,7 @@ fn meal_band_follows_node_not_array_index() {
     for pair in clocks.windows(2) {
         let (from, to) = (&pair[0].0, &pair[1].0);
         let step = pair[1].1.top() - pair[0].1.top();
-        let expected = if from == "10:55" {
+        let expected = if from.starts_with("10:55") {
             snap.row_h + snap.meal_gap_extra
         } else {
             snap.row_h
