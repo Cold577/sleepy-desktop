@@ -10,7 +10,8 @@ use egui::epaint::PaintCallbackInfo;
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 use sleepy_glass::pipeline::decide::PipelineTier;
 use sleepy_glass::pipeline::frame::{rt_spec, RtKind};
-use sleepy_glass::pipeline::wire::{fallback_uniform_bytes, uniform_bytes};
+use sleepy_glass::pipeline::wire::{fallback_uniform_bytes, uniform_bytes, FallbackUniform};
+use sleepy_glass::shader::GlassUniforms;
 
 use super::pipeline::{create_rt, GlassHostState, RenderTarget};
 use super::plan::{CaptureRequest, CaptureRole};
@@ -191,4 +192,161 @@ pub fn seat_capture_requests() -> Vec<CaptureRequest> {
         id: SEAT_BACKDROP_ID,
         role: CaptureRole::Backdrop,
     }]
+}
+
+/// 贴底玻璃导航条背板捕获源 id: 与 dock(1..=7)、座(0x100)各自独立键域,
+/// 避免同帧 WeekNavButton 座与贴底栏背板在 GlassHostState.targets 撞键。
+pub const ATTACHED_NAV_BACKDROP_ID: u32 = 0x101;
+
+/// 背板捕获 RT 物理 px = rect_dp × density(与座/dock 同口径)。
+pub fn attached_nav_backdrop_size_px(rect_dp: egui::Rect, density: f32) -> [f32; 2] {
+    [rect_dp.width() * density, rect_dp.height() * density]
+}
+
+/// 贴底玻璃导航条单层背板执行器: 与 [`SeatFrameExecutor`] 同结构(单 RT 场景
+/// 捕获 → uniform 上传 → Full/BlurVibrancy pane 绘制), 唯一差异是 uniforms/
+/// fallback 由调用方(render::nav::glass_attached_nav_backing, role=Sheet)
+/// 预装配传入, 不在本执行器内重算座形状; 复用同一 GlassHostState/RT 管线,
+/// 不新造第二套。
+pub struct AttachedNavBackingExecutor {
+    pub ctx: egui::Context,
+    pub rect_dp: egui::Rect,
+    pub density: f32,
+    pub tier: PipelineTier,
+    pub uniforms: GlassUniforms,
+    pub fallback: FallbackUniform,
+    /// 玻璃下方内容快照(载体本地; ui 期录, prepare 读不到本帧 graphics)。
+    pub scene: Vec<egui::epaint::ClippedShape>,
+    prepared: Mutex<Option<wgpu::BindGroup>>,
+}
+
+impl AttachedNavBackingExecutor {
+    pub fn new(
+        ctx: egui::Context,
+        rect_dp: egui::Rect,
+        density: f32,
+        tier: PipelineTier,
+        uniforms: GlassUniforms,
+        fallback: FallbackUniform,
+        scene: Vec<egui::epaint::ClippedShape>,
+    ) -> Self {
+        Self {
+            ctx,
+            rect_dp,
+            density,
+            tier,
+            uniforms,
+            fallback,
+            scene,
+            prepared: Mutex::new(None),
+        }
+    }
+}
+
+impl CallbackTrait for AttachedNavBackingExecutor {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _screen: &ScreenDescriptor,
+        encoder: &mut wgpu::CommandEncoder,
+        resources: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let state = resources.get_mut::<GlassHostState>().expect(
+            "GlassHostState must be inserted into callback_resources before attached-nav frame",
+        );
+        // 单源判档(SeatFrameExecutor 同式): prepare/paint 共用 self.tier,
+        // TintOnly 由调用方走 tint_only_pane_shape 纯 CPU 色块, 不进本回调。
+        if self.tier == PipelineTier::TintOnly {
+            return Vec::new();
+        }
+        let size_px = attached_nav_backdrop_size_px(self.rect_dp, self.density);
+        let spec = rt_spec(RtKind::Backdrop, size_px);
+        let stale = state
+            .targets
+            .get(&ATTACHED_NAV_BACKDROP_ID)
+            .map(|rt: &RenderTarget| {
+                rt.texture.width() != spec.width || rt.texture.height() != spec.height
+            });
+        if stale != Some(false) {
+            state.targets.insert(
+                ATTACHED_NAV_BACKDROP_ID,
+                create_rt(device, RtKind::Backdrop, size_px, "attached-nav-capture"),
+            );
+        }
+        let ppp = self.density;
+        let primitives = self.ctx.tessellate(self.scene.clone(), ppp);
+        let screen = ScreenDescriptor {
+            size_in_pixels: [size_px[0].ceil() as u32, size_px[1].ceil() as u32],
+            pixels_per_point: ppp,
+        };
+        let extra = state
+            .render_capture(
+                device,
+                queue,
+                encoder,
+                ATTACHED_NAV_BACKDROP_ID,
+                &primitives,
+                &screen,
+            )
+            .unwrap_or_else(|e| {
+                panic!("attached-nav capture {ATTACHED_NAV_BACKDROP_ID} unresolved: {e:?}")
+            });
+        let bytes = match self.tier {
+            PipelineTier::Full => uniform_bytes(&self.uniforms).to_vec(),
+            PipelineTier::BlurVibrancy => fallback_uniform_bytes(&self.fallback).to_vec(),
+            PipelineTier::TintOnly => return extra,
+        };
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("attached-nav-uniform"),
+            size: bytes.len() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&buffer, 0, &bytes);
+        let view = state.targets[&ATTACHED_NAV_BACKDROP_ID].view.clone();
+        let bg = state.pipeline.bind_group(device, &buffer, &view);
+        *self.prepared.lock().unwrap() = Some(bg);
+        extra
+    }
+
+    fn paint(
+        &self,
+        info: PaintCallbackInfo,
+        render_pass: &mut wgpu::RenderPass<'static>,
+        resources: &CallbackResources,
+    ) {
+        let state = resources
+            .get::<GlassHostState>()
+            .expect("GlassHostState must be inserted before attached-nav frame paint");
+        if self.tier == PipelineTier::TintOnly {
+            return;
+        }
+        let vp = info.viewport_in_pixels();
+        let viewport = [
+            vp.left_px as f32,
+            vp.top_px as f32,
+            vp.width_px as f32,
+            vp.height_px as f32,
+        ];
+        let guard = self.prepared.lock().unwrap();
+        let bg = guard
+            .as_ref()
+            .expect("attached-nav frame paint before prepare produced a bind group");
+        let pipeline = match self.tier {
+            PipelineTier::Full => &state.pipeline.glass_pipeline,
+            PipelineTier::BlurVibrancy => &state.pipeline.fallback_pipeline,
+            PipelineTier::TintOnly => unreachable!("TintOnly returned above"),
+        };
+        let p = pipeline.as_ref().unwrap_or_else(|| {
+            panic!(
+                "tier {:?} selected but matching pipeline missing",
+                self.tier
+            )
+        });
+        render_pass.set_viewport(viewport[0], viewport[1], viewport[2], viewport[3], 0.0, 1.0);
+        render_pass.set_pipeline(p);
+        render_pass.set_bind_group(0, bg, &[]);
+        render_pass.draw(0..3, 0..1);
+    }
 }

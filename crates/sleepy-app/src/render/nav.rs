@@ -335,7 +335,33 @@ pub fn show_bottom_nav(
         NavForm::GlassDock | NavForm::GlassAttachedNavigationBar => {
             if glass_pipeline_available(style.tier) {
                 // Full/BlurVibrancy: 光学 pane 由 glass_host callback 绘制,
-                // 本层不铺底色(callback 采样背景)。
+                // 本层不铺底色(callback 采样背景)。GlassDock 自身载体/四层
+                // callback 由 show_glass_dock 接线(下方); 贴底玻璃导航条无
+                // 等价载体, 在此补单层背板 callback(scene 须在本栏自身元素
+                // 绘制前录, 故贴在 match 分支里、nav_item 循环之前)。
+                if form == NavForm::GlassAttachedNavigationBar {
+                    let density = ui.ctx().pixels_per_point();
+                    let dark = ui.ctx().global_style().visuals.dark_mode;
+                    let tier = style.tier.expect("glass_pipeline_available gate");
+                    let backing = glass_attached_nav_backing(rect, dark, density, tier);
+                    let scene = crate::glass_host::dock_frame::scene_capture_shapes(
+                        ui.ctx(),
+                        &[ui.layer_id()],
+                        backing.rect_dp.min,
+                    );
+                    let executor = crate::glass_host::seat_frame::AttachedNavBackingExecutor::new(
+                        ui.ctx().clone(),
+                        backing.rect_dp,
+                        density,
+                        tier,
+                        backing.uniforms,
+                        backing.fallback,
+                        scene,
+                    );
+                    ui.painter().add(egui::epaint::Shape::Callback(
+                        egui_wgpu::Callback::new_paint_callback(backing.rect_dp, executor),
+                    ));
+                }
             } else {
                 // 管线失败降级同分支经典形态(nav.rs:52-60 已锁), 由
                 // decide_nav_form 保证走不到这里; 保险铺承载色不黑屏。
@@ -727,7 +753,8 @@ use sleepy_glass::contour::{
     kotlin_max_f32, kotlin_min_f32, DockPlatterShape, LiquidGlassCornerRadii,
 };
 use sleepy_glass::material::{
-    Color as GlassColor, ColorScheme as GlassColorScheme, LiquidGlassGlow, LiquidGlassStyle,
+    Color as GlassColor, ColorScheme as GlassColorScheme, LiquidGlassGlow, LiquidGlassRim,
+    LiquidGlassStyle,
 };
 use sleepy_glass::physics::dock::{self, DockLayout, BAR_HEIGHT, BAR_PADDING};
 use sleepy_glass::pipeline::atlas::{self, HazeAtlas};
@@ -1156,6 +1183,112 @@ pub fn glass_control_seat(
         tier,
     );
     GlassControlSeat { uniforms, fallback }
+}
+
+/// 贴底玻璃导航条光学背板装配(GlassAttachedNavigationBar.kt:28-52): 对位
+/// Box(matchParentSize + padding(horizontal=8dp)).glassControl(shape=
+/// NativeGlassSheetTopSectionShape, enabled=false, registerPane=false,
+/// role=Sheet)。role=Sheet 材质(GlassControlModifier.kt:136/147): 深色沿用
+/// LiquidGlassStyle.sheet(dark) 原值, 浅色覆写 blur=10.0; rim 恒为
+/// LiquidGlassRim.sheet()(:147)。形状取 GlassOverlays.kt:413-420
+/// NativeGlassSheetTopSectionShape(topStart/topEnd=36dp 承 NativeGlassSheetShape,
+/// bottomStart/bottomEnd=0dp 裁平)。本控件不接手势(enabled=false)、不进全局
+/// pane 登记表(registerPane=false), 只装配单层背板 uniforms, 光学管线仍是
+/// assemble_full_pane_uniforms + fallback_uniform 单点(glass_control_seat 同式),
+/// 不新造第二套。
+pub const ATTACHED_NAV_BACKING_TOP_RADIUS_DP: f32 = 36.0;
+pub const ATTACHED_NAV_BACKING_HORIZONTAL_INSET_DP: f32 = 8.0;
+
+pub struct AttachedNavBacking {
+    /// 背板实际矩形(= bar_rect 左右各收 8dp, 上下不收)。
+    pub rect_dp: Rect,
+    pub uniforms: GlassUniforms,
+    pub fallback: FallbackUniform,
+}
+
+/// bar_rect: 宿主已按 inset 分配的贴底栏载体矩形(= show_bottom_nav 的 rect,
+/// 与经典 NavigationBar modifier.fillMaxWidth() 同口径, 不含阴影房)。
+pub fn glass_attached_nav_backing(
+    bar_rect: Rect,
+    dark: bool,
+    density: f32,
+    tier: PipelineTier,
+) -> AttachedNavBacking {
+    let rect = bar_rect.shrink2(Vec2::new(ATTACHED_NAV_BACKING_HORIZONTAL_INSET_DP, 0.0));
+    let size_dp = [rect.width(), rect.height()];
+    let base_style = LiquidGlassStyle::sheet(dark);
+    let style = if dark {
+        base_style
+    } else {
+        LiquidGlassStyle {
+            blur: 10.0,
+            ..base_style
+        }
+    };
+    let rim = LiquidGlassRim::sheet();
+    let d = density;
+    let origin = [0.0, 0.0];
+    let atlas_size = [size_dp[0] * d, size_dp[1] * d];
+    let corners = LiquidGlassCornerRadii::from_dp([
+        ATTACHED_NAV_BACKING_TOP_RADIUS_DP,
+        ATTACHED_NAV_BACKING_TOP_RADIUS_DP,
+        0.0,
+        0.0,
+    ]);
+    let sampling = atlas::sampling(
+        origin,
+        d,
+        Rect2::new(0.0, 0.0, atlas_size[0], atlas_size[1]),
+    );
+    let head = HeadInput {
+        size_dp,
+        origin_px: origin,
+        density: d,
+        stretch: 1.0,
+        atlas_size_px: atlas_size,
+        sampling,
+        haze_sampling: None,
+        held_frost_texel_px: 0.0,
+        frost_radius_sampling: false,
+        veil: [0.0; 4],
+        corners_dp: corners.as_array(),
+        circular_corners: false,
+    };
+    let contour = ContourInput {
+        size_dp,
+        corners,
+        glow: LiquidGlassGlow::NONE,
+        density: d,
+        outline: None,
+        dual_contours: None,
+        goo: None,
+        rim: Some(&rim),
+        exact_contours: None,
+        cached_outline_profile: None,
+        tolerance: 0.01,
+    };
+    let uniforms = assemble_full_pane_uniforms(&head, &contour, &style);
+    let tint = style.tint;
+    let fallback = fallback_uniform(
+        &FallbackInput {
+            origin_px: origin,
+            density: d,
+            sampling,
+            atlas_size_px: atlas_size,
+            pane_size_dp: size_dp,
+            tint: [tint.r, tint.g, tint.b, tint.a],
+            corners_dp: corners.as_array(),
+            // GlassControlModifier Sheet 角色不走 tinted 分支, 发丝按材质
+            // hairline_side_or_hairline 单点(glass_control_seat 同式)。
+            border: [0.0, 0.0, 0.0, style.hairline_side_or_hairline() as f32],
+        },
+        tier,
+    );
+    AttachedNavBacking {
+        rect_dp: rect,
+        uniforms,
+        fallback,
+    }
 }
 
 /// 四层装配单点。platter(pill/standard)→lens→lensContent, 深度 0/1/2。
