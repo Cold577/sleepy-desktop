@@ -290,13 +290,13 @@ fn time_column_width_follows_period_header_prefs() {
 
 /// 节次卡绘制(SingleTimeHeadCell CourseTableView.kt:1643-1697; PeriodHeaderCellContent.kt):
 /// 无头跑一帧, 收集 (文本, 字号, 色) 与填充矩形。返回 (快照, 文本, 填充)。
-fn paint_rect_and_text(
-    env: &SchedulePageEnv,
-) -> (
+type PaintedHeader = (
     ScheduleGridSnapshot,
     Vec<(String, f32, Color32)>,
     Vec<(Rect, u8, Color32)>,
-) {
+);
+
+fn paint_rect_and_text(env: &SchedulePageEnv) -> PaintedHeader {
     let ctx = Context::default();
     install_fonts(&ctx);
     let scheme = light_scheme();
