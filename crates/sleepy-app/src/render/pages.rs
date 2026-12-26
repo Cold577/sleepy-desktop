@@ -786,8 +786,18 @@ pub fn show_schedule_page_dated(
     let painter = ui.painter();
     // 网格底色(基线 CourseTableView.kt:406 外层 Box、:1019 内层 Column 都是
     // background(surfaceContainerHigh)): 没有卡片与日头的地方, 包括长课间带, 露出这个颜色。
-    // 圆角仍为 0, 安卓 :395 gridBgShape(shapes.large)的圆角没有跟进。
-    painter.rect_filled(rect, 0.0, scheme.surface_container_high);
+    // 圆角补齐(:395 gridBgShape = shapes.large = 16dp 固定值, 不随 scale/cornerRatio
+    // 变化, 见 grid.rs::GRID_BG_CORNER_DP 注记): 背景按该圆角填充; 另设裁剪矩形
+    // 挡住内容溢出容器边界(:404 .clip(gridBgShape) 的直角近似 — egui 画笔裁剪矩形
+    // 不支持圆角裁剪, 只能按外框矩形裁, 四角仍是方角, 记此限制不再深挖)。
+    painter.rect_filled(
+        rect,
+        crate::screens::schedule::grid::GRID_BG_CORNER_DP,
+        scheme.surface_container_high,
+    );
+    // with_clip_rect 返回新 Painter(与调用方原裁剪区取交集), 后续本函数体内对
+    // painter 的引用都走这个收窄后的拷贝(line 1035 SpannedCard 已有同款先例)。
+    let painter = &painter.with_clip_rect(rect);
     let body_left = rect.left() + pad;
     let body_top = rect.top() + pad;
 

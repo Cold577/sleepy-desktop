@@ -727,6 +727,12 @@ pub fn grid_day_head_has_date(show_date: bool, start_date: &str) -> bool {
     show_date && !start_date.trim().is_empty()
 }
 
+/// 网格外框圆角(:395 gridBgShape = SleepyTheme.shapes.large, Theme.kt:344
+/// large = RoundedCornerShape(16.dp)): 固定主题值, Kotlin 字面量没有 "* scale"
+/// 项, 与日头/课卡圆角(都显式乘 scale×cornerRatio)不同源, 不随网格缩放或圆角比例
+/// 偏好改变。
+pub const GRID_BG_CORNER_DP: f32 = 16.0;
+
 /// GridCourseNameLayoutTest 契约: 每行字数 = floor(width/charWidth), 下限 1。
 pub fn chars_per_line(width_px: f32, character_width_px: f32) -> i32 {
     ((width_px / character_width_px) as i32).max(1)
@@ -790,5 +796,17 @@ mod grid_day_head_has_date_tests {
         assert!(!grid_day_head_has_date(false, "2026-09-01"), "开关关闭即退回旧行为");
         assert!(!grid_day_head_has_date(true, ""), "锚日空串视为无效");
         assert!(!grid_day_head_has_date(true, "   "), "锚日全空白视为无效");
+    }
+}
+
+#[cfg(test)]
+mod grid_bg_corner_dp_tests {
+    use super::GRID_BG_CORNER_DP;
+
+    #[test]
+    fn matches_theme_shapes_large_16dp_flat_value() {
+        // Theme.kt:344 large = RoundedCornerShape(16.dp), 字面量没有 "* scale" 项;
+        // 回归锁定这个固定值, 防止日后被误改成按 scale/cornerRatio 换算。
+        assert_eq!(16.0_f32, GRID_BG_CORNER_DP);
     }
 }
