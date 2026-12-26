@@ -13066,10 +13066,8 @@ mod app_closeout_quick_add_host {
             .current_table()
             .map(|t| t.start_date.clone())
             .unwrap_or_default();
-        let has_date = sleepy_app::screens::schedule::grid::grid_day_head_has_date(
-            env.show_date,
-            &start_date,
-        );
+        let has_date =
+            sleepy_app::screens::schedule::grid::grid_day_head_has_date(env.show_date, &start_date);
         let head = sleepy_app::screens::schedule::grid::day_head_height_dp(env.scale, has_date);
         let day_index = snap
             .sorted_days
