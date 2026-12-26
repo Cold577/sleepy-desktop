@@ -865,15 +865,73 @@ pub fn show_schedule_page_dated(
     // 时间列 + 分隔线 + 课程卡。
     let cols_left = body_left + time_w + gap_w;
     let body_y0 = body_top + head_h + gap_h;
+    // 节次卡(CellContent:180-196 dash/center 轴 + legacy_axis_x/legacy_row_offsets
+    // 决策函数, header.rs 已有, 这里接上而不重写): 每行量 label/时间墨迹宽, 按
+    // header_time_alignment 选 dash 或 center 轴, 卡宽取本函数已算好的 time_w。
+    // 三行式(three_line)悬挂字号/竖向 union fit(:325-386)不在本次范围, 仍按这套
+    // legacy 两行几何画, 与 time_w 的宽度口径(period_header_time_width_dp)一致。
+    use crate::render::measure::{PainterMeasurer, TextMeasurer};
+    use crate::screens::schedule::header::{
+        header_label_text, legacy_axis_x, legacy_row_offsets, LegacyDashRowInk, BASE_LABEL_SP,
+        BASE_TIME_SP,
+    };
+    let time_measurer = PainterMeasurer::new(painter, egui::FontFamily::Proportional);
+    let label_measurer = PainterMeasurer::new(painter, crate::theme::fonts::medium_family());
+    let time_size = BASE_TIME_SP * env.scale;
+    let label_size = BASE_LABEL_SP * env.scale;
+    let px = |w: f32| (w * env.density).ceil();
+    let center_time = env.header_time_alignment == "center";
+    let card_w_px = (time_w * env.density).max(0.0);
     for (row_index, slot) in visible.slots.iter().enumerate() {
         // 标签行顶取课程卡同一套行坐标(基线 CourseTableView.kt:1099 offset(y = yOfRows(i))):
         // 不另设游标逐行累加, 否则每行比卡片网格多走 gapH, 越往下偏得越多。
         let row_top = body_y0 + geometry.y_of_rows(row_index as f32, row_h, band);
+        if slot.is_placeholder() {
+            // 占位行(TimeTableUtils.kt:241-248): 不画节次号与时间, 只占几何位。
+            continue;
+        }
+        let label_text =
+            header_label_text(slot.node_start, slot.node_end, env.header_style, env.header_show_x);
+        if env.header_hide_time {
+            // hideTime(AppPrefs.kt:979-980, CellContent:296-303): 单行只画节次号,
+            // 居中在卡宽内; 三行守卫/缩字档位(:411-413)留给后续批, 这里先保证可读不裁字。
+            painter.text(
+                egui::pos2(body_left + time_w / 2.0, row_top + row_h / 2.0),
+                Align2::CENTER_CENTER,
+                &label_text,
+                FontId::proportional(label_size),
+                scheme.on_surface_variant,
+            );
+            continue;
+        }
+        let row_ink = LegacyDashRowInk {
+            label_px: px(label_measurer.text_width(&label_text, label_size)),
+            time_left_px: px(time_measurer.text_width(&slot.display_start, time_size)),
+            dash_px: px(time_measurer.text_width("-", time_size)),
+            time_right_px: px(time_measurer.text_width(&slot.display_end, time_size)),
+            label_height_px: 0.0,
+            time_height_px: 0.0,
+        };
+        let axis_x_px = legacy_axis_x(&row_ink, center_time, card_w_px);
+        let (label_left_px, time_left_px) = legacy_row_offsets(&row_ink, axis_x_px, center_time);
+        let label_left_dp = label_left_px / env.density;
+        let time_left_dp = time_left_px / env.density;
+        let gap = 2.0 * env.scale;
+        let total_h = label_size + gap + time_size;
+        let top = row_top + (row_h - total_h) / 2.0;
         painter.text(
-            egui::pos2(body_left, row_top + 2.0),
+            egui::pos2(body_left + label_left_dp, top),
             Align2::LEFT_TOP,
-            &slot.display_start,
-            FontId::proportional(11.0 * env.scale),
+            &label_text,
+            FontId::proportional(label_size),
+            scheme.on_surface_variant,
+        );
+        let time_text = format!("{}-{}", slot.display_start, slot.display_end);
+        painter.text(
+            egui::pos2(body_left + time_left_dp, top + label_size + gap),
+            Align2::LEFT_TOP,
+            &time_text,
+            FontId::proportional(time_size),
             scheme.on_surface_variant,
         );
         // 长课间带不画任何东西(基线 CourseTableView.kt:1057 起只在 showSeparators 打开时给竖线
