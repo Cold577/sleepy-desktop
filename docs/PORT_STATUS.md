@@ -46,8 +46,9 @@ Windows CI 使用 `windows-latest`，安装包形态为便携 ZIP，教务登录
 | `3974f7f` | 给正方形轮廓对照用例中索引 17、90、112、123 的坐标设置 16 ULP 预算，解决 Linux 与 Windows 浮点库在对称坐标归一化上的差异 | [push 51952888613](https://github.com/lingion/sleepy-desktop/actions/runs/51952888613) 与 [PR 51952894460](https://github.com/lingion/sleepy-desktop/actions/runs/51952894460) | 两端 `commit-lint`、`fmt-clippy-test`、`build-release`、`gui-smoke` 共 7 个作业全部通过，`golden` 失败 |
 | `c492ec2` | 让 golden 作业输出桌面截图与安卓参照的并排对照包，便于目检 | 同上 | 未改变作业结论 |
 | `e5e9267` | 把 3974f7f 删掉的实测说明写回容差调用处，标明根因、运行号与实测数值 | [push 51955712487](https://github.com/lingion/sleepy-desktop/actions/runs/51955712487) 与 [PR 51955718012](https://github.com/lingion/sleepy-desktop/actions/runs/51955718012) | 两端 7 个作业全部通过，`golden` 失败 |
+| `ab85303` | 记录本次恢复的提交、运行号与逐作业结论 | [push 51957812595](https://github.com/lingion/sleepy-desktop/actions/runs/51957812595) 与 [PR 51957816016](https://github.com/lingion/sleepy-desktop/actions/runs/51957816016) | 两端 7 个作业全部通过，`golden` 失败 |
 
-两轮四个运行中 `fmt-clippy-test` 的 Linux 与 Windows 均执行到全工作区测试并通过，`build-release` 上传 `linux-deb-appimage` 与 `windows-portable`，`gui-smoke` 在 Xvfb 与 Windows 桌面均通过。此前排在玻璃轮廓用例之后的测试二进制在这一轮完整跑过，没有再出现新的失败项。
+三批六个运行中 `fmt-clippy-test` 的 Linux 与 Windows 均执行到全工作区测试并通过，`build-release` 上传 `linux-deb-appimage` 与 `windows-portable`，`gui-smoke` 在 Xvfb 与 Windows 桌面均通过。此前排在玻璃轮廓用例之后的测试二进制在这一轮完整跑过，没有再出现新的失败项。
 
 `golden` 的失败原因是基线目录为空，比较脚本返回 `no_baselines`、比较 0 张。这是待截图评审后入库基线的已知状态，本轮不处理。仍待解决：基线图片尚未入库，严格比较模式下的实际比对数仍为 0。
 
