@@ -2507,7 +2507,6 @@ pub fn show_week_page(
     action
 }
 
-
 /// render_schedule_topbar 当帧点击判定; 调用方据此分派副作用(落盘/导航/弹层)。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScheduleTopbarClicks {
@@ -2552,454 +2551,446 @@ pub fn render_schedule_topbar(
     // 是过渡 latch; 桌面无 Compose 过渡动画, 瞬时挂载/卸载即等效折算, 不改。
     let history = has_undo || has_redo;
     let is_on_actual = week == actual_week;
-        let _style = crate::glass_host::availability::glass_settings_style(
-            ui_style == sleepy_core::prefs::store::UiStyle::LiquidGlass,
-            glass_tier,
-        );
-        // P1-5: WeekNavButton 门径三分支单点(ScheduleScreen.kt:875-914,
-        // 控制器裁决 6): 非 controls → 经典 32dp; glasmio(仅 UiStyle) → 36dp 实体;
-        // 其余 → 36dp glassControl。tier=None/TintOnly 时落经典有底, 不落无底分支。
-        let nav_form = crate::glass_host::availability::week_nav_form(
-            ui_style == sleepy_core::prefs::store::UiStyle::LiquidGlass,
-            glass_tier,
-        );
-        let optical = !matches!(
+    let _style = crate::glass_host::availability::glass_settings_style(
+        ui_style == sleepy_core::prefs::store::UiStyle::LiquidGlass,
+        glass_tier,
+    );
+    // P1-5: WeekNavButton 门径三分支单点(ScheduleScreen.kt:875-914,
+    // 控制器裁决 6): 非 controls → 经典 32dp; glasmio(仅 UiStyle) → 36dp 实体;
+    // 其余 → 36dp glassControl。tier=None/TintOnly 时落经典有底, 不落无底分支。
+    let nav_form = crate::glass_host::availability::week_nav_form(
+        ui_style == sleepy_core::prefs::store::UiStyle::LiquidGlass,
+        glass_tier,
+    );
+    let optical = !matches!(
+        nav_form,
+        crate::glass_host::availability::WeekNavForm::Classic
+    );
+    let action = tb::action_size_dp(optical);
+    // labelStyle = labelLarge.copy(SemiBold)(:683); egui 无 SemiBold 轴,
+    // Medium 族折算(peek.rs:137 同型, 记档)。
+    let label_format =
+        crate::theme::type_scale::text_format(crate::theme::type_scale::TypeToken::LabelLarge);
+    let label_size = label_format.font_id.size;
+    let measurer = crate::render::measure::PainterMeasurer::new(
+        ui.painter(),
+        label_format.font_id.family.clone(),
+    );
+    let budget = crate::render::measure::toolbar_budget_from_texts(
+        &measurer,
+        action,
+        &week_label,
+        &number_label,
+        label_size,
+        label_size,
+        history,
+        scale_uncommitted,
+    );
+    let width = ui.available_width();
+    let input = tb::ToolbarLayoutInput {
+        width,
+        center_full: budget.center_full,
+        center_grouped: budget.center_grouped,
+        start: budget.start,
+        end: budget.end,
+    };
+    let decision = tb::decide_toolbar_layout(&input);
+    let grouped = decision.mode == tb::WeekControlDensity::Grouped;
+    let middle = if grouped {
+        budget.center_grouped
+    } else {
+        budget.center_full
+    };
+    let left_w = tb::side_width_dp(&budget.start, &decision.side);
+    let right_w = tb::side_width_dp(&budget.end, &decision.side);
+    let fit_scale =
+        tb::toolbar_fit_scale(width, decision.inset, decision.gap, middle, left_w, right_w);
+    let scale = decision.side.scale * fit_scale;
+    // 槽高: 经典座 48dp(:875), 光学座 36dp(:903); 容器 vertical 6dp(:703)。
+    let slot_h = action.max(32.0);
+    let bar_h = (slot_h * fit_scale).ceil() + 12.0;
+    let bar_rect = ui.available_rect_before_wrap();
+    let bar_rect = egui::Rect::from_min_size(bar_rect.min, egui::vec2(width, bar_h));
+    ui.allocate_rect(bar_rect, egui::Sense::hover());
+    let painter = ui.painter().clone();
+    let cy = bar_rect.center().y;
+    // controlFill(GlassControlModifier.kt:294): LiquidGlass+host → 透明。
+    let control_fill = if optical {
+        egui::Color32::TRANSPARENT
+    } else {
+        scheme.surface_container_high
+    };
+    let mut undo_clicked = false;
+    let mut redo_clicked = false;
+    let prev_clicked: bool;
+    let label_clicked: bool;
+    let mut scale_keep_clicked = false;
+    // WeekNavButton 折算(:867-914): 座 rect 点击域, 经典 32dp 圆底;
+    // G10: glasmio 分支 36dp glassControl 圆形玻璃座接真(:903-914),
+    // 光学管线复用 glass_control_seat 装配 + SeatFrameExecutor 场景捕获;
+    // TintOnly 档(纯 CPU)由 tint_only_pane_shape 色块承担。
+    let dark = ui.ctx().global_style().visuals.dark_mode;
+    let seat_tier = glass_tier;
+    let scheme_copy = *scheme;
+    let week_nav = |painter: &egui::Painter,
+                    ui: &mut egui::Ui,
+                    center: egui::Pos2,
+                    icon: &crate::render::icons::Icon,
+                    tag: &str,
+                    desc: Option<&str>,
+                    seat_scale: f32|
+     -> bool {
+        let seat = action * seat_scale;
+        let seat_rect = egui::Rect::from_center_size(center, egui::vec2(seat, seat));
+        let id = ui.scope_id().with(tag);
+        let response = ui.interact(seat_rect, id, egui::Sense::click());
+        if let Some(desc) = desc {
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, desc));
+        }
+        // P1-5: 三分支消费 week_nav_form 单点(Glasmio 与 GlassControl 同走
+        // 光学座装配, GlassControl 兜底分支在 glasmio 恒真时不可达, 契约保留)。
+        if matches!(
             nav_form,
             crate::glass_host::availability::WeekNavForm::Classic
-        );
-        let action = tb::action_size_dp(optical);
-        // labelStyle = labelLarge.copy(SemiBold)(:683); egui 无 SemiBold 轴,
-        // Medium 族折算(peek.rs:137 同型, 记档)。
-        let label_format = crate::theme::type_scale::text_format(
-            crate::theme::type_scale::TypeToken::LabelLarge,
-        );
-        let label_size = label_format.font_id.size;
-        let measurer = crate::render::measure::PainterMeasurer::new(
-            ui.painter(),
-            label_format.font_id.family.clone(),
-        );
-        let budget = crate::render::measure::toolbar_budget_from_texts(
-            &measurer,
-            action,
-            &week_label,
-            &number_label,
-            label_size,
-            label_size,
-            history,
-            scale_uncommitted,
-        );
-        let width = ui.available_width();
-        let input = tb::ToolbarLayoutInput {
-            width,
-            center_full: budget.center_full,
-            center_grouped: budget.center_grouped,
-            start: budget.start,
-            end: budget.end,
-        };
-        let decision = tb::decide_toolbar_layout(&input);
-        let grouped = decision.mode == tb::WeekControlDensity::Grouped;
-        let middle = if grouped {
-            budget.center_grouped
-        } else {
-            budget.center_full
-        };
-        let left_w = tb::side_width_dp(&budget.start, &decision.side);
-        let right_w = tb::side_width_dp(&budget.end, &decision.side);
-        let fit_scale =
-            tb::toolbar_fit_scale(width, decision.inset, decision.gap, middle, left_w, right_w);
-        let scale = decision.side.scale * fit_scale;
-        // 槽高: 经典座 48dp(:875), 光学座 36dp(:903); 容器 vertical 6dp(:703)。
-        let slot_h = action.max(32.0);
-        let bar_h = (slot_h * fit_scale).ceil() + 12.0;
-        let bar_rect = ui.available_rect_before_wrap();
-        let bar_rect = egui::Rect::from_min_size(bar_rect.min, egui::vec2(width, bar_h));
-        ui.allocate_rect(bar_rect, egui::Sense::hover());
-        let painter = ui.painter().clone();
-        let cy = bar_rect.center().y;
-        // controlFill(GlassControlModifier.kt:294): LiquidGlass+host → 透明。
-        let control_fill = if optical {
-            egui::Color32::TRANSPARENT
-        } else {
-            scheme.surface_container_high
-        };
-        let mut undo_clicked = false;
-        let mut redo_clicked = false;
-        let prev_clicked: bool;
-        let label_clicked: bool;
-        let mut scale_keep_clicked = false;
-        // WeekNavButton 折算(:867-914): 座 rect 点击域, 经典 32dp 圆底;
-        // G10: glasmio 分支 36dp glassControl 圆形玻璃座接真(:903-914),
-        // 光学管线复用 glass_control_seat 装配 + SeatFrameExecutor 场景捕获;
-        // TintOnly 档(纯 CPU)由 tint_only_pane_shape 色块承担。
-        let dark = ui.ctx().global_style().visuals.dark_mode;
-        let seat_tier = glass_tier;
-        let scheme_copy = *scheme;
-        let week_nav = |painter: &egui::Painter,
-                        ui: &mut egui::Ui,
-                        center: egui::Pos2,
-                        icon: &crate::render::icons::Icon,
-                        tag: &str,
-                        desc: Option<&str>,
-                        seat_scale: f32|
-         -> bool {
-            let seat = action * seat_scale;
-            let seat_rect = egui::Rect::from_center_size(center, egui::vec2(seat, seat));
-            let id = ui.scope_id().with(tag);
-            let response = ui.interact(seat_rect, id, egui::Sense::click());
-            if let Some(desc) = desc {
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, desc));
-            }
-            // P1-5: 三分支消费 week_nav_form 单点(Glasmio 与 GlassControl 同走
-            // 光学座装配, GlassControl 兜底分支在 glasmio 恒真时不可达, 契约保留)。
-            if matches!(
-                nav_form,
-                crate::glass_host::availability::WeekNavForm::Classic
-            ) {
-                painter.circle_filled(center, 16.0 * seat_scale, control_fill);
-            } else if let Some(tier) = seat_tier {
-                // 场景快照必须在座自身元素绘制前录(end_pass 清 graphics)。
-                let scene = crate::glass_host::dock_frame::scene_capture_shapes(
-                    ui.ctx(),
-                    &[ui.layer_id()],
-                    seat_rect.min,
-                );
-                let seat_uniforms = crate::render::nav::glass_control_seat(
-                    &scheme_copy,
-                    dark,
-                    seat_scale,
-                    ui.ctx().pixels_per_point(),
-                    tier,
-                );
-                match tier {
-                    sleepy_glass::pipeline::decide::PipelineTier::TintOnly => {
-                        let shape = crate::glass_host::pipeline::tint_only_pane_shape(
-                            seat_rect,
-                            &seat_uniforms.fallback,
-                            ui.ctx().pixels_per_point(),
-                        );
-                        painter.add(shape);
-                    }
-                    _ => {
-                        let executor = crate::glass_host::seat_frame::SeatFrameExecutor::new(
-                            ui.ctx().clone(),
-                            seat_rect,
-                            seat_scale,
-                            scheme_copy,
-                            dark,
-                            ui.ctx().pixels_per_point(),
-                            tier,
-                            scene,
-                        );
-                        painter.add(egui::epaint::Shape::Callback(
-                            egui_wgpu::Callback::new_paint_callback(seat_rect, executor),
-                        ));
-                    }
+        ) {
+            painter.circle_filled(center, 16.0 * seat_scale, control_fill);
+        } else if let Some(tier) = seat_tier {
+            // 场景快照必须在座自身元素绘制前录(end_pass 清 graphics)。
+            let scene = crate::glass_host::dock_frame::scene_capture_shapes(
+                ui.ctx(),
+                &[ui.layer_id()],
+                seat_rect.min,
+            );
+            let seat_uniforms = crate::render::nav::glass_control_seat(
+                &scheme_copy,
+                dark,
+                seat_scale,
+                ui.ctx().pixels_per_point(),
+                tier,
+            );
+            match tier {
+                sleepy_glass::pipeline::decide::PipelineTier::TintOnly => {
+                    let shape = crate::glass_host::pipeline::tint_only_pane_shape(
+                        seat_rect,
+                        &seat_uniforms.fallback,
+                        ui.ctx().pixels_per_point(),
+                    );
+                    painter.add(shape);
+                }
+                _ => {
+                    let executor = crate::glass_host::seat_frame::SeatFrameExecutor::new(
+                        ui.ctx().clone(),
+                        seat_rect,
+                        seat_scale,
+                        scheme_copy,
+                        dark,
+                        ui.ctx().pixels_per_point(),
+                        tier,
+                        scene,
+                    );
+                    painter.add(egui::epaint::Shape::Callback(
+                        egui_wgpu::Callback::new_paint_callback(seat_rect, executor),
+                    ));
                 }
             }
-            let icon_side = 20.0 * seat_scale;
-            let icon_rect = egui::Rect::from_center_size(center, egui::vec2(icon_side, icon_side));
-            crate::render::icons::paint_icon(
-                painter,
-                icon,
-                icon_rect,
-                scheme.on_surface_variant,
-            );
-            response.clicked()
-        };
-        // start 槽(:721-745): 切表按钮 + gap + 历史胶囊。
-        let start_x = tb::toolbar_action_x(width, decision.inset, left_w, fit_scale, true, true)
-            + bar_rect.min.x;
-        let mut x = start_x;
-        let switch_center = egui::pos2(x + action * scale / 2.0, cy);
-        let switch_clicked = week_nav(
+        }
+        let icon_side = 20.0 * seat_scale;
+        let icon_rect = egui::Rect::from_center_size(center, egui::vec2(icon_side, icon_side));
+        crate::render::icons::paint_icon(painter, icon, icon_rect, scheme.on_surface_variant);
+        response.clicked()
+    };
+    // start 槽(:721-745): 切表按钮 + gap + 历史胶囊。
+    let start_x =
+        tb::toolbar_action_x(width, decision.inset, left_w, fit_scale, true, true) + bar_rect.min.x;
+    let mut x = start_x;
+    let switch_center = egui::pos2(x + action * scale / 2.0, cy);
+    let switch_clicked = week_nav(
+        &painter,
+        ui,
+        switch_center,
+        &crate::render::icons::CALENDAR_MONTH_OUTLINED,
+        "schedule_switch_table",
+        Some(&resolve_string("schedule_switch_table")),
+        scale,
+    );
+    x += action * scale;
+    if history {
+        let gap = decision.side.gap * decision.side.scale * fit_scale;
+        x += gap;
+        // UndoRedoCapsule(:947-1030): 32dp 两半 + 1x14dp 中缝 α0.6,
+        // 整胶囊 controlFill 圆底; 各半按自身快照启用, 禁用图标 α0.38。
+        let half = 32.0 * scale;
+        let capsule = egui::Rect::from_min_size(
+            egui::pos2(x, cy - half / 2.0),
+            egui::vec2(half * 2.0 + 1.0 * scale, half),
+        );
+        painter.rect_filled(capsule, half / 2.0, control_fill);
+        let undo_center = egui::pos2(x + half / 2.0, cy);
+        let undo_rect = egui::Rect::from_center_size(undo_center, egui::vec2(half, half));
+        let undo_response = ui.interact(
+            undo_rect,
+            ui.scope_id().with("schedule_undo"),
+            egui::Sense::click(),
+        );
+        undo_response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                has_undo,
+                resolve_string("schedule_undo"),
+            )
+        });
+        let undo_tint = crate::render::theme::with_alpha(
+            scheme.on_surface_variant,
+            if has_undo { 1.0 } else { 0.38 },
+        );
+        crate::render::icons::paint_icon(
+            &painter,
+            &crate::render::icons::UNDO_OUTLINED,
+            egui::Rect::from_center_size(undo_center, egui::vec2(20.0 * scale, 20.0 * scale)),
+            undo_tint,
+        );
+        if has_undo && undo_response.clicked() {
+            undo_clicked = true;
+        }
+        let divider = crate::render::theme::with_alpha(
+            scheme.on_surface_variant,
+            crate::theme::mode::alpha::INACTIVE,
+        );
+        painter.rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(x + half, cy - 7.0 * scale),
+                egui::vec2(1.0 * scale, 14.0 * scale),
+            ),
+            0.0,
+            divider,
+        );
+        let redo_center = egui::pos2(x + half + 1.0 * scale + half / 2.0, cy);
+        let redo_rect = egui::Rect::from_center_size(redo_center, egui::vec2(half, half));
+        let redo_response = ui.interact(
+            redo_rect,
+            ui.scope_id().with("schedule_redo"),
+            egui::Sense::click(),
+        );
+        redo_response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                has_redo,
+                resolve_string("schedule_redo"),
+            )
+        });
+        let redo_tint = crate::render::theme::with_alpha(
+            scheme.on_surface_variant,
+            if has_redo { 1.0 } else { 0.38 },
+        );
+        crate::render::icons::paint_icon(
+            &painter,
+            &crate::render::icons::REDO_OUTLINED,
+            egui::Rect::from_center_size(redo_center, egui::vec2(20.0 * scale, 20.0 * scale)),
+            redo_tint,
+        );
+        if has_redo && redo_response.clicked() {
+            redo_clicked = true;
+        }
+    }
+    // scale_keep 钮(:736-744): 捏合未提交时追加在第 3 位, 图标 Check 无底。
+    if scale_uncommitted {
+        let gap = decision.side.gap * decision.side.scale * fit_scale;
+        x += gap;
+        let keep_center = egui::pos2(x + action * scale / 2.0, cy);
+        scale_keep_clicked = week_nav(
             &painter,
             ui,
-            switch_center,
-            &crate::render::icons::CALENDAR_MONTH_OUTLINED,
-            "schedule_switch_table",
-            Some(&resolve_string("schedule_switch_table")),
+            keep_center,
+            &crate::render::icons::CHECK_OUTLINED,
+            "schedule_scale_keep",
+            Some(&resolve_string("schedule_scale_keep")),
             scale,
         );
-        x += action * scale;
-        if history {
-            let gap = decision.side.gap * decision.side.scale * fit_scale;
-            x += gap;
-            // UndoRedoCapsule(:947-1030): 32dp 两半 + 1x14dp 中缝 α0.6,
-            // 整胶囊 controlFill 圆底; 各半按自身快照启用, 禁用图标 α0.38。
-            let half = 32.0 * scale;
-            let capsule = egui::Rect::from_min_size(
-                egui::pos2(x, cy - half / 2.0),
-                egui::vec2(half * 2.0 + 1.0 * scale, half),
-            );
-            painter.rect_filled(capsule, half / 2.0, control_fill);
-            let undo_center = egui::pos2(x + half / 2.0, cy);
-            let undo_rect = egui::Rect::from_center_size(undo_center, egui::vec2(half, half));
-            let undo_response = ui.interact(
-                undo_rect,
-                ui.scope_id().with("schedule_undo"),
-                egui::Sense::click(),
-            );
-            undo_response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::Button,
-                    has_undo,
-                    resolve_string("schedule_undo"),
-                )
-            });
-            let undo_tint = crate::render::theme::with_alpha(
-                scheme.on_surface_variant,
-                if has_undo { 1.0 } else { 0.38 },
-            );
-            crate::render::icons::paint_icon(
-                &painter,
-                &crate::render::icons::UNDO_OUTLINED,
-                egui::Rect::from_center_size(undo_center, egui::vec2(20.0 * scale, 20.0 * scale)),
-                undo_tint,
-            );
-            if has_undo && undo_response.clicked() {
-                undo_clicked = true;
-            }
-            let divider = crate::render::theme::with_alpha(
-                scheme.on_surface_variant,
-                crate::theme::mode::alpha::INACTIVE,
-            );
-            painter.rect_filled(
-                egui::Rect::from_min_size(
-                    egui::pos2(x + half, cy - 7.0 * scale),
-                    egui::vec2(1.0 * scale, 14.0 * scale),
-                ),
-                0.0,
-                divider,
-            );
-            let redo_center = egui::pos2(x + half + 1.0 * scale + half / 2.0, cy);
-            let redo_rect = egui::Rect::from_center_size(redo_center, egui::vec2(half, half));
-            let redo_response = ui.interact(
-                redo_rect,
-                ui.scope_id().with("schedule_redo"),
-                egui::Sense::click(),
-            );
-            redo_response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::Button,
-                    has_redo,
-                    resolve_string("schedule_redo"),
-                )
-            });
-            let redo_tint = crate::render::theme::with_alpha(
-                scheme.on_surface_variant,
-                if has_redo { 1.0 } else { 0.38 },
-            );
-            crate::render::icons::paint_icon(
-                &painter,
-                &crate::render::icons::REDO_OUTLINED,
-                egui::Rect::from_center_size(redo_center, egui::vec2(20.0 * scale, 20.0 * scale)),
-                redo_tint,
-            );
-            if has_redo && redo_response.clicked() {
-                redo_clicked = true;
-            }
-        }
-        // scale_keep 钮(:736-744): 捏合未提交时追加在第 3 位, 图标 Check 无底。
-        if scale_uncommitted {
-            let gap = decision.side.gap * decision.side.scale * fit_scale;
-            x += gap;
-            let keep_center = egui::pos2(x + action * scale / 2.0, cy);
-            scale_keep_clicked = week_nav(
-                &painter,
-                ui,
-                keep_center,
-                &crate::render::icons::CHECK_OUTLINED,
-                "schedule_scale_keep",
-                Some(&resolve_string("schedule_scale_keep")),
-                scale,
-            );
-        }
-        // center 槽(:746-829): 精确水平居中(ScheduleToolbarLayout.kt:88)。
-        // 槽内控件固定 dp(WeekNavButton 默认 scale=1, GroupedWeekArrow 32dp),
-        // 只有 placeWithLayer 的 fitScale 生效(:100-107), side.scale 不进来。
-        let cscale = fit_scale;
-        let center_x = tb::toolbar_center_x(width, middle, fit_scale) + bar_rect.min.x;
-        let label_text = if grouped {
-            number_label.clone()
-        } else {
-            week_label.clone()
-        };
-        let mut label_job_format = label_format.clone();
-        label_job_format.color = if is_on_actual && !grouped {
-            scheme.on_primary_container
-        } else {
-            scheme.primary
-        };
-        let label_galley = painter.layout_no_wrap(
-            label_text.clone(),
-            label_job_format.font_id.clone(),
+    }
+    // center 槽(:746-829): 精确水平居中(ScheduleToolbarLayout.kt:88)。
+    // 槽内控件固定 dp(WeekNavButton 默认 scale=1, GroupedWeekArrow 32dp),
+    // 只有 placeWithLayer 的 fitScale 生效(:100-107), side.scale 不进来。
+    let cscale = fit_scale;
+    let center_x = tb::toolbar_center_x(width, middle, fit_scale) + bar_rect.min.x;
+    let label_text = if grouped {
+        number_label.clone()
+    } else {
+        week_label.clone()
+    };
+    let mut label_job_format = label_format.clone();
+    label_job_format.color = if is_on_actual && !grouped {
+        scheme.on_primary_container
+    } else {
+        scheme.primary
+    };
+    let label_galley = painter.layout_no_wrap(
+        label_text.clone(),
+        label_job_format.font_id.clone(),
+        label_job_format.color,
+    );
+    let label_text_w = label_galley.size().x;
+    let visible_label = tb::week_visible_label(decision.mode, week);
+    let _ = visible_label;
+    let mut cx = center_x;
+    let next_clicked = if grouped {
+        // GroupedWeekArrow(:917-931): 32dp 座 20dp 图标无底 + 1x14dp 分隔。
+        let arrow = 32.0 * cscale;
+        let prev_center = egui::pos2(cx + arrow / 2.0, cy);
+        let prev_rect = egui::Rect::from_center_size(prev_center, egui::vec2(arrow, arrow));
+        let prev_response = ui.interact(
+            prev_rect,
+            ui.scope_id().with("schedule_prev_week_grouped"),
+            egui::Sense::click(),
+        );
+        crate::render::icons::paint_icon(
+            &painter,
+            &crate::render::icons::CHEVRON_LEFT_OUTLINED,
+            egui::Rect::from_center_size(prev_center, egui::vec2(20.0 * cscale, 20.0 * cscale)),
+            scheme.on_surface_variant,
+        );
+        prev_clicked = prev_response.clicked();
+        cx += arrow;
+        let divider = crate::render::theme::with_alpha(
+            scheme.on_surface_variant,
+            crate::theme::mode::alpha::INACTIVE,
+        );
+        painter.rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(cx, cy - 7.0 * cscale),
+                egui::vec2(1.0 * cscale, 14.0 * cscale),
+            ),
+            0.0,
+            divider,
+        );
+        cx += 1.0 * cscale;
+        // 数字标签(:788-790): groupedLabelWidth x 32dp 点击域。
+        let gw = tb::grouped_label_width(label_text_w) * cscale;
+        let label_rect = egui::Rect::from_min_size(
+            egui::pos2(cx, cy - 16.0 * cscale),
+            egui::vec2(gw, 32.0 * cscale),
+        );
+        let label_response = ui.interact(
+            label_rect,
+            ui.scope_id().with("schedule_week_label"),
+            egui::Sense::click(),
+        );
+        label_response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, week_description.clone())
+        });
+        painter.galley(
+            label_rect.center() - label_galley.size() / 2.0,
+            label_galley.clone(),
             label_job_format.color,
         );
-        let label_text_w = label_galley.size().x;
-        let visible_label = tb::week_visible_label(decision.mode, week);
-        let _ = visible_label;
-        let mut cx = center_x;
-        let next_clicked = if grouped {
-            // GroupedWeekArrow(:917-931): 32dp 座 20dp 图标无底 + 1x14dp 分隔。
-            let arrow = 32.0 * cscale;
-            let prev_center = egui::pos2(cx + arrow / 2.0, cy);
-            let prev_rect = egui::Rect::from_center_size(prev_center, egui::vec2(arrow, arrow));
-            let prev_response = ui.interact(
-                prev_rect,
-                ui.scope_id().with("schedule_prev_week_grouped"),
-                egui::Sense::click(),
-            );
-            crate::render::icons::paint_icon(
-                &painter,
-                &crate::render::icons::CHEVRON_LEFT_OUTLINED,
-                egui::Rect::from_center_size(prev_center, egui::vec2(20.0 * cscale, 20.0 * cscale)),
-                scheme.on_surface_variant,
-            );
-            prev_clicked = prev_response.clicked();
-            cx += arrow;
-            let divider = crate::render::theme::with_alpha(
-                scheme.on_surface_variant,
-                crate::theme::mode::alpha::INACTIVE,
-            );
-            painter.rect_filled(
-                egui::Rect::from_min_size(
-                    egui::pos2(cx, cy - 7.0 * cscale),
-                    egui::vec2(1.0 * cscale, 14.0 * cscale),
-                ),
-                0.0,
-                divider,
-            );
-            cx += 1.0 * cscale;
-            // 数字标签(:788-790): groupedLabelWidth x 32dp 点击域。
-            let gw = tb::grouped_label_width(label_text_w) * cscale;
-            let label_rect = egui::Rect::from_min_size(
-                egui::pos2(cx, cy - 16.0 * cscale),
-                egui::vec2(gw, 32.0 * cscale),
-            );
-            let label_response = ui.interact(
-                label_rect,
-                ui.scope_id().with("schedule_week_label"),
-                egui::Sense::click(),
-            );
-            label_response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, week_description.clone())
-            });
-            painter.galley(
-                label_rect.center() - label_galley.size() / 2.0,
-                label_galley.clone(),
-                label_job_format.color,
-            );
-            label_clicked = label_response.clicked();
-            cx += gw;
-            painter.rect_filled(
-                egui::Rect::from_min_size(
-                    egui::pos2(cx, cy - 7.0 * cscale),
-                    egui::vec2(1.0 * cscale, 14.0 * cscale),
-                ),
-                0.0,
-                divider,
-            );
-            cx += 1.0 * cscale;
-            let next_center = egui::pos2(cx + arrow / 2.0, cy);
-            let next_rect = egui::Rect::from_center_size(next_center, egui::vec2(arrow, arrow));
-            let next_response = ui.interact(
-                next_rect,
-                ui.scope_id().with("schedule_next_week_grouped"),
-                egui::Sense::click(),
-            );
-            crate::render::icons::paint_icon(
-                &painter,
-                &crate::render::icons::CHEVRON_RIGHT_OUTLINED,
-                egui::Rect::from_center_size(next_center, egui::vec2(20.0 * cscale, 20.0 * cscale)),
-                scheme.on_surface_variant,
-            );
-            next_response.clicked()
+        label_clicked = label_response.clicked();
+        cx += gw;
+        painter.rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(cx, cy - 7.0 * cscale),
+                egui::vec2(1.0 * cscale, 14.0 * cscale),
+            ),
+            0.0,
+            divider,
+        );
+        cx += 1.0 * cscale;
+        let next_center = egui::pos2(cx + arrow / 2.0, cy);
+        let next_rect = egui::Rect::from_center_size(next_center, egui::vec2(arrow, arrow));
+        let next_response = ui.interact(
+            next_rect,
+            ui.scope_id().with("schedule_next_week_grouped"),
+            egui::Sense::click(),
+        );
+        crate::render::icons::paint_icon(
+            &painter,
+            &crate::render::icons::CHEVRON_RIGHT_OUTLINED,
+            egui::Rect::from_center_size(next_center, egui::vec2(20.0 * cscale, 20.0 * cscale)),
+            scheme.on_surface_variant,
+        );
+        next_response.clicked()
+    } else {
+        let gap = 8.0 * cscale;
+        let prev_center = egui::pos2(cx + action * cscale / 2.0, cy);
+        prev_clicked = week_nav(
+            &painter,
+            ui,
+            prev_center,
+            &crate::render::icons::CHEVRON_LEFT_OUTLINED,
+            "schedule_prev_week",
+            None,
+            cscale,
+        );
+        cx += action * cscale + gap;
+        // Full 标签(:791-799): shapes.medium 12dp 圆角,
+        // primaryContainer(实际周)/@0.6(其他), padding h14 v4。
+        let label_w = label_text_w + 28.0 * cscale;
+        let label_h = label_galley.size().y + 8.0 * cscale;
+        let label_rect = egui::Rect::from_min_size(
+            egui::pos2(cx, cy - label_h / 2.0),
+            egui::vec2(label_w, label_h),
+        );
+        let label_bg = if is_on_actual {
+            scheme.primary_container
         } else {
-            let gap = 8.0 * cscale;
-            let prev_center = egui::pos2(cx + action * cscale / 2.0, cy);
-            prev_clicked = week_nav(
-                &painter,
-                ui,
-                prev_center,
-                &crate::render::icons::CHEVRON_LEFT_OUTLINED,
-                "schedule_prev_week",
-                None,
-                cscale,
-            );
-            cx += action * cscale + gap;
-            // Full 标签(:791-799): shapes.medium 12dp 圆角,
-            // primaryContainer(实际周)/@0.6(其他), padding h14 v4。
-            let label_w = label_text_w + 28.0 * cscale;
-            let label_h = label_galley.size().y + 8.0 * cscale;
-            let label_rect = egui::Rect::from_min_size(
-                egui::pos2(cx, cy - label_h / 2.0),
-                egui::vec2(label_w, label_h),
-            );
-            let label_bg = if is_on_actual {
-                scheme.primary_container
-            } else {
-                crate::render::theme::with_alpha(
-                    scheme.primary_container,
-                    crate::theme::mode::alpha::INACTIVE,
-                )
-            };
-            painter.rect_filled(
-                label_rect,
-                crate::theme::shape::corner_radius(
-                    crate::theme::shape::ShapeToken::Medium,
-                ) * cscale,
-                label_bg,
-            );
-            let label_response = ui.interact(
-                label_rect,
-                ui.scope_id().with("schedule_week_label"),
-                egui::Sense::click(),
-            );
-            label_response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, week_description.clone())
-            });
-            painter.galley(
-                label_rect.center() - label_galley.size() / 2.0,
-                label_galley.clone(),
-                label_job_format.color,
-            );
-            label_clicked = label_response.clicked();
-            cx += label_w + gap;
-            let next_center = egui::pos2(cx + action * cscale / 2.0, cy);
-            week_nav(
-                &painter,
-                ui,
-                next_center,
-                &crate::render::icons::CHEVRON_RIGHT_OUTLINED,
-                "schedule_next_week",
-                None,
-                cscale,
+            crate::render::theme::with_alpha(
+                scheme.primary_container,
+                crate::theme::mode::alpha::INACTIVE,
             )
         };
-        // end 槽(:838-852): 加课 + gap + 分享, 右缘锚放(:95-104 LTR)。
-        let end_x = tb::toolbar_action_x(width, decision.inset, right_w, fit_scale, false, true)
-            + bar_rect.min.x;
-        let add_center = egui::pos2(end_x + action * scale / 2.0, cy);
-        let add_clicked = week_nav(
+        painter.rect_filled(
+            label_rect,
+            crate::theme::shape::corner_radius(crate::theme::shape::ShapeToken::Medium) * cscale,
+            label_bg,
+        );
+        let label_response = ui.interact(
+            label_rect,
+            ui.scope_id().with("schedule_week_label"),
+            egui::Sense::click(),
+        );
+        label_response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, week_description.clone())
+        });
+        painter.galley(
+            label_rect.center() - label_galley.size() / 2.0,
+            label_galley.clone(),
+            label_job_format.color,
+        );
+        label_clicked = label_response.clicked();
+        cx += label_w + gap;
+        let next_center = egui::pos2(cx + action * cscale / 2.0, cy);
+        week_nav(
             &painter,
             ui,
-            add_center,
-            &crate::render::icons::ADD_OUTLINED,
-            "schedule_add_course",
-            Some(&resolve_string("schedule_add_course")),
-            scale,
-        );
-        let gap = decision.side.gap * decision.side.scale * fit_scale;
-        let share_center = egui::pos2(end_x + action * scale + gap + action * scale / 2.0, cy);
-        let share_clicked = week_nav(
-            &painter,
-            ui,
-            share_center,
-            &crate::render::icons::IOS_SHARE_OUTLINED,
-            "schedule_share",
-            Some(&resolve_string("schedule_share_table")),
-            scale,
-        );
+            next_center,
+            &crate::render::icons::CHEVRON_RIGHT_OUTLINED,
+            "schedule_next_week",
+            None,
+            cscale,
+        )
+    };
+    // end 槽(:838-852): 加课 + gap + 分享, 右缘锚放(:95-104 LTR)。
+    let end_x = tb::toolbar_action_x(width, decision.inset, right_w, fit_scale, false, true)
+        + bar_rect.min.x;
+    let add_center = egui::pos2(end_x + action * scale / 2.0, cy);
+    let add_clicked = week_nav(
+        &painter,
+        ui,
+        add_center,
+        &crate::render::icons::ADD_OUTLINED,
+        "schedule_add_course",
+        Some(&resolve_string("schedule_add_course")),
+        scale,
+    );
+    let gap = decision.side.gap * decision.side.scale * fit_scale;
+    let share_center = egui::pos2(end_x + action * scale + gap + action * scale / 2.0, cy);
+    let share_clicked = week_nav(
+        &painter,
+        ui,
+        share_center,
+        &crate::render::icons::IOS_SHARE_OUTLINED,
+        "schedule_share",
+        Some(&resolve_string("schedule_share_table")),
+        scale,
+    );
 
     ScheduleTopbarClicks {
         undo: undo_clicked,

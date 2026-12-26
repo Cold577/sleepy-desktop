@@ -821,9 +821,8 @@ fn paint_schedule_pane(
         ui.set_clip_rect(rect);
         use sleepy_app::screens::schedule::topbar as tb;
         let week = GOLDEN_SCHEDULE_WEEK;
-        let week_label =
-            sleepy_app::render::strings::resolve_string("schedule_current_week")
-                .replace("%1$d", &week.to_string());
+        let week_label = sleepy_app::render::strings::resolve_string("schedule_current_week")
+            .replace("%1$d", &week.to_string());
         let number_label = tb::week_number_label(week);
         let week_description = tb::week_description(tb::SemesterStatus::InRange, week, None);
         let _clicks = render_schedule_topbar(
@@ -888,15 +887,9 @@ fn paint_today_pane(
     };
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(rect);
-        show_today_page(
-            ui,
-            scheme,
-            &model,
-            golden_now(),
-            dark,
-            container,
-            |c| colors.get(&c.id).copied().unwrap_or(neutral),
-        );
+        show_today_page(ui, scheme, &model, golden_now(), dark, container, |c| {
+            colors.get(&c.id).copied().unwrap_or(neutral)
+        });
     });
 }
 
