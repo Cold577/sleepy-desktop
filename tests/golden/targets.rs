@@ -371,8 +371,8 @@ use sleepy_app::glass_host::pipeline::GlassHostState;
 use sleepy_app::host::wiring::{decide_shell_frame, ShellFrameDecision};
 use sleepy_app::render::nav::{show_bottom_nav, show_rail, NavStyle};
 use sleepy_app::render::pages::{
-    render_schedule_topbar, show_manage_tab_styled, show_schedule_page, show_today_page,
-    show_view_switcher, ScheduleCardStyle, SchedulePageEnv,
+    render_schedule_topbar, show_manage_tab_styled, show_schedule_page_dated, show_today_page,
+    show_view_switcher, ScheduleCardStyle, ScheduleDateContext, SchedulePageEnv,
 };
 use sleepy_app::render::settings::show_mine_page;
 use sleepy_app::render::widgets_paint::{
@@ -841,7 +841,14 @@ fn paint_schedule_pane(
         );
         let optical = ui_style == UiStyle::LiquidGlass;
         let _ = show_view_switcher(ui, scheme, tb::ViewMode::Cards, optical);
-        show_schedule_page(
+        // 日头日期/isToday 锚日上下文与真实应用同源(main.rs paint_schedule 装配处):
+        // 种子课表 start_date、当前周与固定墙钟 today。
+        let date_ctx = ScheduleDateContext {
+            start_date: golden_table().start_date,
+            current_week: week,
+            today: golden_date(),
+        };
+        show_schedule_page_dated(
             ui,
             scheme,
             &courses,
@@ -851,6 +858,7 @@ fn paint_schedule_pane(
             &style,
             &[],
             dark,
+            Some(&date_ctx),
             |c| colors.get(&c.id).copied().unwrap_or(neutral),
         );
     });
