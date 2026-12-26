@@ -31,7 +31,9 @@ fn course(id: i64, day: i32, start_node: i32, step: i32) -> Course {
 
 /// 无头跑一帧课表页, 返回 (课程卡矩形集, 日头矩形集)。
 /// 卡 = fill 精确等于 COURSE_ARGB 的 RGB(主课表卡全不透明, 基线 background(effectiveBg));
-/// 日头 = fill 等于 surface_container(与网格底色 surface_container_high 不同)。
+/// 日头 = fill 等于 surface(基线 CourseTableView.kt:1826 DayHeadCell: bg = isToday
+/// ? primaryContainer : colors.surface; 本夹具不传锚日, isToday 恒假, 落 surface 分支,
+/// 与网格底色 surface_container_high 不同)。
 fn paint_and_collect(courses: &[Course], visible_days: &[i32]) -> (Vec<Rect>, Vec<Rect>) {
     let ctx = Context::default();
     install_fonts(&ctx);
@@ -72,7 +74,7 @@ fn paint_and_collect(courses: &[Course], visible_days: &[i32]) -> (Vec<Rect>, Ve
         if let Shape::Rect(r) = &clipped.shape {
             if r.fill == card_fill {
                 cards.push(r.rect);
-            } else if r.fill == scheme.surface_container {
+            } else if r.fill == scheme.surface {
                 heads.push(r.rect);
             }
         }
