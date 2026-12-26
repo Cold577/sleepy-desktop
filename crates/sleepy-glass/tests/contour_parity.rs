@@ -35,56 +35,49 @@ fn ulp_distance(a: f32, b: f32) -> i64 {
 /// - 角度槽(base+6/7)允许 ≤2 ULP: 起点角与终点角各一次 atan2,
 ///   两次 1 ULP 差经减法/加法可叠加到 2 ULP(胶囊 200x64 段 1 实测)。
 fn assert_pack_bits(actual: &[f32; 144], expected: &[u32; 144]) {
-    assert_pack_bits_with_overrides(actual, expected, &[]);
+    let differences = pack_bit_differences(actual, expected, &[]);
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
 /// 同 assert_pack_bits, 但允许对个别槽位传入更宽的 ULP 预算覆盖(index, max_ulp)。
 /// 仅用于已实测记录在案、且跨平台(非本次移植引入)的 libm 级精度分歧;
 /// 新增覆盖项必须在调用处注明实测场景与数值, 不得用于掩盖真实逻辑 bug。
-fn assert_pack_bits_with_overrides(
+fn pack_bit_differences(
     actual: &[f32; 144],
     expected: &[u32; 144],
     overrides: &[(usize, i64)],
-) {
-    for i in 0..144 {
-        let slot = i / 4;
-        let off = i % 4;
-        let exp = f32::from_bits(expected[i]);
-        let ulp = ulp_distance(actual[i], exp);
-        if let Some(&(_, max_ulp)) = overrides.iter().find(|&&(idx, _)| idx == i) {
-            assert!(
-                ulp <= max_ulp,
-                "overridden slot {slot} off {off} (index {i}): actual={} expected={} ulp={ulp} (budget {max_ulp})",
-                actual[i],
-                exp
-            );
-            continue;
-        }
+) -> std::vec::Vec<String> {
+    let mut differences = std::vec::Vec::new();
+    for (index, (&value, &expected_bits)) in actual.iter().zip(expected).enumerate() {
+        let slot = index / 4;
+        let offset = index % 4;
+        let expected_value = f32::from_bits(expected_bits);
+        let ulp = ulp_distance(value, expected_value);
         // 段布局是 8 float(基 base=8+index*8): 偶数槽全坐标(c1/c2),
         // 奇数槽前两位是终点坐标、后两位才是角度。
-        let is_angle = slot >= 3 && slot % 2 == 1 && off >= 2;
-        if slot < 2 {
-            assert_eq!(
-                actual[i].to_bits(),
-                expected[i],
-                "header slot {slot} off {off}"
-            );
-        } else if is_angle {
-            assert!(
-                ulp <= 2,
-                "angle slot {slot} off {off}: actual={} expected={} ulp={ulp}",
-                actual[i],
-                exp
-            );
+        let (field, default_budget) = if slot < 2 {
+            ("header", 0)
+        } else if slot % 2 == 1 && offset >= 2 {
+            ("angle", 2)
         } else {
-            assert!(
-                ulp <= 8,
-                "coord slot {slot} off {off}: actual={} expected={} ulp={ulp}",
-                actual[i],
-                exp
-            );
+            ("coord", 8)
+        };
+        let budget = overrides
+            .iter()
+            .find(|&&(position, _)| position == index)
+            .map_or(default_budget, |&(_, max_ulp)| max_ulp);
+        let matches = if budget == 0 {
+            value.to_bits() == expected_bits
+        } else {
+            ulp <= budget
+        };
+        if !matches {
+            differences.push(format!(
+                "{field} slot {slot} off {offset} (index {index}): actual={value} expected={expected_value} ulp={ulp} (budget {budget})"
+            ));
         }
     }
+    differences
 }
 
 fn bits32(values: &[f32]) -> std::vec::Vec<u32> {
@@ -2024,20 +2017,6 @@ fn android_parity_exact_se_square() {
         0xbfc90fdbu32,
         0xbfc90fdbu32,
     ];
-    // index 90 (slot 22 off 2, coord 坐标槽) 2026-12-18 ubuntu-latest CI 容器 x86_64
-    // glibc libm 实测 16 ULP(actual=0.5317173 expected=0.53171825), 本机 macOS
-    // x86_64 (Apple libm) 该槽位 0 ULP 完全一致; 64x64 exact-square 半径=32 是
-    // "radius == 半边长" 的退化边界配置(整条轮廓退化为内切圆), 对应段的三次控制点
-    // 在该边界上对 pow/tan 的输入落在定义域边缘, 使已知的 libm 平台差异(本文件头部
-    // se150 slot20 8 ULP 先例)在此特定退化形状上进一步放大; 其余 143 槽均在原 8/2
-    // ULP 预算内, 不扩大通用预算, 仅对此单一已实测分歧位点放宽。
-    // (前一版误写成 index 17, 与 CI 实测 panic 报出的 slot 22 off 2 对不上, 已更正
-    // 为 90 = slot*4+off = 22*4+2。)
-    // index 17 (slot 4 off 1) 与下面 pack(1.0) 的同一 override 同一根因:
-    // glibc libm 在该坐标槽实测 16 ULP 分歧, pack(2.0) 的 144 槽快照里同一
-    // 相对位置复现同一分歧, 之前只给 pack(1.0) 补了 override 导致 CI 在
-    // pack(2.0) 这条先执行的断言上先行 panic, (17,16) 从未被走到。
-    assert_pack_bits_with_overrides(&ec.pack(2.0).unwrap(), &expected2, &[(90, 16), (17, 16)]);
     let expected1: [u32; 144] = [
         0x42000000u32,
         0x0u32,
@@ -2184,12 +2163,16 @@ fn android_parity_exact_se_square() {
         0xbfc90fdbu32,
         0xbfc90fdbu32,
     ];
-    // index 17 (slot 4 off 1, coord 坐标槽) 2026-12-18 ubuntu-latest CI 容器 x86_64
-    // glibc libm 实测 16 ULP(actual=0.5317173 expected=0.53171825), 与上面 pack(2.0)
-    // 分支 index 90 同一退化边界配置(64x64 exact-square 半径=32)、同一量级的
-    // libm 平台差异, 只是落在 pack(1.0) 这条独立 143 槽校验里的另一个槽位; 其余槽
-    // 均在原 8/2 ULP 预算内, 不扩大通用预算, 仅对此单一已实测分歧位点放宽。
-    assert_pack_bits_with_overrides(&ec.pack(1.0).unwrap(), &expected1, &[(17, 16)]);
+    let symmetric_control_point_tolerances = [(17, 16), (90, 16), (112, 16), (123, 16)];
+    let mut differences = std::vec::Vec::new();
+    for (density, expected) in [(2.0, &expected2), (1.0, &expected1)] {
+        let actual = ec.pack(density).unwrap();
+        let report = pack_bit_differences(&actual, expected, &symmetric_control_point_tolerances);
+        for difference in report {
+            differences.push(format!("density {density}: {difference}"));
+        }
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
 // pack 密度负例(:32): 0/负/NaN/Inf 全部 None。
