@@ -388,17 +388,21 @@ mod today_container_fix {
     fn full_page_paint_uses_16_insets_and_compact_keeps_12() {
         let full = first_text_pos(TodayContainer::FullPage { nav_extra: 0.0 });
         let compact = first_text_pos(TodayContainer::Compact);
-        // 两布局左边距同为 16; 顶边距 16 vs 12 差 4dp(D7 缺陷值)。
-        assert!((full.x - 16.0).abs() < 0.5, "整页左边距 16: {}", full.x);
+        // 头卡圆角容器补齐后(基线 TodayScreen.kt:378-386 TodayHeader 两处调用点
+        // :125、:278 共用, 不随容器变体变化), 首条文本左上位置 = 页面外边距 +
+        // 头卡自身 16dp padding; 两布局左边距同为 16+16=32,
+        // 顶边距 32(FullPage 16+16) vs 28(Compact 12+16) 仍差 4dp(D7 缺陷值,
+        // 容器外边距本身的差未变, 本轮只补头卡, 不改容器外边距契约)。
+        assert!((full.x - 32.0).abs() < 0.5, "整页左边距 16+16: {}", full.x);
         assert!(
-            (compact.x - 16.0).abs() < 0.5,
-            "紧凑左边距 16: {}",
+            (compact.x - 32.0).abs() < 0.5,
+            "紧凑左边距 16+16: {}",
             compact.x
         );
-        assert!((full.y - 16.0).abs() < 0.5, "整页顶边距 16: {}", full.y);
+        assert!((full.y - 32.0).abs() < 0.5, "整页顶边距 16+16: {}", full.y);
         assert!(
-            (compact.y - 12.0).abs() < 0.5,
-            "紧凑顶边距 12: {}",
+            (compact.y - 28.0).abs() < 0.5,
+            "紧凑顶边距 12+16: {}",
             compact.y
         );
     }

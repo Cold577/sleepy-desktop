@@ -196,67 +196,85 @@ pub fn show_today_page(
             .show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = gap;
-                    // 修复轮 P2-3: TodayHeader 逐字对基线 TodayScreen.kt:394-455:
-                    // 顶行"今天/最近有课日横幅" labelMedium 12, nearest 时 primary;
-                    // 日期行 date_long_format headlineMedium 28 onSurface +
-                    // 星期 titleMedium 16 onSurfaceVariant 同行基线对齐(:443-455)。
-                    let nearest = model.showing_nearest_busy_day;
-                    token_label(
-                        ui,
-                        &header.title,
-                        crate::theme::type_scale::TypeToken::LabelMedium,
-                        if nearest {
-                            scheme.primary
-                        } else {
-                            scheme.on_surface_variant
-                        },
-                        false,
-                    );
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        token_label(
-                            ui,
-                            &header.date_text,
-                            crate::theme::type_scale::TypeToken::HeadlineMedium,
-                            scheme.on_surface,
-                            false,
-                        );
-                        if !header.day_name.is_empty() {
-                            token_label(
-                                ui,
-                                &header.day_name,
-                                crate::theme::type_scale::TypeToken::TitleMedium,
-                                scheme.on_surface_variant,
-                                false,
-                            );
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        chip(ui, scheme, &header.week_chip);
-                        chip(ui, scheme, &header.count_chip);
-                        if header.show_back_to_today
-                            && ui
-                                .add(
-                                    egui::Button::new(crate::screens::today::model::BACK_TO_TODAY)
-                                        .frame(false),
-                                )
-                                .clicked()
-                        {
-                            action = Some(TodayPageAction::BackToToday);
-                        }
-                        if header.show_jump_to_nearest
-                            && ui
-                                .add(
-                                    egui::Button::new(
-                                        crate::screens::today::model::NEAREST_BUSY_DAY,
-                                    )
-                                    .frame(false),
-                                )
-                                .clicked()
-                        {
-                            action = Some(TodayPageAction::JumpToNearestBusyDay);
-                        }
-                    });
+                    // 头卡圆角容器(基线 TodayScreen.kt:378-386 TodayHeader):
+                    // Column().clip(shapes.large).background(colors.surfaceContainer)
+                    // .padding(16.dp), shapes.large = 16dp(Theme.kt:344)。桌面此前把
+                    // 标题/日期/chip 直接画在页面背景上, 缺这层卡片容器, 本轮补上;
+                    // 内部行距沿用外层 gap, 不改既有行内布局与间距契约。
+                    let header_corner =
+                        crate::theme::shape::corner_radius(crate::theme::shape::ShapeToken::Large);
+                    egui::Frame::new()
+                        .fill(scheme.surface_container)
+                        .corner_radius(header_corner)
+                        .inner_margin(egui::Margin::same(16))
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = gap;
+                                // 修复轮 P2-3: TodayHeader 逐字对基线 TodayScreen.kt:394-455:
+                                // 顶行"今天/最近有课日横幅" labelMedium 12, nearest 时 primary;
+                                // 日期行 date_long_format headlineMedium 28 onSurface +
+                                // 星期 titleMedium 16 onSurfaceVariant 同行基线对齐(:443-455)。
+                                let nearest = model.showing_nearest_busy_day;
+                                token_label(
+                                    ui,
+                                    &header.title,
+                                    crate::theme::type_scale::TypeToken::LabelMedium,
+                                    if nearest {
+                                        scheme.primary
+                                    } else {
+                                        scheme.on_surface_variant
+                                    },
+                                    false,
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    token_label(
+                                        ui,
+                                        &header.date_text,
+                                        crate::theme::type_scale::TypeToken::HeadlineMedium,
+                                        scheme.on_surface,
+                                        false,
+                                    );
+                                    if !header.day_name.is_empty() {
+                                        token_label(
+                                            ui,
+                                            &header.day_name,
+                                            crate::theme::type_scale::TypeToken::TitleMedium,
+                                            scheme.on_surface_variant,
+                                            false,
+                                        );
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    chip(ui, scheme, &header.week_chip);
+                                    chip(ui, scheme, &header.count_chip);
+                                    if header.show_back_to_today
+                                        && ui
+                                            .add(
+                                                egui::Button::new(
+                                                    crate::screens::today::model::BACK_TO_TODAY,
+                                                )
+                                                .frame(false),
+                                            )
+                                            .clicked()
+                                    {
+                                        action = Some(TodayPageAction::BackToToday);
+                                    }
+                                    if header.show_jump_to_nearest
+                                        && ui
+                                            .add(
+                                                egui::Button::new(
+                                                    crate::screens::today::model::NEAREST_BUSY_DAY,
+                                                )
+                                                .frame(false),
+                                            )
+                                            .clicked()
+                                    {
+                                        action = Some(TodayPageAction::JumpToNearestBusyDay);
+                                    }
+                                });
+                            });
+                        });
                     if model.courses.is_empty() {
                         let (title, hint) = today_empty_message(empty_state(model));
                         ui.vertical_centered(|ui| {
