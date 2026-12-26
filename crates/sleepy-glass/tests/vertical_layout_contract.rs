@@ -217,3 +217,29 @@ fn empty_fit_has_empty_layout_and_no_ellipsis() {
     assert!(layout.tokens.is_empty());
     assert!(layout.ellipsis.is_none());
 }
+
+/// golden_real_scene 审计(parity_audit/report.md §7.5): `vertical_ultra_short`
+/// 场景组的 `vert_small` 档课表小窗若与普通 `small` 档同高(110px), 4 节课
+/// (golden_courses max_node=4, meal_break_count=0) 在该高度下 slotH 落入
+/// `week_grid_color_band` 色带分支(无文字), `long_names` 夹具因此失效,
+/// 渲染与 `widget/week_grid/small` 逐字节重复。`tests/golden/scenes.json`
+/// 的 `vert_small` 高度改为 140px 后 slotH 应脱离色带分支, 使长课名差异
+/// 能在渲染里体现(场景夹具生效, 非设计重复)。
+#[test]
+fn vert_small_fixture_height_escapes_color_band_for_golden_max_node() {
+    let max_node = 4; // golden_courses(): start_node ∈ {1,3}, step=2 → 3+2-1
+    let density = 1.0;
+    let font_scale = 1.0;
+    let meal_break_count = 0;
+
+    // 旧夹具高度(与 widget_tiers.small 相同, 110px)会落入色带分支,
+    // 导致 vert_small 的 long_names 差异不可见。
+    let (_, old_slot_h) =
+        week_grid_body_geom_px(110, density, max_node, meal_break_count, font_scale);
+    assert!(week_grid_color_band(old_slot_h, density));
+
+    // 修复后的 widget_tiers.vert_small 高度(140px)脱离色带分支。
+    let (_, new_slot_h) =
+        week_grid_body_geom_px(140, density, max_node, meal_break_count, font_scale);
+    assert!(!week_grid_color_band(new_slot_h, density));
+}
