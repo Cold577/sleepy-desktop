@@ -52,6 +52,19 @@ Windows CI 使用 `windows-latest`，安装包形态为便携 ZIP，教务登录
 
 `golden` 的失败原因是基线目录为空，比较脚本返回 `no_baselines`、比较 0 张。这是待截图评审后入库基线的已知状态，本轮不处理。仍待解决：基线图片尚未入库，严格比较模式下的实际比对数仍为 0。
 
+### 2026 年 12 月 26 日基线入库记录
+
+项目负责人批准将 PR #2（`feat/golden-real-scene`）并入 `feat/desktop-port`，并把该 PR 对应 CI 运行拍出的 136 张截图入库为 golden 基线。
+
+| Git 提交 | 目的 | 对应运行 | 作业结果 |
+| --- | --- | --- | --- |
+| `49cdc6f`（快进并入，原 PR #2 三个提交 `4ee7fc4`/`cc5e511`/`49cdc6f`） | 把课表顶栏绘制等场景改走应用真实绘制路径，消除之前 golden 截图走的是占位渲染路径的问题；并入前对应 [PR CI 51963211566](https://github.com/lingion/sleepy-desktop/actions/runs/51963211566) 的非 golden 作业全部通过 | [push 51967688706](https://github.com/lingion/sleepy-desktop/actions/runs/51967688706) 与 [PR 51967693407](https://github.com/lingion/sleepy-desktop/actions/runs/51967693407) | 未等待（基线仍为空，`golden` 预期失败，本轮不消费其结果） |
+| `a1d5884` | 入库运行 51963211566（headSha `49cdc6f`）产出的 136 张截图为 golden 基线；复制前用 sha256 核对下载目录与该运行产物逐字节一致 | [push 51967990430](https://github.com/lingion/sleepy-desktop/actions/runs/51967990430) 与 [PR 51967995842](https://github.com/lingion/sleepy-desktop/actions/runs/51967995842) | 两端 8 个作业全部通过，`golden` 比较 `{"total": 136, "failed": 0, "missing": 0}` |
+
+基线入库后两轮运行（push 与 pull_request）的 `golden` 作业均一次性通过，136 张截图全部在容差范围内，没有出现跨平台渲染抖动导致的失败，因此未对 `tests/golden/tolerance_policy.json` 做任何调整。
+
+已知局限：这批基线截图是在 xvfb+llvmpipe 离屏软渲染下产出，玻璃主题没有真实光学效果；部分截图逐字节重复；应用尚缺表头日期与节次卡片等功能。因此本批基线锁定的是当前渲染现状本身，不代表与 Android 端的一致性，双端像素级对照仍待后续批次。`tolerance_policy.json` 顶层 `status` 仍为 `proposal_pending_controller_adjudication`（该字段针对容差数值本身是否已经控制器裁决，与本次基线 PNG 入库是两件事，故未改动）。
+
 ## 恢复顺序
 
 1. 在现有 PR 分支触发 CI，按提交 SHA 核对所有作业。先确认两端 Clippy 放行，再核对全工作区测试，尤其是此前的玻璃轮廓和学校目录失败项。以终态日志记录每轮结果。
