@@ -11202,7 +11202,19 @@ mod host_topbar_icon_wiring {
             circles.iter().filter(|(_, f)| *f == scheme.primary).count(),
             "当前周唯一 primary"
         );
-        let week7 = text_center(&out, "7");
+        // 不用 text_center(&out, "7") 取点: 左侧节次卡补上节次号后(header.rs
+        // header_label_text, arabic 样式即裸数字)背景网格里也会出现独立文本 "7"
+        // (第 7 节), find_map 命中顺序不保证先取到选择器圆标。改用已校验过的
+        // 20 颗周圆按行主序取第 7 颗(与 android_week_picker_rows_center_horizontally
+        // 同一排布假设: FlowRow 行主序 1..maxWeek)。
+        let mut circles_sorted = circles.clone();
+        circles_sorted.sort_by(|a, b| {
+            a.0.y
+                .partial_cmp(&b.0.y)
+                .unwrap()
+                .then(a.0.x.partial_cmp(&b.0.x).unwrap())
+        });
+        let week7 = circles_sorted[6].0;
         topbar_click(&ctx, &mut app, week7);
         assert_eq!(
             7,
@@ -13046,7 +13058,19 @@ mod app_closeout_quick_add_host {
         let snap = app.schedule_snapshot.as_ref().expect("网格快照");
         let env = sleepy_app::host::prefs_bridge::schedule_page_env(app.repo.prefs(), density, 1.0);
         let pad = sleepy_app::screens::schedule::grid::grid_padding_dp(env.scale, env.density);
-        let head = sleepy_app::screens::schedule::grid::day_head_height_dp(env.scale, false);
+        // has_date(CourseTableView.kt:1031 showDate && startDate.isNotBlank()):
+        // 与生产装配处(paint_schedule 的 date_ctx.start_date = current_table().start_date)
+        // 同一口径, 否则 show_date 出厂默认开时日头实高 56 与这里假定的 52 对不上。
+        let start_date = app
+            .pipeline
+            .current_table()
+            .map(|t| t.start_date.clone())
+            .unwrap_or_default();
+        let has_date = sleepy_app::screens::schedule::grid::grid_day_head_has_date(
+            env.show_date,
+            &start_date,
+        );
+        let head = sleepy_app::screens::schedule::grid::day_head_height_dp(env.scale, has_date);
         let day_index = snap
             .sorted_days
             .iter()
