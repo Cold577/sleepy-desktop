@@ -120,5 +120,8 @@ pub fn schedule_page_env<S: PrefsStore>(
         header_show_x: prefs.is_period_header_show_x(),
         header_hide_time: prefs.is_period_header_hide_time(),
         header_time_alignment: normalize_time_alignment(&prefs.get_period_header_time_alignment()),
+        // KEY_SHOW_DATE(AppPrefs.kt, 出厂值 true), 与课表 Full 视图 WeekPageContext.show_date
+        // 同一个 prefs 键(main.rs 装配处亦用 prefs.is_show_date())。
+        show_date: prefs.is_show_date(),
     }
 }

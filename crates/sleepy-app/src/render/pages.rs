@@ -517,6 +517,11 @@ pub struct SchedulePageEnv {
     pub header_hide_time: bool,
     /// 时间串对齐: "dash" 或 "center"(AppPrefs.kt:987-991 归一)。
     pub header_time_alignment: &'static str,
+    /// 日头日期开关(AppPrefs.kt KEY_SHOW_DATE, 出厂值 true; CourseTableView.kt:156
+    /// showDate): 开且锚日有效时日头星期名下加 M 补零两位的 "MM-dd"(DateUtils.shortDate
+    /// :87-88), 并把日头高度从 52 改 56(:1835)。isToday 高亮不受本开关限制, 只要
+    /// ScheduleDateContext::start_date 非空就生效(:1836-1842 runCatching isDateToday)。
+    pub show_date: bool,
 }
 
 impl Default for SchedulePageEnv {
@@ -536,6 +541,7 @@ impl Default for SchedulePageEnv {
             header_show_x: false,
             header_hide_time: false,
             header_time_alignment: "dash",
+            show_date: false,
         }
     }
 }
@@ -669,6 +675,38 @@ pub fn show_schedule_page(
     dark: bool,
     color_of: impl Fn(&Course) -> u32,
 ) -> Option<ScheduleGridSnapshot> {
+    show_schedule_page_dated(
+        ui, scheme, courses, time_json, visible_days, env, card_style, grey_days, dark, None,
+        color_of,
+    )
+}
+
+/// 日头锚日上下文(新增, 不改旧入口): 供日头画日期与 isToday 高亮消费
+/// (CourseTableView.kt:1031-1035 dateStr 计算 + :1836-1842 isToday)。
+/// start_date 留空即视为锚日无效, 日头退化为旧行为(无日期、不高亮今天)。
+#[derive(Debug, Clone)]
+pub struct ScheduleDateContext {
+    pub start_date: String,
+    pub current_week: i32,
+    pub today: chrono::NaiveDate,
+}
+
+/// show_schedule_page 的带锚日版本(新函数, 旧入口 show_schedule_page 保留并原样转发
+/// date_ctx=None, 行为不变, 避免改动公共签名引起的合并冲突)。
+#[allow(clippy::too_many_arguments)]
+pub fn show_schedule_page_dated(
+    ui: &mut Ui,
+    scheme: &crate::theme::palette::WakeUpColorScheme,
+    courses: &[Course],
+    time_json: Option<&str>,
+    visible_days: &[i32],
+    env: &SchedulePageEnv,
+    card_style: &ScheduleCardStyle,
+    grey_days: &[i32],
+    dark: bool,
+    date_ctx: Option<&ScheduleDateContext>,
+    color_of: impl Fn(&Course) -> u32,
+) -> Option<ScheduleGridSnapshot> {
     if visible_days.is_empty() {
         return None;
     }
@@ -701,7 +739,16 @@ pub fn show_schedule_page(
     let gap_h = row_gap_scaled_dp(env.scale);
     let gap_w = col_gap_scaled_dp(env.scale);
     let time_w = period_header_time_width_dp(ui.painter(), &visible.slots, env);
-    let head_h = day_head_height_dp(env.scale, false);
+    // 日头日期开关(CourseTableView.kt:1031 showDate && startDate.isNotBlank()):
+    // 锚日有效才算"有日期", 决定日头统一高度 56/52(:1835)。
+    let anchor_start_date = date_ctx
+        .map(|c| c.start_date.trim())
+        .filter(|s| !s.is_empty());
+    let has_date = crate::screens::schedule::grid::grid_day_head_has_date(
+        env.show_date,
+        date_ctx.map(|c| c.start_date.as_str()).unwrap_or(""),
+    );
+    let head_h = day_head_height_dp(env.scale, has_date);
     let band = meal_gap_extra_dp(env.long_break_spacing, env.scale, env.font_scale);
     // 锚行按显示行映射(基线 CourseTableView.kt:382-393 renderSlots.indexOfLast
     // { it.nodeEnd == leftNode }): 检测按节次数组序给出配置行号, 显示行按节次号排序,
@@ -744,19 +791,65 @@ pub fn show_schedule_page(
     let body_left = rect.left() + pad;
     let body_top = rect.top() + pad;
 
-    // 日头(CourseTableView.kt:1835-1838)。
+    // 日头(CourseTableView.kt:1031-1035 dateStr + :1826-1864 DayHeadCell)。
     let head_corner = day_head_corner_dp(env.scale, env.corner_ratio);
     for (index, dow) in visible_days.iter().enumerate() {
         let x = body_left + time_w + gap_w * (index as f32 + 1.0) + day_w * index as f32;
         let head_rect = Rect::from_min_size(egui::pos2(x, body_top), Vec2::new(day_w, head_h));
-        painter.rect_filled(head_rect, head_corner, scheme.surface_container);
-        painter.text(
-            head_rect.center(),
-            Align2::CENTER_CENTER,
-            day_name(*dow),
-            FontId::proportional(12.0 * env.scale),
-            scheme.on_surface_variant,
+        // isToday(:1836-1842 runCatching dateOfWeek+isDateToday): 锚日非空才判, 不受
+        // show_date 开关限制(安卓 showDate 只管 dateStr 文案, isToday 判定是独立分支)。
+        let is_today = date_ctx
+            .filter(|c| !c.start_date.trim().is_empty())
+            .and_then(|c| {
+                crate::widgets::week_display::date_of_week(&c.start_date, c.current_week, *dow)
+                    .map(|d| sleepy_core::date_utils::is_date_today(d, c.today))
+            })
+            .unwrap_or(false);
+        // dateStr(:1031-1035): showDate 且锚日合法时取 DateUtils.shortDate = "MM-dd"
+        // (补零两位, 非 M月d日; 与 FullWeekView 的中文日期文案不同源)。
+        let date_str = has_date.then(|| anchor_start_date.zip(date_ctx)).flatten().and_then(
+            |(start_date, c)| {
+                crate::widgets::week_display::date_of_week(start_date, c.current_week, *dow)
+                    .map(|d| format!("{:02}-{:02}", d.month(), d.day()))
+            },
         );
+        let (bg, fg) = if is_today {
+            (scheme.primary_container, scheme.on_primary_container)
+        } else {
+            (scheme.surface, scheme.on_surface_variant)
+        };
+        painter.rect_filled(head_rect, head_corner, bg);
+        if let Some(date_str) = &date_str {
+            // 两行(:1843-1860 Column spacedBy(1dp)): 星期名 14sp SemiBold 在上,
+            // 日期 10sp 在下, 行距各自折算, 不复用单行居中几何。
+            let gap = 1.0 * env.scale;
+            let name_size = 14.0 * env.scale;
+            let date_size = 10.0 * env.scale;
+            let total_h = name_size + gap + date_size;
+            let top = head_rect.center().y - total_h / 2.0;
+            painter.text(
+                egui::pos2(head_rect.center().x, top),
+                Align2::CENTER_TOP,
+                day_name(*dow),
+                FontId::proportional(name_size),
+                fg,
+            );
+            painter.text(
+                egui::pos2(head_rect.center().x, top + name_size + gap),
+                Align2::CENTER_TOP,
+                date_str,
+                FontId::proportional(date_size),
+                fg,
+            );
+        } else {
+            painter.text(
+                head_rect.center(),
+                Align2::CENTER_CENTER,
+                day_name(*dow),
+                FontId::proportional(12.0 * env.scale),
+                fg,
+            );
+        }
     }
 
     // 时间列 + 分隔线 + 课程卡。
