@@ -29,7 +29,8 @@ use sleepy_app::render::nav::{
     report_dock_measurement, show_bottom_nav, show_rail, NavStyle, ATTACHED_BAR_FALLBACK_DP,
 };
 use sleepy_app::render::pages::{
-    show_manage_tab_styled, show_schedule_page, show_today_page, ManageTabAction, TodayPageAction,
+    show_manage_tab_styled, show_schedule_page_dated, show_today_page, ManageTabAction,
+    ScheduleDateContext, TodayPageAction,
 };
 use sleepy_app::render::settings::{
     show_about_page, show_appearance_sections, show_backup_page, show_general_page, show_mine_page,
@@ -4278,8 +4279,22 @@ impl ShellApp {
         }
         let card_style =
             sleepy_app::host::schedule_pipeline::schedule_card_style(self.repo.prefs_mut());
+        // 日头日期/isToday 锚日上下文(CourseTableView.kt:1031-1035、:1836-1842):
+        // 与 FullWeekView 装配处(:4109-4112)同一来源 current_table().start_date。
+        let date_ctx = {
+            let start_date = self
+                .pipeline
+                .current_table()
+                .map(|t| t.start_date.clone())
+                .unwrap_or_default();
+            ScheduleDateContext {
+                start_date,
+                current_week: week,
+                today: self.data_now().date(),
+            }
+        };
         // 义务 13: 网格手势快照逐帧登记(空态早退 → None 清快照)。
-        self.schedule_snapshot = show_schedule_page(
+        self.schedule_snapshot = show_schedule_page_dated(
             ui,
             scheme,
             &courses,
@@ -4289,6 +4304,7 @@ impl ShellApp {
             &card_style,
             &grey_days,
             dark,
+            Some(&date_ctx),
             |course| colors.get(&course.id).copied().unwrap_or(neutral),
         );
         if self.schedule_snapshot.is_none() {

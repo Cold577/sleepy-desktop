@@ -721,6 +721,12 @@ pub fn day_head_corner_dp(scale: f32, corner_ratio: f32) -> f32 {
     (10.0 * scale) * corner_ratio.min(1.0)
 }
 
+/// 日头"有日期"判定(:1031 showDate && startDate.isNotBlank()): 两者都成立才算,
+/// 决定日头统一高度取 56 还是 52(:1835)。纯逻辑单点, 供 pages.rs 消费。
+pub fn grid_day_head_has_date(show_date: bool, start_date: &str) -> bool {
+    show_date && !start_date.trim().is_empty()
+}
+
 /// GridCourseNameLayoutTest 契约: 每行字数 = floor(width/charWidth), 下限 1。
 pub fn chars_per_line(width_px: f32, character_width_px: f32) -> i32 {
     ((width_px / character_width_px) as i32).max(1)
@@ -771,5 +777,18 @@ mod container_fold_tests {
             "数组 → toString 紧凑文本"
         );
         assert_eq!("", org_opt_string(row, &order, "absent"), "缺键返回空串");
+    }
+}
+
+#[cfg(test)]
+mod grid_day_head_has_date_tests {
+    use super::grid_day_head_has_date;
+
+    #[test]
+    fn requires_both_switch_on_and_anchor_date_present() {
+        assert!(grid_day_head_has_date(true, "2026-09-01"));
+        assert!(!grid_day_head_has_date(false, "2026-09-01"), "开关关闭即退回旧行为");
+        assert!(!grid_day_head_has_date(true, ""), "锚日空串视为无效");
+        assert!(!grid_day_head_has_date(true, "   "), "锚日全空白视为无效");
     }
 }
