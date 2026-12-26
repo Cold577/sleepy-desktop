@@ -2163,6 +2163,16 @@ fn android_parity_exact_se_square() {
         0xbfc90fdbu32,
         0xbfc90fdbu32,
     ];
+    // 正方形 64x64 的半径 32 等于半边长, 整条轮廓退化为内切圆, 该退化边界上的三次
+    // 控制点输入落在 pow/tan 定义域边缘, 使 glibc libm 与 Apple libm 的已知平台
+    // 差异在这里放大到 16 ULP。四处位点都是对称控制点, 同一量级同一根因, 统一给
+    // 16 ULP 预算; 其余坐标槽仍是 8 ULP, 角度槽仍是 2 ULP, 表头仍是全位级。
+    // - index 17(slot 4 off 1) 与 index 90(slot 22 off 2): 2026-12-18 ubuntu-latest
+    //   容器实测 16 ULP(actual=0.5317173 expected=0.53171825), 本机 Apple libm 为 0 ULP。
+    // - index 112(slot 28 off 0): CI 51901391295 的 ubuntu 容器实测 16 ULP, 日志原样为
+    //   "coord slot 28 off 0: actual=0.5317173 expected=0.53171825 ulp=16"。
+    // - index 123(slot 30 off 3): 安卓快照中与 index 112 互为镜像的对称坐标槽, 沿用同一
+    //   预算预先覆盖, 尚未观测到独立超差。
     let symmetric_control_point_tolerances = [(17, 16), (90, 16), (112, 16), (123, 16)];
     let mut differences = std::vec::Vec::new();
     for (density, expected) in [(2.0, &expected2), (1.0, &expected1)] {
