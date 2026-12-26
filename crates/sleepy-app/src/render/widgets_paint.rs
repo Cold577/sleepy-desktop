@@ -342,10 +342,8 @@ fn paint_widget_period_header_three_line(
     let card_w = (placement.content_width + 2.0 * card_pad).max(1.0);
     let card_h = slot_h.max(1.0);
     let card_left = center_x - card_w / 2.0;
-    let card_rect = egui::Rect::from_min_size(
-        egui::pos2(card_left, row_y),
-        egui::vec2(card_w, card_h),
-    );
+    let card_rect =
+        egui::Rect::from_min_size(egui::pos2(card_left, row_y), egui::vec2(card_w, card_h));
     painter.rect_filled(card_rect, dp(8.0), card_bg);
     let base_x = card_left + card_pad;
     let (start_galley, _) = widget_text_galley(
@@ -384,7 +382,10 @@ fn paint_widget_period_header_three_line(
         label_color,
     );
     painter.galley(
-        egui::pos2(base_x + placement.time_base_left, content_top + time_row_h + label_row_h),
+        egui::pos2(
+            base_x + placement.time_base_left,
+            content_top + time_row_h + label_row_h,
+        ),
         end_galley,
         time_color,
     );
