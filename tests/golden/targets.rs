@@ -363,7 +363,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                         for theme in &themes {
                             out.push(GoldenTarget {
                                 id: leak_id(format!(
-                                    "schedule/header/{variant}/{lname}/{}.png",
+                                    "shell/schedule_header/{variant}/{lname}/{}.png",
                                     theme.slug()
                                 )),
                                 family: GoldenFamily::Shell,
