@@ -467,3 +467,43 @@ fn nav_style_locale_tag_is_canonical() {
         assert_eq!(base.with_locale(input).locale, tag, "{input}");
     }
 }
+
+// GlassAttachedNavigationBar 背板装配(GlassOverlays.kt:413-420
+// NativeGlassSheetTopSectionShape + GlassControlModifier.kt:136 role=Sheet
+// blur 覆写): 角半径 TL/TR=36dp、BR/BL=0dp, 水平各收 8dp, 垂直不收;
+// 浅色 blur 覆写为 10.0, 深色沿用 LiquidGlassStyle.sheet(true) 原值 12.0。
+#[test]
+fn attached_nav_backing_matches_sheet_top_section_shape() {
+    use egui::{Pos2, Rect};
+    use sleepy_app::render::nav::glass_attached_nav_backing;
+    use sleepy_glass::pipeline::decide::PipelineTier;
+
+    let bar_rect = Rect::from_min_max(Pos2::new(0.0, 726.0), Pos2::new(420.0, 806.0));
+    let light = glass_attached_nav_backing(bar_rect, false, 1.0, PipelineTier::Full);
+    assert_eq!(light.rect_dp.min, Pos2::new(8.0, 726.0));
+    assert_eq!(light.rect_dp.max, Pos2::new(412.0, 806.0));
+    assert_eq!(light.uniforms.u_corners, [36.0, 36.0, 0.0, 0.0]);
+    assert_eq!(light.fallback.corners, [36.0, 36.0, 0.0, 0.0]);
+    // u_shape = [w, h, bevel, blur(dp)]; role=Sheet 浅色覆写 blur=10.0。
+    assert_eq!(light.uniforms.u_shape[3], 10.0);
+
+    let dark = glass_attached_nav_backing(bar_rect, true, 1.0, PipelineTier::Full);
+    // 深色不覆写, 沿用 LiquidGlassStyle::sheet(true) 的 blur=12.0。
+    assert_eq!(dark.uniforms.u_shape[3], 12.0);
+}
+
+// TintOnly 不是本函数的闸(闸在 glass_pipeline_available/show_bottom_nav 调
+// 用侧); 本函数本身对三档都应产出确定的 fallback(供 BlurVibrancy 消费),
+// 回归 Full/BlurVibrancy 两档 uniforms/fallback 各自非零初始化。
+#[test]
+fn attached_nav_backing_blur_vibrancy_tier_reuses_same_shape() {
+    use egui::{Pos2, Rect};
+    use sleepy_app::render::nav::glass_attached_nav_backing;
+    use sleepy_glass::pipeline::decide::PipelineTier;
+
+    let bar_rect = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(360.0, 80.0));
+    let backing = glass_attached_nav_backing(bar_rect, false, 2.0, PipelineTier::BlurVibrancy);
+    assert_eq!(backing.rect_dp.width(), 344.0);
+    assert_eq!(backing.rect_dp.height(), 80.0);
+    assert_eq!(backing.fallback.corners, [36.0, 36.0, 0.0, 0.0]);
+}
