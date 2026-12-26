@@ -37,6 +37,20 @@ Windows CI 使用 `windows-latest`，安装包形态为便携 ZIP，教务登录
 | --- | --- | --- |
 | `94107c9` | 在截图工具的 WGPU 初始化作用域内固定适配器与设备请求 future，解决远程 Clippy 报出的堆分配问题 | Git 差异检查通过，等待推送后由现有 CI 验证 |
 
+### 2026 年 12 月 26 日恢复记录
+
+本节记录 `3974f7f` 之后的一轮 CI 恢复。此前 5 个作业通过、3 个失败的基线已经消除，除 `golden` 以外的全部作业在线上通过。
+
+| Git 提交 | 目的 | 对应运行 | 作业结果 |
+| --- | --- | --- | --- |
+| `3974f7f` | 给正方形轮廓对照用例中索引 17、90、112、123 的坐标设置 16 ULP 预算，解决 Linux 与 Windows 浮点库在对称坐标归一化上的差异 | [push 51952888613](https://github.com/lingion/sleepy-desktop/actions/runs/51952888613) 与 [PR 51952894460](https://github.com/lingion/sleepy-desktop/actions/runs/51952894460) | 两端 `commit-lint`、`fmt-clippy-test`、`build-release`、`gui-smoke` 共 7 个作业全部通过，`golden` 失败 |
+| `c492ec2` | 让 golden 作业输出桌面截图与安卓参照的并排对照包，便于目检 | 同上 | 未改变作业结论 |
+| `e5e9267` | 把 3974f7f 删掉的实测说明写回容差调用处，标明根因、运行号与实测数值 | [push 51955712487](https://github.com/lingion/sleepy-desktop/actions/runs/51955712487) 与 [PR 51955718012](https://github.com/lingion/sleepy-desktop/actions/runs/51955718012) | 两端 7 个作业全部通过，`golden` 失败 |
+
+两轮四个运行中 `fmt-clippy-test` 的 Linux 与 Windows 均执行到全工作区测试并通过，`build-release` 上传 `linux-deb-appimage` 与 `windows-portable`，`gui-smoke` 在 Xvfb 与 Windows 桌面均通过。此前排在玻璃轮廓用例之后的测试二进制在这一轮完整跑过，没有再出现新的失败项。
+
+`golden` 的失败原因是基线目录为空，比较脚本返回 `no_baselines`、比较 0 张。这是待截图评审后入库基线的已知状态，本轮不处理。仍待解决：基线图片尚未入库，严格比较模式下的实际比对数仍为 0。
+
 ## 恢复顺序
 
 1. 在现有 PR 分支触发 CI，按提交 SHA 核对所有作业。先确认两端 Clippy 放行，再核对全工作区测试，尤其是此前的玻璃轮廓和学校目录失败项。以终态日志记录每轮结果。
