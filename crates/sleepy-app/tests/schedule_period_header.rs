@@ -287,3 +287,128 @@ fn time_column_width_follows_period_header_prefs() {
         failures.join("\n")
     );
 }
+
+/// 节次卡绘制(SingleTimeHeadCell CourseTableView.kt:1643-1697; PeriodHeaderCellContent.kt):
+/// 无头跑一帧, 收集 (文本, 字号, 色) 与填充矩形。返回 (快照, 文本, 填充)。
+fn paint_rect_and_text(
+    env: &SchedulePageEnv,
+) -> (
+    ScheduleGridSnapshot,
+    Vec<(String, f32, Color32)>,
+    Vec<(Rect, u8, Color32)>,
+) {
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let scheme = light_scheme();
+    let pane = Rect::from_min_size(Pos2::ZERO, PANE);
+    let input = RawInput {
+        screen_rect: Some(pane),
+        ..Default::default()
+    };
+    let style = ScheduleCardStyle {
+        sub_info: "room".to_owned(),
+        holiday_style: "grey".to_owned(),
+    };
+    let courses = courses();
+    let mut snapshot = None;
+    let mut output = ctx.run_ui(input, |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(pane), |ui| {
+            ui.set_clip_rect(pane);
+            snapshot = show_schedule_page(
+                ui,
+                &scheme,
+                &courses,
+                Some(DEFAULT_TIME_JSON),
+                &[1, 2, 3, 4, 5, 6, 7],
+                env,
+                &style,
+                &[],
+                false,
+                |_| 0xFFE5_7373,
+            );
+        });
+    });
+    output.textures_delta.clear();
+    let mut texts = Vec::new();
+    let mut fills = Vec::new();
+    for clipped in &output.shapes {
+        match &clipped.shape {
+            egui::Shape::Text(t) => texts.push((
+                t.galley.job.text.clone(),
+                t.galley.job.sections[0].format.font_id.size,
+                t.galley.job.sections[0].format.color,
+            )),
+            egui::Shape::Rect(r) if r.fill.a() > 0 => {
+                fills.push((r.rect, r.corner_radius.nw, r.fill))
+            }
+            _ => {}
+        }
+    }
+    (snapshot.expect("课表应画出网格"), texts, fills)
+}
+
+#[test]
+fn period_cells_paint_surface_container_low_card_with_label_and_time() {
+    let env = factory_env();
+    let (snap, texts, fills) = paint_rect_and_text(&env);
+    let scheme = light_scheme();
+    // 卡底 surfaceContainerLow(CourseTableView.kt:1663), 圆角 8×scale×min(cornerRatio,1)(:1649),
+    // 卡宽 = 时间列宽 time_w。
+    let time_w = snap.time_w - grid_padding_dp(env.scale, env.density);
+    let card = fills
+        .iter()
+        .find(|(r, corner, fill)| {
+            *corner == 8
+                && *fill == scheme.surface_container_low
+                && (r.width() - time_w).abs() < 0.01
+        })
+        .expect("节次卡矩形");
+    assert!(card.0.height() > 0.0);
+    // legacy 两行: 节次号 + 合并时间串; 不再单独画 start 文本。
+    assert!(
+        texts.iter().any(|(t, ..)| t == "08:00-08:45"),
+        "时间串合并文案: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|(t, ..)| t == "1"),
+        "节次号文本: {texts:?}"
+    );
+    // 标签 onSurface, 时间 onSurfaceVariant(PeriodHeaderCellContent.kt:431/439)。
+    let label = texts.iter().find(|(t, ..)| t == "1").expect("节次号");
+    assert_eq!(label.2, scheme.on_surface, "节次号 onSurface");
+    let time = texts
+        .iter()
+        .find(|(t, ..)| t == "08:00-08:45")
+        .expect("合并时间串");
+    assert_eq!(time.2, scheme.on_surface_variant, "时间串 onSurfaceVariant");
+}
+
+#[test]
+fn three_line_layout_paints_start_label_end_three_texts() {
+    let env = SchedulePageEnv {
+        header_layout: "three_line",
+        ..factory_env()
+    };
+    let (_snap, texts, fills) = paint_rect_and_text(&env);
+    // 三行式(:255-386): 不再画合并时间串, 分别画 displayStart / 标签 / displayEnd 三行。
+    assert!(
+        !texts.iter().any(|(t, ..)| t == "08:00-08:45"),
+        "三行式不画合并时间串"
+    );
+    assert!(
+        texts.iter().any(|(t, ..)| t == "08:00"),
+        "三行式画开始时间: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|(t, ..)| t == "08:45"),
+        "三行式画结束时间: {texts:?}"
+    );
+    // 三行字号上限 16(MAX_LABEL_SP), 下限 11; 标签字号应 ≥ 11。
+    let label = texts.iter().find(|(t, ..)| t == "1").expect("三行节次号");
+    assert!(
+        label.1 >= 11.0 && label.1 <= 16.0,
+        "三行标签字号 {}",
+        label.1
+    );
+    assert!(!fills.is_empty());
+}

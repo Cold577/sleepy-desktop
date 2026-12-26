@@ -405,7 +405,7 @@ mod card_paint_fix {
         let expected_alpha = (255.0f32 * 0.6).round() as u8;
         assert_eq!(f.color.a(), expected_alpha, "灰日文字 alpha inactive 0.6");
         // 网格底色 surface_container_high(基线 CourseTableView.kt:406)整块铺在课程卡之前,
-        // 与日头的 surface_container 一样不是卡底, 先排除。
+        // 节次卡 surface_container_low(CourseTableView.kt:1663)与日头一样不是卡底, 先排除。
         let card = output
             .shapes
             .iter()
@@ -413,6 +413,7 @@ mod card_paint_fix {
                 Shape::Rect(r)
                     if r.fill != scheme.surface
                         && r.fill != scheme.surface_container
+                        && r.fill != scheme.surface_container_low
                         && r.fill != scheme.surface_container_high
                         && r.fill.a() > 0 =>
                 {

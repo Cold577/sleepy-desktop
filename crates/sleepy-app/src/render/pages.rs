@@ -917,23 +917,95 @@ pub fn show_schedule_page_dated(
     // 时间列 + 分隔线 + 课程卡。
     let cols_left = body_left + time_w + gap_w;
     let body_y0 = body_top + head_h + gap_h;
-    // 节次卡(CellContent:180-196 dash/center 轴 + legacy_axis_x/legacy_row_offsets
-    // 决策函数, header.rs 已有, 这里接上而不重写): 每行量 label/时间墨迹宽, 按
-    // header_time_alignment 选 dash 或 center 轴, 卡宽取本函数已算好的 time_w。
-    // 三行式(three_line)悬挂字号/竖向 union fit(:325-386)不在本次范围, 仍按这套
-    // legacy 两行几何画, 与 time_w 的宽度口径(period_header_time_width_dp)一致。
+    // 节次卡(基线 SingleTimeHeadCell CourseTableView.kt:1643-1697: 8×scale×min(cornerRatio,1)
+    // 圆角、surfaceContainerLow 底、3×scale 内边距; PeriodHeaderCellContent.kt 三类内容:
+    // three_line 三行(:255-386 列级字号 + 列级排布 + 行内守卫 + ink union 居中),
+    // legacy hideTime 单行缩字(:408-427), legacy 两行(:432-500 dash 轴 + 列级 union 垂直)。
     use crate::render::measure::{PainterMeasurer, TextMeasurer};
     use crate::screens::schedule::header::{
-        header_label_text, legacy_axis_x, legacy_row_offsets, LegacyDashRowInk, BASE_LABEL_SP,
-        BASE_TIME_SP,
+        adaptive_font_for_column, header_label_text, ink_union_placement,
+        legacy_column_vertical_fit, legacy_dash_column_px, legacy_row_offsets,
+        solve_column_placement, three_line_guard_scale, LegacyDashRowInk, PeriodHeaderMetrics,
+        RowConstraint, BASE_LABEL_SP, BASE_TIME_SP, MAX_LABEL_SP, PERIOD_HEADER_CARD_PAD_DP,
     };
     let time_measurer = PainterMeasurer::new(painter, egui::FontFamily::Proportional);
     let label_measurer = PainterMeasurer::new(painter, crate::theme::fonts::medium_family());
     let time_size = BASE_TIME_SP * env.scale;
     let label_size = BASE_LABEL_SP * env.scale;
     let px = |w: f32| (w * env.density).ceil();
+    let card_pad = PERIOD_HEADER_CARD_PAD_DP * env.scale;
+    let card_corner = 8.0 * env.scale * env.corner_ratio.min(1.0);
+    // 卡内容高(基线 CourseTableView.kt:512-521): 最矮非占位行 rowHeightAt − gapH − 2×pad。
+    let content_h_dp = (row_h - gap_h - 2.0 * card_pad).max(1.0);
+    let content_h_px = content_h_dp * env.density;
+    let rows: Vec<(&sleepy_core::time_table::TimeSlot, String)> = visible
+        .slots
+        .iter()
+        .filter(|slot| !slot.is_placeholder())
+        .map(|slot| {
+            let label = header_label_text(
+                slot.node_start,
+                slot.node_end,
+                env.header_style,
+                env.header_show_x,
+            );
+            (slot, label)
+        })
+        .collect();
+    let is_three_line = env.header_layout == "three_line";
+    // 三行列级字号(:523-564, 卡宽 240 固定)与列级排布(:600-621, 基准字号宽 × 16/12)。
+    let (column_font, placements) = if is_three_line {
+        let projection = MAX_LABEL_SP / BASE_LABEL_SP;
+        let mut constraints: Vec<RowConstraint> = Vec::with_capacity(rows.len());
+        let mut metrics: Vec<PeriodHeaderMetrics> = Vec::with_capacity(rows.len());
+        for (slot, label) in &rows {
+            let start_px = px(time_measurer.text_width(&slot.display_start, time_size));
+            let end_px = px(time_measurer.text_width(&slot.display_end, time_size));
+            let label_px = px(label_measurer.text_width(label, label_size));
+            let time_max_px = start_px.max(end_px);
+            constraints.push(RowConstraint {
+                ink_width_sp: (time_max_px + label_px) / env.density,
+                time_max_width_sp: time_max_px / env.density,
+                label_width_sp: label_px / env.density,
+            });
+            metrics.push(PeriodHeaderMetrics {
+                start_width: start_px * projection,
+                end_width: end_px * projection,
+                label_width: label_px * projection,
+                show_x: env.header_show_x && slot.node_start == slot.node_end,
+            });
+        }
+        let font = adaptive_font_for_column(240.0, content_h_dp, &constraints);
+        (
+            Some(font),
+            solve_column_placement(&metrics, env.header_hanging),
+        )
+    } else {
+        (None, Vec::new())
+    };
+    // legacy 两行列级几何(:565-590 dash 轴、:396-449 行墨迹与列级 union 垂直)。
+    // 行高取样式 lineHeight(headerLabelStyle 14×scale、headerTimeStyle 13×scale)。
+    let legacy_rows: Vec<LegacyDashRowInk> = rows
+        .iter()
+        .map(|(slot, label)| LegacyDashRowInk {
+            label_px: px(label_measurer.text_width(label, label_size)),
+            time_left_px: px(time_measurer.text_width(&slot.display_start, time_size)),
+            dash_px: px(time_measurer.text_width("-", time_size)),
+            time_right_px: px(time_measurer.text_width(&slot.display_end, time_size)),
+            label_height_px: 14.0 * env.scale * env.density,
+            time_height_px: 13.0 * env.scale * env.density,
+        })
+        .collect();
+    let legacy_column = legacy_dash_column_px(&legacy_rows, 0.0);
+    let legacy_vertical = legacy_column_vertical_fit(
+        &legacy_rows,
+        content_h_px,
+        0.6,
+        2.0 * env.scale * env.density,
+    );
+    let label_font = crate::theme::fonts::medium_family();
     let center_time = env.header_time_alignment == "center";
-    let card_w_px = (time_w * env.density).max(0.0);
+    let mut row_cursor = 0usize;
     for (row_index, slot) in visible.slots.iter().enumerate() {
         // 标签行顶取课程卡同一套行坐标(基线 CourseTableView.kt:1099 offset(y = yOfRows(i))):
         // 不另设游标逐行累加, 否则每行比卡片网格多走 gapH, 越往下偏得越多。
@@ -942,52 +1014,106 @@ pub fn show_schedule_page_dated(
             // 占位行(TimeTableUtils.kt:241-248): 不画节次号与时间, 只占几何位。
             continue;
         }
-        let label_text = header_label_text(
-            slot.node_start,
-            slot.node_end,
-            env.header_style,
-            env.header_show_x,
+        let row_i = row_cursor;
+        row_cursor += 1;
+        let label_text = &rows[row_i].1;
+        // 卡体(:1661-1670): 行高 rowHeightAt − gapH, 圆角裁剪, surfaceContainerLow 底, 内边距。
+        let card_rect = Rect::from_min_size(
+            egui::pos2(body_left, row_top),
+            Vec2::new(time_w, (row_h - gap_h).max(0.0)),
         );
-        if env.header_hide_time {
-            // hideTime(AppPrefs.kt:979-980, CellContent:296-303): 单行只画节次号,
-            // 居中在卡宽内; 三行守卫/缩字档位(:411-413)留给后续批, 这里先保证可读不裁字。
-            painter.text(
-                egui::pos2(body_left + time_w / 2.0, row_top + row_h / 2.0),
-                Align2::CENTER_CENTER,
-                &label_text,
-                FontId::proportional(label_size),
+        painter.rect_filled(card_rect, card_corner, scheme.surface_container_low);
+        let content = card_rect.shrink(card_pad);
+        let card_painter = &painter.with_clip_rect(card_rect);
+        if let Some(font0) = column_font {
+            // 三行(:275-386): 自适应字号 → 行内不重叠守卫 → 实测宽 → 列级排布 + ink union 居中。
+            let placement = placements[row_i];
+            let mut font = font0;
+            let mut start_size = font.time_size * env.scale;
+            let mut label_size_scaled = font.label_size * env.scale;
+            let mut start_w = px(time_measurer.text_width(&slot.display_start, start_size));
+            let mut end_w = px(time_measurer.text_width(&slot.display_end, start_size));
+            let mut label_w = px(label_measurer.text_width(label_text, label_size_scaled));
+            let mut start_h = font.time_size * 1.25 * env.scale * env.density;
+            let mut label_h = font.label_size * 1.25 * env.scale * env.density;
+            let guard = three_line_guard_scale(content_h_px, start_h + label_h + start_h);
+            if guard < 1.0 {
+                font.time_size = (font.time_size * guard).max(0.1);
+                font.label_size = (font.label_size * guard).max(0.1);
+                start_size = font.time_size * env.scale;
+                label_size_scaled = font.label_size * env.scale;
+                start_w = px(time_measurer.text_width(&slot.display_start, start_size));
+                end_w = px(time_measurer.text_width(&slot.display_end, start_size));
+                label_w = px(label_measurer.text_width(label_text, label_size_scaled));
+                start_h = font.time_size * 1.25 * env.scale * env.density;
+                label_h = font.label_size * 1.25 * env.scale * env.density;
+            }
+            let ink = ink_union_placement(&placement, start_w.max(end_w), label_w);
+            let total_h = start_h + label_h + start_h;
+            let center = content.center();
+            let content_top = center.y - total_h / env.density / 2.0;
+            let content_left = center.x - ink.width / env.density / 2.0;
+            let time_left = content_left + ink.time_left / env.density;
+            card_painter.text(
+                egui::pos2(time_left, content_top),
+                Align2::LEFT_TOP,
+                &slot.display_start,
+                FontId::proportional(start_size),
+                scheme.on_surface_variant,
+            );
+            card_painter.text(
+                egui::pos2(content_left + ink.label_left / env.density, center.y),
+                Align2::LEFT_CENTER,
+                label_text,
+                FontId::new(label_size_scaled, label_font.clone()),
+                scheme.on_surface,
+            );
+            card_painter.text(
+                egui::pos2(time_left, content_top + total_h / env.density),
+                Align2::LEFT_BOTTOM,
+                &slot.display_end,
+                FontId::proportional(start_size),
                 scheme.on_surface_variant,
             );
             continue;
         }
-        let row_ink = LegacyDashRowInk {
-            label_px: px(label_measurer.text_width(&label_text, label_size)),
-            time_left_px: px(time_measurer.text_width(&slot.display_start, time_size)),
-            dash_px: px(time_measurer.text_width("-", time_size)),
-            time_right_px: px(time_measurer.text_width(&slot.display_end, time_size)),
-            label_height_px: 0.0,
-            time_height_px: 0.0,
-        };
-        let axis_x_px = legacy_axis_x(&row_ink, center_time, card_w_px);
-        let (label_left_px, time_left_px) = legacy_row_offsets(&row_ink, axis_x_px, center_time);
-        let label_left_dp = label_left_px / env.density;
-        let time_left_dp = time_left_px / env.density;
-        let gap = 2.0 * env.scale;
-        let total_h = label_size + gap + time_size;
-        let top = row_top + (row_h - total_h) / 2.0;
-        painter.text(
-            egui::pos2(body_left + label_left_dp, top),
+        if env.header_hide_time {
+            // hideTime(:408-427): 单行只画节次号, 在卡内容框内水平垂直居中。
+            card_painter.text(
+                content.center(),
+                Align2::CENTER_CENTER,
+                label_text,
+                FontId::new(BASE_LABEL_SP * env.scale, label_font.clone()),
+                scheme.on_surface,
+            );
+            continue;
+        }
+        // legacy 两行(:432-500): 列级 dash 轴 + 列级 union 垂直(字号 × fontScale), 标签
+        // 以轴居中、时间串 dash 坐轴, 两行按 union 解绝对定位。
+        let row_ink = &legacy_rows[row_i];
+        let (label_left_px, time_left_px) =
+            legacy_row_offsets(row_ink, legacy_column.dash_center_x, center_time);
+        let effective = env.scale * legacy_vertical.font_scale;
+        let top = content.top();
+        card_painter.text(
+            egui::pos2(
+                content.left() + label_left_px / env.density,
+                top + legacy_vertical.label_top_px / env.density,
+            ),
             Align2::LEFT_TOP,
-            &label_text,
-            FontId::proportional(label_size),
-            scheme.on_surface_variant,
+            label_text,
+            FontId::new(BASE_LABEL_SP * effective, label_font.clone()),
+            scheme.on_surface,
         );
         let time_text = format!("{}-{}", slot.display_start, slot.display_end);
-        painter.text(
-            egui::pos2(body_left + time_left_dp, top + label_size + gap),
+        card_painter.text(
+            egui::pos2(
+                content.left() + time_left_px / env.density,
+                top + legacy_vertical.time_top_px / env.density,
+            ),
             Align2::LEFT_TOP,
             &time_text,
-            FontId::proportional(time_size),
+            FontId::proportional(BASE_TIME_SP * effective),
             scheme.on_surface_variant,
         );
         // 长课间带不画任何东西(基线 CourseTableView.kt:1057 起只在 showSeparators 打开时给竖线
