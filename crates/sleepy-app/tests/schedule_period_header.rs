@@ -412,3 +412,22 @@ fn three_line_layout_paints_start_label_end_three_texts() {
     );
     assert!(!fills.is_empty());
 }
+
+#[test]
+fn hide_time_paints_only_label_with_shrunk_font_floor() {
+    let env = SchedulePageEnv {
+        header_hide_time: true,
+        ..factory_env()
+    };
+    let (_snap, texts, _fills) = paint_rect_and_text(&env);
+    assert!(
+        !texts.iter().any(|(t, ..)| t.contains(':')),
+        "hideTime 不画时间: {texts:?}"
+    );
+    let label = texts.iter().find(|(t, ..)| t == "1").expect("节次号");
+    assert!(
+        (label.1 - 12.0).abs() < 0.01,
+        "卡高足够时不缩字, 字号 12, 实际 {}",
+        label.1
+    );
+}

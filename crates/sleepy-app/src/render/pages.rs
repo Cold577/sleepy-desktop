@@ -923,7 +923,7 @@ pub fn show_schedule_page_dated(
     // legacy hideTime 单行缩字(:408-427), legacy 两行(:432-500 dash 轴 + 列级 union 垂直)。
     use crate::render::measure::{PainterMeasurer, TextMeasurer};
     use crate::screens::schedule::header::{
-        adaptive_font_for_column, header_label_text, ink_union_placement,
+        adaptive_font_for_column, header_label_text, hide_time_font_scale, ink_union_placement,
         legacy_column_vertical_fit, legacy_dash_column_px, legacy_row_offsets,
         solve_column_placement, three_line_guard_scale, LegacyDashRowInk, PeriodHeaderMetrics,
         RowConstraint, BASE_LABEL_SP, BASE_TIME_SP, MAX_LABEL_SP, PERIOD_HEADER_CARD_PAD_DP,
@@ -1078,12 +1078,14 @@ pub fn show_schedule_page_dated(
             continue;
         }
         if env.header_hide_time {
-            // hideTime(:408-427): 单行只画节次号, 在卡内容框内水平垂直居中。
+            // hideTime(:408-427): 单行只画节次号, 卡高装不下标签行高时按卡高/标签行高缩字,
+            // 下限 0.6; 在卡内容框内水平垂直居中。
+            let font_scale = hide_time_font_scale(content_h_px, 14.0 * env.scale * env.density);
             card_painter.text(
                 content.center(),
                 Align2::CENTER_CENTER,
                 label_text,
-                FontId::new(BASE_LABEL_SP * env.scale, label_font.clone()),
+                FontId::new(BASE_LABEL_SP * env.scale * font_scale, label_font.clone()),
                 scheme.on_surface,
             );
             continue;
