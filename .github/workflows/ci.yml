@@ -267,6 +267,7 @@ jobs:
       - name: compare.py self-test (纯函数, 无渲染)
         run: python3 tests/golden/test_compare.py
       - name: capture golden screenshots (CI only)
+        id: capture
         shell: bash
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
@@ -285,3 +286,34 @@ jobs:
             tests/golden/golden_report.json
             tests/golden/diff/**
             tests/golden/actual/**
+      - name: checkout Android screenshot references
+        id: android_reference
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+        uses: actions/checkout@v4
+        with:
+          repository: lingion/sleepy
+          ref: b356e2349f2faa35fb760a9d76a66e573ba207dc
+          path: android-screenshot-reference
+          sparse-checkout: docs/screenshots
+          persist-credentials: false
+      - name: assemble screenshot review
+        id: review
+        if: ${{ !cancelled() && steps.android_reference.outcome == 'success' }}
+        shell: bash
+        run: |
+          python3 tests/golden/build_review.py tests/golden/actual \
+            android-screenshot-reference/docs/screenshots screenshot-review \
+            "$GITHUB_SHA" "$(git -C android-screenshot-reference rev-parse HEAD)"
+      - uses: actions/upload-artifact@v4
+        id: review_upload
+        if: ${{ !cancelled() && steps.review.outcome == 'success' }}
+        with:
+          name: desktop-screenshot-review
+          path: screenshot-review/
+          retention-days: 14
+          if-no-files-found: error
+      - name: link screenshot review
+        if: ${{ !cancelled() && steps.review_upload.outcome == 'success' }}
+        env:
+          REVIEW_URL: ${{ steps.review_upload.outputs.artifact-url }}
+        run: printf '[下载桌面与 Android 截图对照包](%s)\n' "$REVIEW_URL" >> "$GITHUB_STEP_SUMMARY"

@@ -13,15 +13,13 @@ compose_target_frame 纯 CPU 帧组装 + capture_target_to_png 离屏渲染),
 | targets.rs | 场景读取器 + 帧组装 + 离屏渲染; 自 scenes.json 展开 P0 目标 (壳 48 + 导航 16 + 小窗 60 + 竖排 12 = 136) |
 | harness.rs | 截图 harness, cargo test -p sleepy-app --test golden_harness; 截屏用例 #[ignore] CI only |
 | compare.py | actual vs baselines 区域容差比对, 产 golden_report.json + diff PNG |
-| test_compare.py | compare.py 纯函数自测 (本机可跑, 零渲染) |
+| test_compare.py | compare.py 纯函数自测，由 CI 执行 |
 | tolerance_policy.json | 容差提案 (状态 proposal, 控制器裁决前不定死), 逐条覆盖 glass-3 验收点 |
 | baselines/ | 基线 PNG 目录结构; PNG 由渲染批收口后 CI 首跑标定入库 |
 
 ## 执行纪律
 
-- 本机 (Hackintosh GuC 固件缺陷) 禁跑任何 GUI/GPU/软件渲染路径,
-  连 llvmpipe 也不行; 本机验证 = cargo check + cargo test 结构用例 +
-  python3 test_compare.py。
+- 截图、渲染和各类测试统一在线上 CI 执行。本机用于编辑源码和查看 CI 结果。
 - CI: xvfb-run + llvmpipe (LIBGL_ALWAYS_SOFTWARE=1, wgpu 用 GL 后端软渲染),
   cargo test -p sleepy-app --test golden_harness -- --ignored 截屏到 actual/,
   再 python3 compare.py 比对。
@@ -44,3 +42,10 @@ tolerance_policy.json 顶层 status=proposal_pending_controller_adjudication。
 glass-3 移交验收点逐条对应规则见文件内 acceptance_point 字段;
 数值未经实跑标定, CI 首跑后按实测收敛, 改动须控制器裁决。
 安卓对照图与人工对照报告归 verify-2 (参照树 b356e2349 截图/布局 XML 推导)。
+
+## 双端截图对照
+
+CI 截图成功后，从 Android v1.1.0 的固定提交取 docs/screenshots/ 中的发布参照图，
+与本轮桌面实际画面一起打包为 desktop-screenshot-review。解压打开 index.html，
+可查看单栏页面、双栏课表和五类小窗，每个场景包含桌面经典和玻璃的深浅色原图。
+两端各用自己的演示数据和分辨率，按场景人工比较。桌面像素回归仍以 baselines/ 为准。
