@@ -371,7 +371,8 @@ use sleepy_app::glass_host::pipeline::GlassHostState;
 use sleepy_app::host::wiring::{decide_shell_frame, ShellFrameDecision};
 use sleepy_app::render::nav::{show_bottom_nav, show_rail, NavStyle};
 use sleepy_app::render::pages::{
-    show_manage_tab, show_schedule_page, show_today_page, ScheduleCardStyle, SchedulePageEnv,
+    render_schedule_topbar, show_manage_tab_styled, show_schedule_page, show_today_page,
+    show_view_switcher, ScheduleCardStyle, SchedulePageEnv,
 };
 use sleepy_app::render::settings::show_mine_page;
 use sleepy_app::render::widgets_paint::{
@@ -661,14 +662,14 @@ fn paint_shell_frame(
         ui.painter().rect_filled(gutter, 0.0, scheme.background);
         ui.painter()
             .rect_filled(right, CARD_CORNER_RADIUS, scheme.surface_container_low);
-        paint_schedule_pane(ui, left, scheme, dark, neutral);
+        paint_schedule_pane(ui, left, scheme, dark, neutral, ui_style);
         // 基线 effectiveRightTab: 课表 tab 在双栏派生为今日 (DESIGN 不变量 3)。
         let right_tab = if tab == GoldenTab::Schedule {
             GoldenTab::Today
         } else {
             tab
         };
-        paint_tab_pane(ui, right, right_tab, scheme, dark, neutral, ui_style);
+        paint_tab_pane(ui, right, right_tab, scheme, dark, neutral, ui_style, true);
     } else {
         let full = ui.max_rect();
         let bar_height = match nav_form {
@@ -687,7 +688,7 @@ fn paint_shell_frame(
             full.min,
             egui::vec2(full.width(), (full.height() - reserved).max(0.0)),
         );
-        paint_tab_pane(ui, content, tab, scheme, dark, neutral, ui_style);
+        paint_tab_pane(ui, content, tab, scheme, dark, neutral, ui_style, false);
         let bar_rect = egui::Rect::from_min_size(
             egui::pos2(full.min.x, content.max.y),
             egui::vec2(full.width(), bar_height),
@@ -714,22 +715,29 @@ fn paint_tab_pane(
     dark: bool,
     neutral: u32,
     ui_style: UiStyle,
+    compact: bool,
 ) {
     match tab {
-        GoldenTab::Schedule => paint_schedule_pane(ui, rect, scheme, dark, neutral),
-        GoldenTab::Today => paint_today_pane(ui, rect, scheme, dark, neutral),
-        GoldenTab::Manage => paint_manage_pane(ui, rect, scheme),
+        GoldenTab::Schedule => paint_schedule_pane(ui, rect, scheme, dark, neutral, ui_style),
+        GoldenTab::Today => paint_today_pane(ui, rect, scheme, dark, neutral, compact),
+        GoldenTab::Manage => paint_manage_pane(ui, rect, scheme, ui_style),
         GoldenTab::Mine => paint_mine_pane(ui, rect, scheme, ui_style),
     }
 }
 
-/// 管理页: 固定种子课表/周次/课程数直入 show_manage_tab (基线 ManagementPage)。
-fn paint_manage_pane(ui: &mut egui::Ui, rect: egui::Rect, scheme: &WakeUpColorScheme) {
+/// 管理页: 固定种子课表/周次/课程数直入 show_manage_tab_styled (基线 ManagementPage)。
+/// 接上当帧 ui_style (修复轮: 旧实现恒经典, 液态玻璃目标与经典逐像素相同)。
+fn paint_manage_pane(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    scheme: &WakeUpColorScheme,
+    ui_style: UiStyle,
+) {
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(rect);
         let table = golden_table();
         let courses = golden_courses();
-        show_manage_tab(ui, scheme, Some(&table), 15, courses.len());
+        show_manage_tab_styled(ui, scheme, Some(&table), 15, courses.len(), ui_style);
     });
 }
 
@@ -783,12 +791,18 @@ pub fn schedule_fixture_env() -> SchedulePageEnv {
 }
 
 /// 课表 pane: 固定种子课程 + 第 15 周投影 (全课 1-20 周恒在周)。
+/// 课表页顶栏固定输入: 第 15 周投影恒为"实际周"(课表 1-20 周全程在, 无提醒越界),
+/// 学期状态恒 InRange — 与 schedule_fixture_env 同一只读装配纪律, 不产第二份决策。
+const GOLDEN_SCHEDULE_WEEK: i32 = 15;
+
+#[allow(clippy::too_many_arguments)]
 fn paint_schedule_pane(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     scheme: &WakeUpColorScheme,
     dark: bool,
     neutral: u32,
+    ui_style: UiStyle,
 ) {
     let courses = golden_courses();
     let colors = course_colors(&courses, dark, neutral);
@@ -798,8 +812,36 @@ fn paint_schedule_pane(
         holiday_style: "grey".to_string(),
     };
     let visible_days: Vec<i32> = (1..=7).collect();
+    let glass_tier = if ui_style == UiStyle::LiquidGlass {
+        Some(PipelineTier::Full)
+    } else {
+        None
+    };
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(rect);
+        use sleepy_app::screens::schedule::topbar as tb;
+        let week = GOLDEN_SCHEDULE_WEEK;
+        let week_label =
+            sleepy_app::render::strings::resolve_string("schedule_current_week")
+                .replace("%1$d", &week.to_string());
+        let number_label = tb::week_number_label(week);
+        let week_description = tb::week_description(tb::SemesterStatus::InRange, week, None);
+        let _clicks = render_schedule_topbar(
+            ui,
+            scheme,
+            false,
+            false,
+            false,
+            week,
+            week,
+            &week_label,
+            &number_label,
+            &week_description,
+            ui_style,
+            glass_tier,
+        );
+        let optical = ui_style == UiStyle::LiquidGlass;
+        let _ = show_view_switcher(ui, scheme, tb::ViewMode::Cards, optical);
         show_schedule_page(
             ui,
             scheme,
@@ -816,12 +858,17 @@ fn paint_schedule_pane(
 }
 
 /// 今日 pane: TodayInput 固定种子直入 build_today_view_model。
+/// 今日 pane: TodayInput 固定种子直入 build_today_view_model。容器随 compact
+/// 走真实壳层决策(main.rs paint_pane: 双栏 = CompactTodayPane, 单栏 = TodayScreen
+/// 整页 D7), 不再恒 Compact — 修复轮: 旧实现忽略 compact, 单栏今日页目标缺 16/16
+/// 整页边距、只有双栏 12/12 紧凑边距一种画面。
 fn paint_today_pane(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     scheme: &WakeUpColorScheme,
     dark: bool,
     neutral: u32,
+    compact: bool,
 ) {
     let courses = golden_courses();
     let colors = course_colors(&courses, dark, neutral);
@@ -834,6 +881,11 @@ fn paint_today_pane(
         ..TodayInput::default()
     };
     let model = build_today_view_model(&input);
+    let container = if compact {
+        sleepy_app::render::pages::TodayContainer::Compact
+    } else {
+        sleepy_app::render::pages::TodayContainer::FullPage { nav_extra: 0.0 }
+    };
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(rect);
         show_today_page(
@@ -842,7 +894,7 @@ fn paint_today_pane(
             &model,
             golden_now(),
             dark,
-            sleepy_app::render::pages::TodayContainer::Compact,
+            container,
             |c| colors.get(&c.id).copied().unwrap_or(neutral),
         );
     });
