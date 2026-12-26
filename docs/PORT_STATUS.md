@@ -65,6 +65,33 @@ Windows CI 使用 `windows-latest`，安装包形态为便携 ZIP，教务登录
 
 已知局限：这批基线截图是在 xvfb+llvmpipe 离屏软渲染下产出，玻璃主题没有真实光学效果；部分截图逐字节重复；应用尚缺表头日期与节次卡片等功能。因此本批基线锁定的是当前渲染现状本身，不代表与 Android 端的一致性，双端像素级对照仍待后续批次。`tolerance_policy.json` 顶层 `status` 仍为 `proposal_pending_controller_adjudication`（该字段针对容差数值本身是否已经控制器裁决，与本次基线 PNG 入库是两件事，故未改动）。
 
+### 2026 年 12 月 27 日补缺件汇总记录
+
+本轮把四个补缺件分支（PR #5 `feat/gap-attached-glass-nav`、PR #4 `feat/gap-today-header`、PR #6 `feat/gap-schedule-grid`、PR #7 `feat/gap-widget-period-header`）从 `d0b26d1` 起逐提交 cherry-pick 到汇总分支 `feat/gap-integration`，再快进到 `feat/desktop-port`。PR #3 `feat/gap-offscreen-glass` 与 PR #7 修的是同一个竖排极矮小窗夹具重复问题，本轮采用 PR #7 的做法（延伸节次跨度、不改尺寸表），PR #3 未采用。
+
+| Git 提交 | 目的 | 对应运行 | 作业结果 |
+| --- | --- | --- | --- |
+| `a39b1c6`（原 PR #5 `64b3718`） | 给贴底玻璃导航条补光学背板，导航贴底场景与壳布局截图随之变化 | [汇总 PR CI 52007678548](https://github.com/lingion/sleepy-desktop/actions/runs/52007678548) 至 [52011996769](https://github.com/lingion/sleepy-desktop/actions/runs/52011996769) 系列 | 除 `golden` 比较外七个作业通过，`golden` 因基线未更新失败 |
+| `27c842b`（原 PR #4 `be3cc8f`） | 单栏今日页头部补圆角卡片容器 | 同上 | 同上 |
+| `5039ba2`、`e12a282`、`ed51577`、`5950779`、`2d2eb06`、`28da1d2`、`1ff843e`、`52f286d`、`e162a6f`、`2220870`、`63e9449`、`74cd092`（原 PR #6 `8c41fe7` 的 12 个提交） | 课表网格日头补日期与今天高亮、网格外框圆角、左侧节次卡、hideTime 缩字、节次卡三行布局，并修连带测试与夹具锚日上下文 | 同上 | 同上 |
+| `e056332`、`d897240`、`5495954`（原 PR #7 `bb08f06`） | 小窗节次表头接上三行布局与居中对齐，竖排极矮卡夹具改为延伸节次跨度 | 同上 | 同上 |
+| `72c1371` | 新增小窗节次头 `three_line` 与 `center` 截图场景，目标数 136 升到 140 | 同上 | 同上 |
+| `2c00bf9` | 新增课表网格节次头 `three_line` 与 `hide_time` 截图场景，目标数 140 升到 144 | 同上 | 同上 |
+| `97cdef1`、`78cb73c` | 补两处 `header_variant` 新字段遗漏的构造点与 rustfmt 折行；课表头变体场景 id 挪进 `shell/` 目录族以满足基线槽位契约 | 同上 | 同上 |
+| `139218c` | 入库运行 [52009519916](https://github.com/lingion/sleepy-desktop/actions/runs/52009519916) `golden` 作业（headSha `78cb73c`）产出的截图为新基线：替换 62 张既有基线，新增 8 张变体场景基线，总数 144，无孤儿文件 | [PR CI 52011996769](https://github.com/lingion/sleepy-desktop/actions/runs/52011996769) 第 2 次尝试 | 八个作业全部通过，`golden` 比较 `{"total": 144, "failed": 0, "missing": 0}` |
+| `feat/gap-integration` 快进到 `feat/desktop-port`（`139218c`） | 把汇总分支整体快进到移植分支，无合并提交 | [push CI 52020436355](https://github.com/lingion/sleepy-desktop/actions/runs/52020436355) | 八个作业全部通过，`golden` 比较 `{"total": 144, "failed": 0, "missing": 0}` |
+
+冲突处理：PR #4 与 PR #6 都改 `crates/sleepy-app/src/render/pages.rs`，PR #6 与 PR #7 都改 `tests/golden/targets.rs`。`27c842b` 相对 PR #4 原提交 `be3cc8f` 的 `pages.rs` 补丁标识相同（`13c51a8…`），按同一补丁套用；课表网格的 `targets.rs` 改动落在场景夹具函数区，与 PR #7 的竖排小窗夹具改动不相邻，两边都保留。汇总后 `widgets_paint.rs` 与 PR #7 分支无差异，`pages.rs` 同时包含今日页头部圆角卡片与课表网格日头、节次卡与外框圆角。
+
+基线核对：本次运行产物共 144 张，等于场景目标总数；相对旧基线发生比较失败的变化为 60 张（另有 2 张 `shell/single_pane/manage`、`mine` 的 `glass_light` 在容差内未列入失败列表，同样来自导航背板），全部落在导航贴底玻璃、今日页头部卡片、含课表网格的页面、竖排极矮小窗与新增场景范围内。新增 8 张变体场景与对应默认布局逐像素不同；课表单栏经典浅色日头行 7 列中只有今天一列使用 `primary_container` 高亮，其余 6 列为 `surface`。入库前逐张与该次运行产物做 sha256 核对，144 张全部逐字节一致，两轮运行之间没有渲染抖动。
+
+仍未解决的事项：
+
+- 课表网格外框裁剪四角仍为直角，egui 画笔裁剪矩形不支持圆角，属于渲染库限制。
+- 14 组截图逐字节重复（双栏课表与今日 6 组、单栏课表与导航贴底 8 组），属场景定义使然，不是渲染缺陷。
+- legacy 节次表头行高取 galley 渲染高度，等效于安卓 `Paint.FontMetrics` 的近似值。
+- 基线截图仍由 xvfb 与 llvmpipe 离屏软渲染产出，玻璃主题没有真实光学效果。
+
 ## 恢复顺序
 
 1. 在现有 PR 分支触发 CI，按提交 SHA 核对所有作业。先确认两端 Clippy 放行，再核对全工作区测试，尤其是此前的玻璃轮廓和学校目录失败项。以终态日志记录每轮结果。
