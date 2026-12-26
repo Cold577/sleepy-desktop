@@ -87,6 +87,10 @@ pub struct GoldenTarget {
     pub nav_dock: bool,
     /// 小窗夹具有无长课名 (竖排极矮卡需长名触发截断/首字缩放)。
     pub long_names: bool,
+    /// 节次头偏好变体 ("default" 不覆盖; "three_line"/"hide_time" 覆盖课表
+    /// 网格 SchedulePageEnv; "three_line"/"center" 覆盖小窗节次头 prefs)。
+    /// 其余场景一律 "default", 行为与改动前逐像素一致。
+    pub header_variant: &'static str,
 }
 
 impl GoldenTarget {
@@ -276,6 +280,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 tab: Some(tab),
                                 nav_dock: false,
                                 long_names: false,
+                                header_variant: "default",
                             });
                         }
                     }
@@ -310,6 +315,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 tab: Some(tab),
                                 nav_dock,
                                 long_names: false,
+                                header_variant: "default",
                             });
                         }
                     }
@@ -342,7 +348,66 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 tab: None,
                                 nav_dock: false,
                                 long_names,
+                                header_variant: "default",
                             });
+                        }
+                    }
+                }
+            }
+            "schedule_header_variant" => {
+                for layout in g["layouts"].as_array().expect("layouts") {
+                    let lname = layout.as_str().expect("layout id");
+                    let (width, height) = layout_size(&doc, lname);
+                    for variant in g["variants"].as_array().expect("variants") {
+                        let variant = variant.as_str().expect("header variant id");
+                        for theme in &themes {
+                            out.push(GoldenTarget {
+                                id: leak_id(format!(
+                                    "schedule/header/{variant}/{lname}/{}.png",
+                                    theme.slug()
+                                )),
+                                family: GoldenFamily::Shell,
+                                theme: *theme,
+                                widget_form: None,
+                                width,
+                                height,
+                                seed: GOLDEN_SEED,
+                                tab: Some(GoldenTab::Schedule),
+                                nav_dock: false,
+                                long_names: false,
+                                header_variant: leak_id(variant.to_string()),
+                            });
+                        }
+                    }
+                }
+            }
+            "widget_header_variant" => {
+                for form in g["forms"].as_array().expect("forms") {
+                    let form = form_from_id(form.as_str().expect("form id"));
+                    for tier in g["tiers"].as_array().expect("tiers") {
+                        let tname = tier.as_str().expect("tier id");
+                        let (width, height) = tier_size(&doc, tname);
+                        for variant in g["variants"].as_array().expect("variants") {
+                            let variant = variant.as_str().expect("header variant id");
+                            for theme in &themes {
+                                out.push(GoldenTarget {
+                                    id: leak_id(format!(
+                                        "widget/header/{}/{variant}/{tname}/{}.png",
+                                        form.slug(),
+                                        theme.slug()
+                                    )),
+                                    family: GoldenFamily::Widget,
+                                    theme: *theme,
+                                    widget_form: Some(form),
+                                    width,
+                                    height,
+                                    seed: GOLDEN_SEED,
+                                    tab: None,
+                                    nav_dock: false,
+                                    long_names: false,
+                                    header_variant: leak_id(variant.to_string()),
+                                });
+                            }
                         }
                     }
                 }
@@ -567,6 +632,7 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
             h,
             target.tab.unwrap_or(GoldenTab::Schedule),
             target.nav_dock,
+            target.header_variant,
         ),
         GoldenFamily::Widget => paint_widget_frame(
             ui,
@@ -577,6 +643,7 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
             target.long_names,
             w,
             h,
+            target.header_variant,
         ),
     });
     let primitives = ctx.tessellate(output.shapes, 1.0);
@@ -601,6 +668,7 @@ fn paint_shell_frame(
     h: f32,
     tab: GoldenTab,
     nav_dock: bool,
+    header_variant: &'static str,
 ) {
     let mut session = TabSessionState::new("cards");
     session.select(tab.to_shell());
@@ -662,14 +730,16 @@ fn paint_shell_frame(
         ui.painter().rect_filled(gutter, 0.0, scheme.background);
         ui.painter()
             .rect_filled(right, CARD_CORNER_RADIUS, scheme.surface_container_low);
-        paint_schedule_pane(ui, left, scheme, dark, neutral, ui_style);
+        paint_schedule_pane(ui, left, scheme, dark, neutral, ui_style, header_variant);
         // 基线 effectiveRightTab: 课表 tab 在双栏派生为今日 (DESIGN 不变量 3)。
         let right_tab = if tab == GoldenTab::Schedule {
             GoldenTab::Today
         } else {
             tab
         };
-        paint_tab_pane(ui, right, right_tab, scheme, dark, neutral, ui_style, true);
+        paint_tab_pane(
+            ui, right, right_tab, scheme, dark, neutral, ui_style, true, header_variant,
+        );
     } else {
         let full = ui.max_rect();
         let bar_height = match nav_form {
@@ -688,7 +758,9 @@ fn paint_shell_frame(
             full.min,
             egui::vec2(full.width(), (full.height() - reserved).max(0.0)),
         );
-        paint_tab_pane(ui, content, tab, scheme, dark, neutral, ui_style, false);
+        paint_tab_pane(
+            ui, content, tab, scheme, dark, neutral, ui_style, false, header_variant,
+        );
         let bar_rect = egui::Rect::from_min_size(
             egui::pos2(full.min.x, content.max.y),
             egui::vec2(full.width(), bar_height),
@@ -716,9 +788,12 @@ fn paint_tab_pane(
     neutral: u32,
     ui_style: UiStyle,
     compact: bool,
+    header_variant: &'static str,
 ) {
     match tab {
-        GoldenTab::Schedule => paint_schedule_pane(ui, rect, scheme, dark, neutral, ui_style),
+        GoldenTab::Schedule => {
+            paint_schedule_pane(ui, rect, scheme, dark, neutral, ui_style, header_variant)
+        }
         GoldenTab::Today => paint_today_pane(ui, rect, scheme, dark, neutral, compact),
         GoldenTab::Manage => paint_manage_pane(ui, rect, scheme, ui_style),
         GoldenTab::Mine => paint_mine_pane(ui, rect, scheme, ui_style),
@@ -803,10 +878,18 @@ fn paint_schedule_pane(
     dark: bool,
     neutral: u32,
     ui_style: UiStyle,
+    header_variant: &'static str,
 ) {
     let courses = golden_courses();
     let colors = course_colors(&courses, dark, neutral);
-    let env = schedule_fixture_env();
+    let mut env = schedule_fixture_env();
+    // 课表网格节次头变体夹具(补缺件场景): "three_line" 切三行式布局,
+    // "hide_time" 开 hideTime 单行缩字, 其余(含 "default")保持出厂默认。
+    match header_variant {
+        "three_line" => env.header_layout = "three_line",
+        "hide_time" => env.header_hide_time = true,
+        _ => {}
+    }
     let style = ScheduleCardStyle {
         sub_info: "room".to_string(),
         holiday_style: "grey".to_string(),
@@ -915,6 +998,7 @@ fn paint_widget_frame(
     long_names: bool,
     w: f32,
     h: f32,
+    header_variant: &'static str,
 ) {
     let today = golden_date();
     let mut courses = golden_courses();
@@ -976,7 +1060,30 @@ fn paint_widget_frame(
             .x
     };
     // 夹具用内存空偏好(固定数据, 不含自定义主题); 宿主 paint_widget_form 的偏好由调用方传入。
-    let prefs = JsonFilePrefs::in_memory();
+    let mut prefs = JsonFilePrefs::in_memory();
+    // 小窗节次头变体夹具(补缺件场景, 仅 WeekGrid 消费): "three_line" 切三行
+    // 布局卡, "center" 在 legacy 布局下切时间居中对齐; 其余(含 "default")
+    // 维持出厂默认 legacy/dash。两个 key 的归一在 render 层(normalize_*)
+    // 完成, 这里只写入原始 prefs 值, 与真实偏好读取路径同源。
+    if form == WidgetForm::WeekGrid {
+        match header_variant {
+            "three_line" => {
+                sleepy_core::prefs::store::PrefsStore::put_string(
+                    &mut prefs,
+                    sleepy_core::prefs::keys::KEY_PERIOD_HEADER_LAYOUT,
+                    "three_line",
+                );
+            }
+            "center" => {
+                sleepy_core::prefs::store::PrefsStore::put_string(
+                    &mut prefs,
+                    sleepy_core::prefs::keys::KEY_PERIOD_HEADER_TIME_ALIGNMENT,
+                    "center",
+                );
+            }
+            _ => {}
+        }
+    }
     match form {
         WidgetForm::Today => {
             show_today_widget(

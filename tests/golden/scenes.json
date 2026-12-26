@@ -196,6 +196,27 @@
       "id_prefix": "widget/vertical"
     },
     {
+      "id": "widget_period_header_variants",
+      "batch": "P0",
+      "enabled": true,
+      "kind": "widget_header_variant",
+      "themes": [
+        "classic_light",
+        "glass_light"
+      ],
+      "forms": [
+        "week_grid"
+      ],
+      "tiers": [
+        "standard"
+      ],
+      "variants": [
+        "three_line",
+        "center"
+      ],
+      "fixture": "golden"
+    },
+    {
       "id": "schedule_cards",
       "batch": "P1",
       "enabled": false,
