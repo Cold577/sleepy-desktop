@@ -793,7 +793,10 @@ mod grid_day_head_has_date_tests {
     #[test]
     fn requires_both_switch_on_and_anchor_date_present() {
         assert!(grid_day_head_has_date(true, "2026-09-01"));
-        assert!(!grid_day_head_has_date(false, "2026-09-01"), "开关关闭即退回旧行为");
+        assert!(
+            !grid_day_head_has_date(false, "2026-09-01"),
+            "开关关闭即退回旧行为"
+        );
         assert!(!grid_day_head_has_date(true, ""), "锚日空串视为无效");
         assert!(!grid_day_head_has_date(true, "   "), "锚日全空白视为无效");
     }

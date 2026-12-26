@@ -694,7 +694,16 @@ pub fn show_schedule_page(
     color_of: impl Fn(&Course) -> u32,
 ) -> Option<ScheduleGridSnapshot> {
     show_schedule_page_dated(
-        ui, scheme, courses, time_json, visible_days, env, card_style, grey_days, dark, None,
+        ui,
+        scheme,
+        courses,
+        time_json,
+        visible_days,
+        env,
+        card_style,
+        grey_days,
+        dark,
+        None,
         color_of,
     )
 }
@@ -835,16 +844,41 @@ pub fn show_schedule_page_dated(
             .unwrap_or(false);
         // dateStr(:1031-1035): showDate 且锚日合法时取 DateUtils.shortDate = "MM-dd"
         // (补零两位, 非 M月d日; 与 FullWeekView 的中文日期文案不同源)。
-        let date_str = has_date.then(|| anchor_start_date.zip(date_ctx)).flatten().and_then(
-            |(start_date, c)| {
+        let date_str = has_date
+            .then(|| anchor_start_date.zip(date_ctx))
+            .flatten()
+            .and_then(|(start_date, c)| {
                 crate::widgets::week_display::date_of_week(start_date, c.current_week, *dow)
                     .map(|d| format!("{:02}-{:02}", d.month(), d.day()))
-            },
-        );
+            });
         let (bg, fg) = if is_today {
             (scheme.primary_container, scheme.on_primary_container)
         } else {
-            (scheme.surface, scheme.on_surface_variant)
+            // fg(:1826 DayHeadCell 非 isToday 分支取 colors.onSurface, 不是
+            // onSurfaceVariant; 副文字另有独立档位, 见下方 sub_fg 计算)。
+            (scheme.surface, scheme.on_surface)
+        };
+        // isGrey(CourseTableView.kt:1826 DayHeadCell fg/subFg): 灰日主/副文字统一
+        // 降到 onSurfaceVariant + Alpha.inactive, 优先级高于 isToday; 非灰日副文字
+        // 另有自己的档位(今天 onPrimaryContainer + highContent, 否则 onSurfaceVariant,
+        // 与主文字 fg 口径不同, 不能直接复用 fg)。
+        let is_grey_day = grey_set.contains(dow);
+        let (fg, sub_fg) = if is_grey_day {
+            let grey_fg = crate::render::theme::with_alpha(
+                scheme.on_surface_variant,
+                crate::theme::mode::alpha::INACTIVE,
+            );
+            (grey_fg, grey_fg)
+        } else if is_today {
+            (
+                fg,
+                crate::render::theme::with_alpha(
+                    scheme.on_primary_container,
+                    crate::theme::mode::alpha::HIGH_CONTENT,
+                ),
+            )
+        } else {
+            (fg, scheme.on_surface_variant)
         };
         painter.rect_filled(head_rect, head_corner, bg);
         if let Some(date_str) = &date_str {
@@ -867,7 +901,7 @@ pub fn show_schedule_page_dated(
                 Align2::CENTER_TOP,
                 date_str,
                 FontId::proportional(date_size),
-                fg,
+                sub_fg,
             );
         } else {
             painter.text(
@@ -908,8 +942,12 @@ pub fn show_schedule_page_dated(
             // 占位行(TimeTableUtils.kt:241-248): 不画节次号与时间, 只占几何位。
             continue;
         }
-        let label_text =
-            header_label_text(slot.node_start, slot.node_end, env.header_style, env.header_show_x);
+        let label_text = header_label_text(
+            slot.node_start,
+            slot.node_end,
+            env.header_style,
+            env.header_show_x,
+        );
         if env.header_hide_time {
             // hideTime(AppPrefs.kt:979-980, CellContent:296-303): 单行只画节次号,
             // 居中在卡宽内; 三行守卫/缩字档位(:411-413)留给后续批, 这里先保证可读不裁字。
