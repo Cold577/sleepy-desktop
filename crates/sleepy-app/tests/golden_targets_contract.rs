@@ -264,7 +264,8 @@ fn nav_forms_cover_four_shapes_on_two_screens() {
 fn scene_source_groups_p1_disabled_and_p0_count_matches() {
     // verify-2 单元7: scenes.json 是真源, P0 组 enabled 展开目标, P1 组
     // enabled=false 不产目标。锁 P0 目标数与展开一致 (壳48 + 导航16 +
-    // 小窗60 + 竖排12 + 小窗头变体4 = 140), 且 P1 blocked_by 组不泄漏进目标表。
+    // 小窗60 + 竖排12 + 小窗头变体4 + 课表头变体4 = 144), 且 P1 blocked_by
+    // 组不泄漏进目标表。
     let doc = targets::scenes_doc();
     let p1_ids: Vec<&str> = doc["groups"]
         .as_array()
@@ -287,8 +288,8 @@ fn scene_source_groups_p1_disabled_and_p0_count_matches() {
     }
     let total = golden_targets().len();
     assert_eq!(
-        total, 140,
-        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4"
+        total, 144,
+        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 课表头变体4"
     );
     // Cards / 导入预览 / 设置子页 P1 未接线, 不得出现在目标 id。
     for t in golden_targets() {

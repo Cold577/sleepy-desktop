@@ -217,6 +217,24 @@
       "fixture": "golden"
     },
     {
+      "id": "schedule_header_variants",
+      "batch": "P0",
+      "enabled": true,
+      "kind": "schedule_header_variant",
+      "layouts": [
+        "single_pane"
+      ],
+      "themes": [
+        "classic_light",
+        "glass_light"
+      ],
+      "variants": [
+        "three_line",
+        "hide_time"
+      ],
+      "fixture": "golden"
+    },
+    {
       "id": "schedule_cards",
       "batch": "P1",
       "enabled": false,
