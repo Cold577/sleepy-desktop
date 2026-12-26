@@ -73,6 +73,7 @@ fn capture_empty_frame_error_path_does_not_panic_on_unapplied_deltas() {
         tab: None,
         nav_dock: false,
         long_names: false,
+        header_variant: "default",
     };
     // 前置事实锁: 该目标确实组装出非空 delta (否则用例测不到 drop 路径)。
     let mut probe = compose_target_frame(&target);

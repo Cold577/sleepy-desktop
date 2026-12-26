@@ -738,7 +738,15 @@ fn paint_shell_frame(
             tab
         };
         paint_tab_pane(
-            ui, right, right_tab, scheme, dark, neutral, ui_style, true, header_variant,
+            ui,
+            right,
+            right_tab,
+            scheme,
+            dark,
+            neutral,
+            ui_style,
+            true,
+            header_variant,
         );
     } else {
         let full = ui.max_rect();
@@ -759,7 +767,15 @@ fn paint_shell_frame(
             egui::vec2(full.width(), (full.height() - reserved).max(0.0)),
         );
         paint_tab_pane(
-            ui, content, tab, scheme, dark, neutral, ui_style, false, header_variant,
+            ui,
+            content,
+            tab,
+            scheme,
+            dark,
+            neutral,
+            ui_style,
+            false,
+            header_variant,
         );
         let bar_rect = egui::Rect::from_min_size(
             egui::pos2(full.min.x, content.max.y),
