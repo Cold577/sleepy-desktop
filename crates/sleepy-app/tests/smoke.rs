@@ -11,6 +11,8 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 // CI 修复批 U1 (run 49547577116 Windows 三红之两红):
 // winit Windows 要求主线程建 EventLoop, 而 libtest 每测试一线程
@@ -78,10 +80,66 @@ fn smoke_data_dir_guard_removes_the_directory_when_the_spawn_panics() {
 }
 
 /// 父测试侧: spawn 自身 test 二进制执行单场景, 断言退出码与完成标记。
+///
+/// 子进程挂死兜底 (G12 根因修复): 旧实现用 `Command::output()`, 它内部
+/// `wait_with_output` 先 `waitpid` 等子进程退出, 再把 stdout/stderr 两根
+/// 管道读到 EOF 才返回。Linux GTK 共存场景 (smoke_scene_gtk_coexist) 在
+/// `gtk::init()` 时经 D-Bus 触发无障碍总线自启动 at-spi2-registryd (日志
+/// 落子进程 stderr 的最后一行即其打印的 "SpiRegistry daemon is running");
+/// 该注册表守护进程是脱离本测试管控的独立 D-Bus 服务, 常驻不退出, 若它的
+/// 启动链 (dbus-daemon --fork 等) 未显式关闭继承来的 stdout/stderr 写端,
+/// 就会和本测试子进程共享同一对管道的写端。本测试子进程即使已经真正跑完
+/// (成功或 30s 墙钟断言 panic 退出) 并被 `waitpid` 收掉, 只要 registryd
+/// 还活着占着管道写端不放, 读端就永远等不到 EOF, `output()` 便永久阻塞,
+/// 父测试表现为挂死且没有任何新增日志(因为 `output()` 要等读完才会把已缓
+/// 冲的输出交出来)。
+/// 修法: 不再用 `output()`/`wait_with_output()` 做一次性等待, 改为 spawn
+/// 后立即起两根独立线程各自把 stdout/stderr 持续 `read_to_end` 进共享缓冲区
+/// (纯标准库, 不引入新依赖); 父线程只轮询 `try_wait()` 判断"本测试子进程"
+/// 是否已退出, 不等待管道 EOF。一旦 `try_wait()` 拿到退出状态, 或等满
+/// `SCENE_SUBPROCESS_TIMEOUT` 仍未退出, 立刻用当时缓冲区里已经读到的内容
+/// 收尾: 前者正常走原有成功/失败断言, 后者 kill 掉子进程并把已读到的全部
+/// 输出原样打印后以清楚信息判失败。读线程本身不 join (即使被 registryd
+/// 吊着的管道真读不到 EOF, 也只是让那根读线程继续挂在后台, 不阻塞父测试
+/// 继续跑其余用例或整个测试二进制退出)。
+const SCENE_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// 把子进程 stdout/stderr 持续读进共享缓冲区的读线程柄: 调用方只在需要
+/// 汇报时才 `snapshot()`, 不等待线程本身结束(线程可能因为 registryd 等
+/// 独立存活的孙进程占着管道写端而永远读不到 EOF)。
+struct PipeReader {
+    buf: Arc<Mutex<Vec<u8>>>,
+}
+
+impl PipeReader {
+    fn spawn<R: std::io::Read + Send + 'static>(mut pipe: R) -> Self {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let buf2 = buf.clone();
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => buf2
+                        .lock()
+                        .expect("pipe reader buf lock")
+                        .extend_from_slice(&chunk[..n]),
+                    Err(_) => break,
+                }
+            }
+        });
+        Self { buf }
+    }
+
+    fn snapshot(&self) -> Vec<u8> {
+        self.buf.lock().expect("pipe reader buf lock").clone()
+    }
+}
+
 fn run_scene_subprocess(scene_test: &str, marker: &str) {
     let exe = std::env::current_exe().expect("current_exe (test binary)");
     let data_dir = SmokeDataDir::create();
-    let out = std::process::Command::new(exe)
+    let mut child = std::process::Command::new(exe)
         .args([
             scene_test,
             "--exact",
@@ -94,24 +152,131 @@ fn run_scene_subprocess(scene_test: &str, marker: &str) {
             sleepy_app::desktop::platform::data_dir::DATA_DIR_ENV,
             data_dir.path(),
         )
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .expect("spawn smoke scene child");
+    let stdout_pipe = child.stdout.take().expect("child stdout piped");
+    let stderr_pipe = child.stderr.take().expect("child stderr piped");
+    let stdout_reader = PipeReader::spawn(stdout_pipe);
+    let stderr_reader = PipeReader::spawn(stderr_pipe);
+
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait().expect("try_wait smoke scene child") {
+            Some(status) => break Some(status),
+            None => {
+                if start.elapsed() >= SCENE_SUBPROCESS_TIMEOUT {
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    };
     drop(data_dir);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    let status = match status {
+        Some(status) => status,
+        None => {
+            // 超时: 子进程仍未退出(可能卡在 GTK/D-Bus/无障碍总线调用上),
+            // kill 掉, 把截至目前已读到的输出原样打印, 不等管道 EOF。
+            let _ = child.kill();
+            let _ = child.wait();
+            let stdout = String::from_utf8_lossy(&stdout_reader.snapshot()).into_owned();
+            let stderr = String::from_utf8_lossy(&stderr_reader.snapshot()).into_owned();
+            println!("[smoke-child stdout]\n{stdout}");
+            if !stderr.is_empty() {
+                println!("[smoke-child stderr]\n{stderr}");
+            }
+            panic!(
+                "smoke scene child {scene_test} timed out after {:?} and was killed (likely stuck \
+                 past the point above; captured output before kill follows)\n{stdout}\n{stderr}",
+                SCENE_SUBPROCESS_TIMEOUT
+            );
+        }
+    };
+    let stdout = String::from_utf8_lossy(&stdout_reader.snapshot()).into_owned();
+    let stderr = String::from_utf8_lossy(&stderr_reader.snapshot()).into_owned();
     println!("[smoke-child stdout]\n{stdout}");
     if !stderr.is_empty() {
         println!("[smoke-child stderr]\n{stderr}");
     }
     assert!(
-        out.status.success(),
+        status.success(),
         "smoke scene child {scene_test} failed: {}\n{stdout}\n{stderr}",
-        out.status
+        status
     );
     assert!(
         stdout.contains(marker),
         "smoke scene child missing marker {marker}\n{stdout}"
     );
+}
+
+/// `PipeReader` 单测: 持续读完一根已关闭(EOF)的管道替身, 不丢字节。
+/// 纯内存 `Read`, 不涉及真实子进程/GUI, 不 #[ignore]。
+#[test]
+fn pipe_reader_reads_all_bytes_until_eof() {
+    let cursor = std::io::Cursor::new(b"hello smoke child\n".to_vec());
+    let reader = PipeReader::spawn(cursor);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut snapshot = reader.snapshot();
+    while snapshot.len() < b"hello smoke child\n".len() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        snapshot = reader.snapshot();
+    }
+    assert_eq!(snapshot, b"hello smoke child\n");
+}
+
+/// 模拟"管道写端被孙进程吊着不关"的场景: `SlowThenStuckReader` 先吐出
+/// 固定字节, 随后永久阻塞在 `read()` 里不返回 EOF 也不返回错误。验证
+/// `snapshot()` 在读线程卡死期间仍能拿到卡死前已经读到的部分, 不随读
+/// 线程一起被拖死 (对位 run_scene_subprocess 超时分支的实际依赖)。
+struct SlowThenStuckReader {
+    remaining: std::io::Cursor<Vec<u8>>,
+    emitted_all: bool,
+}
+
+impl std::io::Read for SlowThenStuckReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if !self.emitted_all {
+            let n = std::io::Read::read(&mut self.remaining, out)?;
+            if n == 0 {
+                self.emitted_all = true;
+            } else {
+                return Ok(n);
+            }
+        }
+        // 之后的每次 read 都无限期阻塞, 模拟孙进程占着管道写端不放,
+        // 永远等不到下一个字节也等不到 EOF。
+        loop {
+            std::thread::sleep(Duration::from_secs(3600));
+        }
+    }
+}
+
+#[test]
+fn pipe_reader_snapshot_does_not_block_on_a_stuck_pipe() {
+    let payload = b"[smoke-scene-ok] before the grandchild wedges the pipe open\n".to_vec();
+    let reader = PipeReader::spawn(SlowThenStuckReader {
+        remaining: std::io::Cursor::new(payload.clone()),
+        emitted_all: false,
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut snapshot = reader.snapshot();
+    while snapshot.len() < payload.len() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        snapshot = reader.snapshot();
+    }
+    // 读线程此刻已经卡进内部的无限 sleep 循环(模拟管道写端永不关闭),
+    // 但主线程的 snapshot() 本身必须立即返回, 不随之卡死。
+    let before_extra_wait = Instant::now();
+    let snapshot_again = reader.snapshot();
+    assert!(
+        before_extra_wait.elapsed() < Duration::from_secs(1),
+        "snapshot() 不应该等卡死的读线程"
+    );
+    assert_eq!(snapshot, payload);
+    assert_eq!(snapshot_again, payload);
 }
 
 /// 冒烟窗口统一 NativeOptions: Windows/Linux 下经 eframe 0.38
