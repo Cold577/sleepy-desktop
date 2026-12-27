@@ -237,6 +237,24 @@ pub fn descendants<'a>(el: ElementRef<'a>) -> Vec<ElementRef<'a>> {
     out
 }
 
+/// Kotlin 默认排序对 String 使用 UTF-16 code unit 字典序(compareTo), 与
+/// Rust String 的 UTF-8 字节序在增补平面字符上不同序。
+pub fn sort_utf16(items: &mut [String]) {
+    items.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+}
+
+/// Kotlin Char.digitToIntOrNull(radix=10): 按 UTF-16 code unit 取值,
+/// 同时接受 ASCII 与全角(U+FF10-FF19)十进制数字。index 为 UTF-16 单元位移,
+/// 而非 Unicode 标量位移, 增补平面前缀字符不干扰后续单元定位。
+pub fn utf16_digit_at(s: &str, index: usize) -> Option<i32> {
+    let unit = s.encode_utf16().nth(index)?;
+    match unit {
+        0x30..=0x39 => Some((unit - 0x30) as i32),
+        0xFF10..=0xFF19 => Some((unit - 0xFF10) as i32),
+        _ => None,
+    }
+}
+
 /// Elements.text(): 逐元素 Jsoup text 以单空格连接。
 pub fn elements_text(els: &[ElementRef<'_>]) -> String {
     els.iter()
