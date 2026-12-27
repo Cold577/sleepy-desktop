@@ -419,6 +419,7 @@ mod week_view_page_fix {
     use sleepy_app::screens::schedule::topbar::ViewMode;
     use sleepy_app::theme::fonts::install_fonts;
     use sleepy_app::theme::palette::light_scheme;
+    use sleepy_app::theme::type_scale::{font_size, line_height, TypeToken};
     use sleepy_core::model::Course;
 
     const TJ: &str = sleepy_core::time_table::DEFAULT_TIME_JSON;
@@ -712,6 +713,57 @@ mod week_view_page_fix {
                 _ => false,
             }),
             "日头今天后缀"
+        );
+    }
+
+    #[test]
+    fn week_strip_day_label_uses_day_label_token() {
+        // DaySummaryCell(:2080): style = SleepyTextStyle.dayLabel(),
+        // size 13sp/line 18sp(fontWeight SemiBold)。桌面经 type_scale::TypeToken::DayLabel
+        // 接线, 断言渲染出的日期文字字号/行高与该档一致, 而非散落字面量。
+        let c = ctx();
+        let scheme = light_scheme();
+        let courses = [course(1, 2)];
+        let wctx = WeekPageContext {
+            start_date: "2026-12-14".into(),
+            current_week: 1,
+            today: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            ..Default::default()
+        };
+        let mut out = c.run_ui(base_input(), |ui| {
+            show_week_page(
+                ui,
+                &scheme,
+                &courses,
+                &[1, 2],
+                Some(TJ),
+                &[],
+                1.0,
+                1.0,
+                false,
+                "days",
+                false,
+                false,
+                &wctx,
+                |_| 0xFFE57373,
+            );
+        });
+        out.textures_delta.clear();
+        let day_label = out.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.job.text == "周二" => Some(t.galley.clone()),
+            _ => None,
+        });
+        let galley = day_label.expect("未找到周二日期标签文字");
+        let section = &galley.job.sections[0];
+        assert_eq!(
+            section.format.font_id.size,
+            font_size(TypeToken::DayLabel),
+            "字号须取 DayLabel 档"
+        );
+        assert_eq!(
+            section.format.line_height,
+            Some(line_height(TypeToken::DayLabel)),
+            "行高须取 DayLabel 档"
         );
     }
 
