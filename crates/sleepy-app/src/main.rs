@@ -12327,6 +12327,25 @@ mod app_closeout_diag_host {
             .collect()
     }
 
+    #[test]
+    fn preview_info_is_painted_once_without_serialized_rows() {
+        let (mut app, id) = jw_route_app();
+        let mut preview = preview_for(&app, id);
+        preview.parse_result.start_date = "2026-09-01".to_owned();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let texts = frame_texts(|ui| app.paint_conflict_preview(ui, &scheme, &preview));
+        assert!(texts.iter().all(|(text, _)| !text.contains(char::from(1))));
+        for row in sleepy_app::screens::import::preview_ui::preview_info_rows(&preview) {
+            for expected in [row.label, row.value.as_str()] {
+                assert_eq!(
+                    texts.iter().filter(|(text, _)| text == expected).count(),
+                    1,
+                    "{expected}: {texts:?}"
+                );
+            }
+        }
+    }
+
     // P2-4 (b): 基线 ImportPreviewDialog(ImportSheet.kt:1388)无 dumpProgress
     // 入参, 导出经 onExportDiagnostics 回到 Activity, 进度卡只在 Activity 级
     // 弹窗内(:1426-1442/:1508-1551)。预览弹窗展开诊断行也不画进度卡。

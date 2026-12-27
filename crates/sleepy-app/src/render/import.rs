@@ -174,11 +174,15 @@ pub fn show_import_preview(
                             {
                                 // Info 区键值行(preview_info_rows 单点)。
                                 for row in preview_info_rows(preview) {
-                                    ui.horizontal(|ui| {
-                                        styled_label(ui, row.label, TypeToken::BodySmall, scheme.on_surface_variant);
-                                        styled_label(ui, &row.value, TypeToken::BodySmall, fg);
+                                    ui.vertical(|ui| {
+                                        // ImportSheet.kt:1796-1803 PreviewInfoRow
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        styled_label(ui, row.label, TypeToken::LabelSmall, scheme.on_surface_variant);
+                                        styled_label(ui, &row.value, TypeToken::BodyMedium, fg);
                                     });
                                 }
+                                // Info 的 items 是同一批键值的序列化表示。
+                                return;
                             }
                             for item in &section.items {
                                 if section.monospace {
