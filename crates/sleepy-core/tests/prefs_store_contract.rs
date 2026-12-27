@@ -616,7 +616,7 @@ fn change_bus_emits_only_for_android_emit_sites() {
     let mut p = fresh();
     let sub = p.subscribe_changes();
     // 安卓 setter 无 tryEmit 的键不广播
-    p.set_dark(true);
+    p.store_mut().put_bool(KEY_DARK, true);
     p.set_daily_reminder_enabled(false);
     assert!(sub.try_recv().is_err());
     // 有 tryEmit 的键广播

@@ -372,10 +372,6 @@ impl<S: PrefsStore> AppPrefs<S> {
         }
     }
 
-    pub fn set_dark(&mut self, value: bool) {
-        self.store.put_bool(KEY_DARK, value);
-    }
-
     pub fn get_theme_key(&self) -> String {
         self.store.get_string(KEY_THEME, THEME_KEY_DEFAULT)
     }
