@@ -255,10 +255,11 @@ fn deletion_preserves_full_effective_schedule_and_metadata_for_every_bound_table
 fn failures_roll_back_all_timetables_and_keep_the_shared_schedule() {
     let originals = vec![table(1, Some(7)), table(2, Some(7)), table(3, None)];
     for stage in ["table1", "table2", "delete"] {
-        let mut store = SqlStore::new(period(), originals.clone(), Some(stage));
+        let source = period();
+        let mut store = SqlStore::new(source.clone(), originals.clone(), Some(stage));
         let result = delete_period_table_atomically(&mut store, 7, false, d(2026, 9, 15));
         assert!(result.is_err(), "应在 {stage} 注入失败");
-        assert_eq!(Some(period()), store.get_period(7));
+        assert_eq!(Some(source), store.get_period(7));
         assert_eq!(originals, store.tables());
     }
 }
@@ -277,11 +278,12 @@ fn unbound_deletion_works_and_repeated_deletion_does_not_replace_undo() {
 #[test]
 fn abandoning_unsaved_schedule_still_protects_existing_bindings() {
     let originals = vec![table(1, Some(7))];
-    let mut store = SqlStore::new(period(), originals.clone(), None);
+    let source = period();
+    let mut store = SqlStore::new(source.clone(), originals.clone(), None);
     assert!(!delete_period_table_atomically(&mut store, 7, true, d(2026, 9, 15)).unwrap());
     assert_eq!(0, store.captures);
     assert_eq!(originals, store.tables());
-    assert_eq!(Some(period()), store.get_period(7));
+    assert_eq!(Some(source), store.get_period(7));
 
     let mut store = SqlStore::new(period(), vec![], None);
     assert!(delete_period_table_atomically(&mut store, 7, true, d(2026, 9, 15)).unwrap());

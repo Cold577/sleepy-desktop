@@ -86,11 +86,12 @@ fn interleaved_tables_are_sorted_by_actual_time_rather_than_table_or_node() {
 fn source_is_preserved_when_only_one_of_multiple_tables_has_courses() {
     let mut c = summary_course(2, 2, 1, None);
     c.room = "".into();
+    let source = summary_table(2, "辅修", "08:00");
     let s = build_daily_schedule_summary(&[
         wrap(summary_table(1, "主课表", "08:00"), vec![]),
-        wrap(summary_table(2, "辅修", "08:00"), vec![c]),
+        wrap(source.clone(), vec![c]),
     ]);
-    assert_eq!(summary_table(2, "辅修", "08:00"), s.entries[0].table);
+    assert_eq!(source, s.entries[0].table);
     assert_eq!("", s.entries[0].course.room);
 }
 
