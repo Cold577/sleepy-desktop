@@ -21,6 +21,8 @@ pub mod periods;
 pub mod pinyin;
 pub mod pipeline;
 pub mod registry;
+pub mod school_cities;
+pub mod school_sections;
 pub mod script;
 pub mod source_table_name;
 pub mod table_candidates;
