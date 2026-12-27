@@ -231,16 +231,13 @@ fn parse_bjtu_legacy(source: &str) -> Vec<Course> {
         let mut day = 1i32;
         for cell in c::element_select(row, "td") {
             let text = c::trim(&c::text(cell)).to_string();
-            eprintln!("DIAG cell text={text:?}");
             if first_nonempty && !text.is_empty() {
                 first_nonempty = false;
                 continue;
             }
             for block in block_re.find_iter(&text).flatten() {
                 let raw = block.as_str();
-                eprintln!("DIAG raw={raw:?}");
                 let Some(name_match) = name_re.find(raw).ok().flatten() else {
-                    eprintln!("DIAG name_re no match");
                     continue;
                 };
                 let name_raw = name_match.as_str();
@@ -260,18 +257,13 @@ fn parse_bjtu_legacy(source: &str) -> Vec<Course> {
                     .flatten()
                     .and_then(|m| m.as_str().split_once(' ').map(|(_, rest)| rest.to_string()))
                     .unwrap_or_default();
-                eprintln!("DIAG name={name:?} room={room:?} teacher={teacher:?}");
                 let Some(weeks_caps) = weeks_re.captures(raw).ok().flatten() else {
-                    eprintln!("DIAG weeks_re no match");
                     continue;
                 };
                 let Some(weeks_text) = weeks_caps.get(1).map(|m| m.as_str()) else {
-                    eprintln!("DIAG weeks_text group missing");
                     continue;
                 };
-                let ranges = school_week_ranges(weeks_text, false);
-                eprintln!("DIAG weeks_text={weeks_text:?} ranges={ranges:?}");
-                for (start, end, parity) in ranges {
+                for (start, end, parity) in school_week_ranges(weeks_text, false) {
                     let mut course =
                         Course::new(&name, &room, &teacher, day, node, node, start, end);
                     course.course_type = parity;
