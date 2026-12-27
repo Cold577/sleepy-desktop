@@ -331,18 +331,32 @@ impl<S: PrefsStore, F: Fn() -> i64 + Clone> Repo<S, F> {
         tx.commit().expect("undo transaction commit failed");
     }
 
+    /// G14C-187/G14C-188: `restoring` 复位必须对位 Kotlin `try { apply } finally { restoring = false }`
+    /// (:76-80、:92-96) — 无论 apply 是否异常都要复位, 否则一次失败的撤回会把标志卡在
+    /// true, 永久抑制后续 capture。`catch_unwind` 内执行 apply, 随后无条件复位, 再把捕获的
+    /// panic 继续向上抛(对位 Kotlin finally 之后异常原样传播, recordRedo 等后续步骤不执行)。
+    fn apply_snapshot_restoring(&mut self, snap: &UndoSnapshot) {
+        self.undo.set_restoring(true);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.apply_snapshot(snap);
+        }));
+        self.undo.set_restoring(false);
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
     /// restoreLastSnapshot(:71-85)。
     pub fn restore_last_snapshot(&mut self) -> bool {
         let Some(undo_snap) = self.undo.poll() else {
             return false;
         };
         let redo_snap = self.snapshot_current();
-        self.undo.set_restoring(true);
-        self.apply_snapshot(&undo_snap);
-        self.undo.set_restoring(false);
+        self.apply_snapshot_restoring(&undo_snap);
         self.undo.record_redo(redo_snap);
-        self.prune_default_top_prefs();
+        // :82-83 顺序为 onDataChanged() 先于 pruneDefaultTopPrefs() — 通知先于偏好清理。
         self.on_data_changed();
+        self.prune_default_top_prefs();
         true
     }
 
@@ -352,12 +366,11 @@ impl<S: PrefsStore, F: Fn() -> i64 + Clone> Repo<S, F> {
             return false;
         };
         let undo_snap = self.snapshot_current();
-        self.undo.set_restoring(true);
-        self.apply_snapshot(&redo_snap);
-        self.undo.set_restoring(false);
+        self.apply_snapshot_restoring(&redo_snap);
         self.undo.reinsert_for_redo_symmetry(undo_snap);
-        self.prune_default_top_prefs();
+        // :100-101 同序: onDataChanged() 先于 pruneDefaultTopPrefs()。
         self.on_data_changed();
+        self.prune_default_top_prefs();
         true
     }
 
@@ -1321,4 +1334,115 @@ impl<S: PrefsStore, F: Fn() -> i64 + Clone> crate::screens::manage::edit_table::
     }
 
     fn on_finish(&mut self) {}
+}
+
+#[cfg(test)]
+mod g14c_187_188_undo_redo_failure_tests {
+    //! G14C-187/G14C-188 验收: 撤销及重做失败(apply_snapshot 内部 panic)后,
+    //! restoring 标志必须复位(对位 finally), 下一次写动作仍能正常捕获快照,
+    //! 不会被卡死的 restoring=true 永久抑制。
+    use super::*;
+    use sleepy_core::prefs::store::JsonFilePrefs;
+
+    fn test_repo() -> Repo<JsonFilePrefs, fn() -> i64> {
+        let conn = sleepy_core::db::open_memory().unwrap();
+        let prefs = AppPrefs::new(JsonFilePrefs::in_memory());
+        Repo::new(conn, prefs, (|| 1_700_000_000_000) as fn() -> i64)
+    }
+
+    fn base_table() -> TimeTable {
+        TimeTable {
+            name: "甲".to_owned(),
+            start_date: "2026-09-07".to_owned(),
+            max_week: 20,
+            nodes_per_day: 12,
+            time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+            ..TimeTable::default()
+        }
+    }
+
+    /// 构造一条引用不存在表 id 的孤儿课, 插回时触犯 FOREIGN KEY 约束,
+    /// insert_keep_id 的 `.expect` panic, 对位"异常恢复"场景。
+    fn orphan_course(table_id: i64) -> Course {
+        Course {
+            table_id,
+            group_id: "g-orphan".to_owned(),
+            course_name: "坏课".to_owned(),
+            day: 1,
+            start_node: 1,
+            step: 1,
+            start_week: 1,
+            end_week: 1,
+            ..Course::default()
+        }
+    }
+
+    #[test]
+    fn restore_failure_resets_restoring_flag_and_capture_still_works_afterwards() {
+        let mut repo = test_repo();
+        repo.insert_table(base_table()).unwrap();
+        // 人工压入一条会在 applySnapshot 阶段触发外键违例的损坏快照,
+        // 绕开 insert_table 这条正常路径, 直接命中 restore_last_snapshot。
+        repo.undo
+            .capture_tables(Vec::new(), vec![orphan_course(99_999)], None);
+        assert!(repo.undo.has_snapshot());
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            repo.restore_last_snapshot();
+        }));
+        assert!(
+            result.is_err(),
+            "损坏快照应当令 restore_last_snapshot panic"
+        );
+        assert!(
+            !repo.undo.restoring(),
+            "finally 语义: panic 后 restoring 必须复位为 false"
+        );
+
+        // 复位后下一次写动作仍能正常捕获 — 不被卡死的 restoring 永久抑制。
+        repo.insert_table(TimeTable {
+            name: "乙".to_owned(),
+            created_at: 200,
+            ..base_table()
+        })
+        .unwrap();
+        assert!(
+            repo.undo.has_snapshot(),
+            "撤销失败后下一次修改仍应被捕获进撤销栈"
+        );
+    }
+
+    #[test]
+    fn redo_failure_resets_restoring_flag_and_capture_still_works_afterwards() {
+        let mut repo = test_repo();
+        repo.insert_table(base_table()).unwrap();
+        // 人工压入一条损坏快照到 redo 栈, 复现 redoLastUndo 失败路径。
+        repo.undo.record_redo(UndoSnapshot {
+            period_tables: Vec::new(),
+            tables: Vec::new(),
+            courses: vec![orphan_course(99_999)],
+            default_table_id: None,
+        });
+        assert!(repo.undo.has_redo_snapshot());
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            repo.redo_last_undo();
+        }));
+        assert!(result.is_err(), "损坏快照应当令 redo_last_undo panic");
+        assert!(
+            !repo.undo.restoring(),
+            "finally 语义: panic 后 restoring 必须复位为 false"
+        );
+
+        repo.insert_table(TimeTable {
+            name: "丙".to_owned(),
+            created_at: 300,
+            ..base_table()
+        })
+        .unwrap();
+        assert!(
+            repo.undo.has_snapshot(),
+            "重做失败后下一次修改仍应被捕获进撤销栈"
+        );
+    }
 }
