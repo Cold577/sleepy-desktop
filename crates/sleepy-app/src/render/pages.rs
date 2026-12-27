@@ -2047,6 +2047,13 @@ fn week_grey_alpha(color: Color32, is_grey: bool) -> Color32 {
     }
 }
 
+/// G07-040 chip 换行退化判据(CourseTableView.kt:2098-2103 `layoutResult.lineCount > 1`
+/// 的等价代换): 完整文案在不限宽度下的自然宽度一旦超出可用宽度(含 0.5px 抖动容差),
+/// 判定为会换行, 调用方据此退化显示纯数字而非完整"共 N 门"文案。
+fn chip_overflows(natural_width: f32, avail_width: f32) -> bool {
+    natural_width > avail_width + 0.5
+}
+
 /// 日头文案(:2331): localizedDay + today_suffix + "·dateStr"。
 fn week_day_header(day: i32, is_today: bool, date_str: Option<&str>) -> String {
     let mut text = day_name(day);
@@ -2335,7 +2342,13 @@ fn paint_day_summary_cell(
         };
         let full =
             resolve_string("course_count_format").replace("%1$d", &courses.len().to_string());
-        let g = week_galley(
+        let chip_avail_w = (inner_w - 14.0 * scale).max(0.0);
+        // G07-040(CourseTableView.kt:2098-2103 lineCount>1 等价判据): 安卓用
+        // TextMeasurer 测"完整文案 + chipPadding"在可用宽度内是否换行, 换行才退
+        // 化纯数字。此前桌面直接测已按 max_rows=1 换行截断(省略号)的 galley 宽度,
+        // 该宽度恒 ≤ 限宽, 判据几乎永不触发。改为先按不限宽度测自然宽度, 用自然
+        // 宽度是否超出可用宽度等价代换"是否会换行"。
+        let full_natural = week_galley(
             ui,
             &full,
             WeekTextStyle {
@@ -2346,10 +2359,11 @@ fn paint_day_summary_cell(
                 strike: false,
                 max_rows: 1,
             },
-            (inner_w - 14.0 * scale).max(0.0),
+            // 用一个远超实际列宽的有限值代替"不限宽", 避免排版层对无穷宽度的
+            // 未定义行为, 同时保证 max_rows=1 下不会真的触发换行。
+            100_000.0,
         );
-        // 换行退化纯数字(:2107-2111): 宽度不足换行 → 只显数字。
-        let g = if g.size().x > (inner_w - 14.0 * scale).max(0.0) + 0.5 {
+        let g = if chip_overflows(full_natural.size().x, chip_avail_w) {
             week_galley(
                 ui,
                 &courses.len().to_string(),
@@ -2364,7 +2378,7 @@ fn paint_day_summary_cell(
                 inner_w,
             )
         } else {
-            g
+            full_natural
         };
         Some(g)
     };
@@ -3351,5 +3365,25 @@ pub fn render_schedule_topbar(
         prev_week: prev_clicked,
         next_week: next_clicked,
         label: label_clicked,
+    }
+}
+
+#[cfg(test)]
+mod chip_overflow_tests {
+    use super::chip_overflows;
+
+    /// G07-040: 自然宽度未超出可用宽度(含容差)时不退化, 显示完整"共 N 门"文案。
+    #[test]
+    fn fits_within_available_width_does_not_overflow() {
+        assert!(!chip_overflows(40.0, 60.0));
+        // 恰好等于容差边界(+0.5)仍判定不换行。
+        assert!(!chip_overflows(60.5, 60.0));
+    }
+
+    /// G07-040: 自然宽度超出可用宽度(含容差)时退化为纯数字, 等价安卓 lineCount>1。
+    #[test]
+    fn exceeds_available_width_overflows() {
+        assert!(chip_overflows(60.51, 60.0));
+        assert!(chip_overflows(120.0, 60.0));
     }
 }
