@@ -20,6 +20,7 @@ use sleepy_app::host::prefs_bridge::HostPrefsSnapshot;
 use sleepy_app::host::session::ShellHostState;
 use sleepy_app::host::window::window_logical_size;
 use sleepy_app::host::wiring::{decide_shell_frame, handle_esc, EscOutcome, ShellFrameDecision};
+use sleepy_app::render::choice_menu::ChoiceSession;
 use sleepy_app::render::float_host::FloatReturnHost;
 use sleepy_app::render::nav::NavStyle;
 use sleepy_app::render::settings::show_settings_row;
@@ -348,6 +349,8 @@ struct ShellApp {
     display_segments: HashMap<String, String>,
     general_high_refresh: bool,
     general_undo_depth: String,
+    /// V09(M-156/I18N-07): 语言行下拉选择会话态, 跨帧记录展开/关闭阶段。
+    general_language_menu: ChoiceSession,
     widget_colorless: bool,
     widget_separator: bool,
     widget_vert_punct: bool,
@@ -679,6 +682,7 @@ impl ShellApp {
             display_segments: HashMap::new(),
             general_high_refresh: false,
             general_undo_depth: String::new(),
+            general_language_menu: ChoiceSession::idle(),
             widget_colorless: false,
             widget_separator: false,
             widget_vert_punct: false,

@@ -29,6 +29,27 @@ pub const LANGUAGE_OPTIONS: [(&str, &str); 5] = [
     ("es", "Español"),
 ];
 
+/// 语言码 → 显示名 (:48 第二元)。未收录码回落首项简体中文,
+/// 与 AppPrefs.kt:378-379 默认语言同口径。
+pub fn language_label(code: &str) -> &'static str {
+    LANGUAGE_OPTIONS
+        .iter()
+        .find(|(c, _)| *c == code)
+        .map(|(_, label)| *label)
+        .unwrap_or(LANGUAGE_OPTIONS[0].1)
+}
+
+/// 偏好里读出的语言码规整到 LANGUAGE_OPTIONS 收录的静态码;
+/// 未收录一律回落 zh-CN (AppPrefs.kt:378-379 默认值口径,
+/// 与 render::strings::resolve_string_locale 缺键回落中文同口径)。
+pub fn normalize_language_code(code: &str) -> &'static str {
+    LANGUAGE_OPTIONS
+        .iter()
+        .find(|(c, _)| *c == code)
+        .map(|(c, _)| *c)
+        .unwrap_or(LANGUAGE_OPTIONS[0].0)
+}
+
 /// 通用页行/分组序 (锁顺序本身)。
 #[derive(Debug, Clone, PartialEq)]
 pub struct GeneralPageRow {
@@ -155,5 +176,37 @@ impl UndoState {
     /// 当前文本框内容。
     pub fn text(&self) -> &str {
         &self.custom_depth
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (I18N-07/M-156) 五项语言码都能回查到对应展示名(GeneralSettingsScreen.kt:48)。
+    #[test]
+    fn language_label_matches_each_known_code() {
+        for (code, label) in LANGUAGE_OPTIONS {
+            assert_eq!(language_label(code), label);
+        }
+    }
+
+    /// 未收录码(如系统 locale 字符串残留、旧版本写入的坏值)回落首项简体中文,
+    /// 与 AppPrefs.kt:378-379 默认语言同口径。
+    #[test]
+    fn language_label_falls_back_to_simplified_chinese_for_unknown_code() {
+        assert_eq!(language_label("fr"), "简体中文");
+        assert_eq!(language_label(""), "简体中文");
+    }
+
+    /// normalize_language_code 对已收录码恒等, 对未收录码回落 zh-CN 静态码
+    /// (供下拉选择器 selected_id 与持久化写值共用同一规整口径)。
+    #[test]
+    fn normalize_language_code_identity_for_known_rejects_unknown() {
+        for (code, _) in LANGUAGE_OPTIONS {
+            assert_eq!(normalize_language_code(code), code);
+        }
+        assert_eq!(normalize_language_code("fr"), "zh-CN");
+        assert_eq!(normalize_language_code("zh"), "zh-CN");
     }
 }

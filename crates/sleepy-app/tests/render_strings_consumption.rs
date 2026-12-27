@@ -3,6 +3,7 @@
 //! 数据面文本(课程名/表名)不受影响。
 
 use egui::{Context, RawInput, Shape};
+use sleepy_app::render::choice_menu::ChoiceSession;
 use sleepy_app::theme::fonts::install_fonts;
 use sleepy_app::theme::palette::light_scheme;
 
@@ -79,11 +80,13 @@ fn general_page_paints_zh_labels() {
     let texts = record(|ui| {
         let mut high_refresh = false;
         let mut undo = String::from("20");
+        let mut language_menu = ChoiceSession::idle();
         sleepy_app::render::settings::show_general_page(
             ui,
             &scheme,
             style(),
-            "简体中文",
+            "zh-CN",
+            &mut language_menu,
             &mut high_refresh,
             &mut undo,
         );
