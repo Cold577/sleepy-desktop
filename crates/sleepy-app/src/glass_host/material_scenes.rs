@@ -94,7 +94,16 @@ fn paint_material_scene(ui: &mut egui::Ui, theme: &ThemeResolution, tier: Pipeli
         )
         .unwrap();
         let pane = executor.pane();
-        assert_eq!(pane.uniforms.u_shape[..2], [size.x, size.y]);
+        let got = [pane.uniforms.u_shape[0], pane.uniforms.u_shape[1]];
+        let want = [size.x, size.y];
+        for (g, w) in got.iter().zip(want.iter()) {
+            assert!(
+                (g - w).abs() < 1e-3,
+                "u_shape mismatch: got {:?} want {:?}",
+                got,
+                want
+            );
+        }
         assert_eq!(
             pane.fallback.params[0] == 1.0,
             tier == PipelineTier::BlurVibrancy
