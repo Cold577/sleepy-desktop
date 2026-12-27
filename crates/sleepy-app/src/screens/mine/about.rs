@@ -84,6 +84,27 @@ pub fn about_external_links(_glass: bool) -> Vec<AboutExternalLink> {
 pub const VERSION_NAME: &str = "1.1.0";
 pub const VERSION_CODE: i32 = 10100;
 
+/// 页顶应用名下的版本号文本 (AboutScreen.kt:330-339 "v${VERSION_NAME}"), 与
+/// about_version_detail 卡片内完整版本串共享同一真源常量 (G10-001)。
+pub fn about_top_version_label() -> String {
+    format!("v{VERSION_NAME}")
+}
+
+/// 获取更新按钮文案键: Checking 态显示 about_update_checking, 否则 about_update
+/// (AboutScreen.kt:402-406 Text(if (uiState is Checking) about_update_checking
+/// else about_update))。G10-004。
+pub fn about_update_button_text_key(checking: bool) -> &'static str {
+    if checking {
+        "about_update_checking"
+    } else {
+        "about_update"
+    }
+}
+
+/// 作者卡外链目标: 作者 GitHub 个人主页, 与仓库地址 ABOUT_SOURCE_URL 不同
+/// (AboutScreen.kt:589 "https://github.com/lingion" 固定字面量)。G10-007。
+pub const ABOUT_AUTHOR_GITHUB_URL: &str = "https://github.com/lingion";
+
 /// versionCode = major*10000 + minor*100 + patch。
 pub fn version_code_of(version: &str) -> i32 {
     let parts = version_parts(version);

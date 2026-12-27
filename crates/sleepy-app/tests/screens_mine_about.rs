@@ -106,14 +106,16 @@ fn sha256_support_matches_fips_known_vectors() {
 }
 
 use sleepy_app::screens::mine::about::{
-    about_external_links, about_page_cards, attributions_entries, attributions_groups,
-    check_update_guard, compare_versions, download_progress, github_issue_url, markdown_parse,
-    markdown_parse_inline, mirror_download_url, notice_visible, official_join_component_uri,
-    parse_mirror_page, parse_release_json, parsers_notices, qq_group_card_uri,
-    qq_group_card_uri_alt, qq_web_fallback_uri, release_notes_markdown, release_notes_version,
-    to_direct_github_url, update_check_toggle, update_dialog_view, version_code_of, Diagnostic,
-    MarkdownBlock, MarkdownInline, UnlockTapCounter, UpdateDialogButton, UpdateInfo, UpdateUiState,
-    ABOUT_LICENSE_URL, ABOUT_PRIVACY_URL, ABOUT_SOURCE_URL, VERSION_CODE, VERSION_NAME,
+    about_external_links, about_page_cards, about_top_version_label, about_update_button_text_key,
+    attributions_entries, attributions_groups, check_update_guard, compare_versions,
+    download_progress, github_issue_url, markdown_parse, markdown_parse_inline,
+    mirror_download_url, notice_visible, official_join_component_uri, parse_mirror_page,
+    parse_release_json, parsers_notices, qq_group_card_uri, qq_group_card_uri_alt,
+    qq_web_fallback_uri, release_notes_markdown, release_notes_version, to_direct_github_url,
+    update_check_toggle, update_dialog_view, version_code_of, Diagnostic, MarkdownBlock,
+    MarkdownInline, UnlockTapCounter, UpdateDialogButton, UpdateInfo, UpdateUiState,
+    ABOUT_AUTHOR_GITHUB_URL, ABOUT_LICENSE_URL, ABOUT_PRIVACY_URL, ABOUT_SOURCE_URL, VERSION_CODE,
+    VERSION_NAME,
 };
 
 // ── 卡序 (WidgetMiscOrganizationContractTest) ─────────────────────────
@@ -1012,4 +1014,32 @@ fn download_progress_clamps_and_coerces_total() {
     assert_eq!(download_progress(100, 100), 100);
     assert_eq!(download_progress(200, 100), 100);
     assert_eq!(download_progress(1, 0), 100);
+}
+
+// ── 批次 5: 关于页细节收尾 (G10-001 / G10-004 / G10-007) ───────────────
+
+#[test]
+fn top_version_label_shares_version_name_source() {
+    // AboutScreen.kt:330-339 "v${BuildConfig.VERSION_NAME}", 与
+    // about_version_detail 卡片内版本串同一真源常量, 不允许各自硬编码。
+    assert_eq!(about_top_version_label(), format!("v{VERSION_NAME}"));
+    assert_eq!(about_top_version_label(), "v1.1.0");
+}
+
+#[test]
+fn update_button_text_key_switches_on_checking_state() {
+    // AboutScreen.kt:402-406: Checking 态显示 about_update_checking, 否则
+    // about_update, 与 SleepyGlassActionButton enabled = uiState !is Checking
+    // 共享同一 checking 真值。
+    assert_eq!(about_update_button_text_key(false), "about_update");
+    assert_eq!(about_update_button_text_key(true), "about_update_checking");
+}
+
+#[test]
+fn author_link_target_is_github_profile_not_repo() {
+    // AboutScreen.kt:589 固定字面量 "https://github.com/lingion" 是作者个人主页,
+    // 与仓库地址 ABOUT_SOURCE_URL("https://github.com/lingion/sleepy")不同,
+    // 不得合并复用同一常量。
+    assert_eq!(ABOUT_AUTHOR_GITHUB_URL, "https://github.com/lingion");
+    assert_ne!(ABOUT_AUTHOR_GITHUB_URL, ABOUT_SOURCE_URL);
 }

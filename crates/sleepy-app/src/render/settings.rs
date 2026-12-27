@@ -1458,6 +1458,64 @@ fn about_icon_card(
     ui.interact(rect, id, egui::Sense::click()).clicked()
 }
 
+/// 获取更新按钮(SleepyGlassActionButton 落点, AboutScreen.kt:395-407): 全宽、
+/// 前导 Download 图标 + Spacer(8) + 文案(checking 态切 about_update_checking),
+/// checking 时禁用(置灰 + 不响应点击)。沿用 tonal_action_button 的描边圆角口径。
+fn about_update_action_button(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    checking: bool,
+) -> bool {
+    const BUTTON_MIN_HEIGHT: f32 = 40.0;
+    const BUTTON_RADIUS: u8 = 16;
+    const BUTTON_ICON_DP: f32 = 18.0;
+    const BUTTON_ICON_GAP_DP: f32 = 8.0;
+    let size = egui::vec2(ui.available_width(), BUTTON_MIN_HEIGHT);
+    let sense = if checking {
+        egui::Sense::hover()
+    } else {
+        egui::Sense::click()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    let fill = if checking {
+        crate::render::theme::with_alpha(scheme.secondary_container, 0.38)
+    } else {
+        scheme.secondary_container
+    };
+    let text_color = if checking {
+        crate::render::theme::with_alpha(scheme.on_secondary_container, 0.38)
+    } else {
+        scheme.on_secondary_container
+    };
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(BUTTON_RADIUS), fill);
+    let key = crate::screens::mine::about::about_update_button_text_key(checking);
+    let text = crate::render::strings::resolve_string(key);
+    let mut format = text_format(TypeToken::LabelLarge);
+    format.color = text_color;
+    let galley = ui
+        .painter()
+        .layout_job(egui::text::LayoutJob::single_section(text, format));
+    let content_w = BUTTON_ICON_DP + BUTTON_ICON_GAP_DP + galley.size().x;
+    let origin = rect.center() - egui::vec2(content_w, galley.size().y.max(BUTTON_ICON_DP)) / 2.0;
+    let icon_rect = egui::Rect::from_min_size(
+        egui::pos2(origin.x, rect.center().y - BUTTON_ICON_DP / 2.0),
+        egui::vec2(BUTTON_ICON_DP, BUTTON_ICON_DP),
+    );
+    paint_icon(
+        ui.painter(),
+        &crate::render::icons::DOWNLOAD_OUTLINED,
+        icon_rect,
+        text_color,
+    );
+    let text_pos = egui::pos2(
+        origin.x + BUTTON_ICON_DP + BUTTON_ICON_GAP_DP,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    ui.painter().galley(text_pos, galley, text_color);
+    !checking && response.clicked()
+}
+
 /// 关于页卡片序消费(about_page_cards 单点) + 更新 banner/自动检查开关
 /// (基线 AboutScreen.kt:303-317 UpdateBanner(:785-847) + :420-445 Switch)。
 pub fn show_about_page(
@@ -1556,7 +1614,121 @@ pub fn show_about_page(
     ui.add_space(ABOUT_TOP_SPACER_DP);
     // 版本卡之前的 Spacer(8)(AboutScreen.kt:321)。
     ui.add_space(8.0);
+    // G10-001: 页顶应用名 + 版本号文本块(AboutScreen.kt:322-339 居中 Column,
+    // app_name headlineMedium Bold onSurface, 间隔 4dp, "v{VERSION_NAME}"
+    // descriptionStyle onSurfaceVariant); 其后 Spacer(24)(:340)。七次连点解锁
+    // 调试控制台未移植(G10-013 有意不移植), 此文本块不接点击回调。
+    ui.vertical_centered(|ui| {
+        styled_label(ui, "app_name", TypeToken::HeadlineMedium, scheme.on_surface);
+        ui.add_space(4.0);
+        styled_label(
+            ui,
+            &crate::screens::mine::about::about_top_version_label(),
+            TypeToken::BodySmall,
+            scheme.on_surface_variant,
+        );
+    });
+    ui.add_space(24.0);
     for card in crate::screens::mine::about::about_page_cards() {
+        // G10-004: 获取更新卡 — 24dp Download 图标 + 标题/说明列 + 全宽按钮
+        // (AboutScreen.kt:371-407); 按钮文案随 checking 态切换, Checking 时禁用。
+        if card.key == "about_update" {
+            info_card(ui, scheme, style, |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 12.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        paint_icon_slot(
+                            ui,
+                            &crate::render::icons::DOWNLOAD_OUTLINED,
+                            INFO_CARD_ICON_DP,
+                            scheme.primary,
+                        );
+                        ui.add_space(CONTROL_GAP_DP);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
+                            styled_label(ui, card.key, TypeToken::TitleSmall, scheme.on_surface);
+                            styled_label(
+                                ui,
+                                "about_update_detail",
+                                TypeToken::BodySmall,
+                                scheme.on_surface_variant,
+                            );
+                        });
+                    });
+                    // G10-004: 真实检查态(Checking)尚未接线 — 需要宿主在
+                    // main.rs/ShellApp 跨帧持有状态, 本批不改 main.rs, 固定未
+                    // 检查态, 按钮可点并回传动作, 真实状态机留待后续批次。
+                    if about_update_action_button(ui, scheme, false) {
+                        action = Some(AboutPageAction::Card("about_update"));
+                    }
+                });
+            });
+            ui.add_space(INFO_CARD_GAP_DP);
+            continue;
+        }
+        // G10-007: 作者卡 — 24dp Person 图标 + 标题/作者名列 + 尾部 20dp 外链按钮
+        // (AboutScreen.kt:551-594); 按钮点开 ABOUT_AUTHOR_GITHUB_URL, 打开外链的平台
+        // 调用需宿主(main.rs)接线, 本批只到按钮可点并回传动作为止。
+        if card.key == "about_author" {
+            let rect = info_card(ui, scheme, style, |ui| {
+                let text_w = (ui.available_width()
+                    - INFO_CARD_ICON_DP
+                    - CONTROL_GAP_DP
+                    - CONTROL_GAP_DP
+                    - INFO_CARD_TRAILING_ICON_DP)
+                    .max(0.0);
+                let title = styled_wrapped_galley(
+                    ui,
+                    card.key,
+                    TypeToken::TitleSmall,
+                    scheme.on_surface,
+                    text_w,
+                );
+                let subtitle = styled_wrapped_galley(
+                    ui,
+                    "about_author_name",
+                    TypeToken::BodySmall,
+                    scheme.on_surface_variant,
+                    text_w,
+                );
+                let text_h = title.size().y + DESCRIPTION_GAP_DP + subtitle.size().y;
+                ui.set_min_height(text_h.max(INFO_CARD_ICON_DP));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    paint_icon_slot(
+                        ui,
+                        &crate::render::icons::PERSON_OUTLINED,
+                        INFO_CARD_ICON_DP,
+                        scheme.primary,
+                    );
+                    ui.add_space(CONTROL_GAP_DP);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(text_w, text_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
+                            ui.add(egui::Label::new(title));
+                            ui.add(egui::Label::new(subtitle));
+                        },
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        paint_icon_slot(
+                            ui,
+                            &crate::render::icons::OPEN_IN_NEW_OUTLINED,
+                            INFO_CARD_TRAILING_ICON_DP,
+                            scheme.primary,
+                        );
+                    });
+                });
+            });
+            let id = ui.make_persistent_id("about_author_link");
+            if ui.interact(rect, id, egui::Sense::click()).clicked() {
+                action = Some(AboutPageAction::Card("about_author_link"));
+            }
+            ui.add_space(INFO_CARD_GAP_DP);
+            continue;
+        }
         // 自动检查卡(:420-445): 标题+detail+Switch; 关闭 → 宿主 clearCache。
         if card.key == "about_update_check" {
             info_card(ui, scheme, style, |ui| {
