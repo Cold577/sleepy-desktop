@@ -245,7 +245,9 @@ impl SmartPeriodConfig {
         let mut rows = Vec::new();
         let trans_mins = self.effective_transition_minutes();
         let period_mins = self.effective_period_minutes();
-        let first_minute = self.start_minute().unwrap();
+        let Some(first_minute) = self.start_minute() else {
+            return Vec::new();
+        };
         let mut cur_h = first_minute / 60;
         let mut cur_m = first_minute % 60;
         for i in 0..self.total_periods as usize {
