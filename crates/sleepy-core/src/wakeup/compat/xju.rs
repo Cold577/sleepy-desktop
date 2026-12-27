@@ -325,7 +325,7 @@ fn extract_xju_courses(cell_text: &str, day: i32, start_node: i32, end_node: i32
             }
         }
         if block.starts_with('｛') && block.ends_with('｝') {
-            let inner = kotlin_trim(block.trim_matches(|c| c == '｛' || c == '｝'));
+            let inner = block.trim_matches(|c| c == '｛' || c == '｝');
             let name = kotlin_trim(inner.split('(').next().unwrap_or("")).to_string();
             let Some(weeks_section) = paren
                 .captures(inner)
@@ -398,4 +398,28 @@ fn parse_xju_weeks_with_brackets(inner: &str) -> Vec<XjuWeekSlot> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// G18-013: extractXjuCourses 单块回退分支(block.startsWith("｛") &&
+    /// endsWith("｝")但 braceRegex findAll 为空的罕见形态)安卓原文只做
+    /// `block.trim('｛', '｝')` 字符集裁剪, 不再对结果做二次空白裁剪。
+    /// 构造一个首个｛后紧跟｝(零长度内容, braceRegex 在该位置失配且全串仅此
+    /// 一个｛)、随后文本首尾各带一个空格的单块, 验证裁剪后仍能正确解析出
+    /// 课程名/周次/教师/地点(与安卓行为一致地只剥离花括号本身, 不剥离空白)。
+    #[test]
+    fn xju_single_block_fallback_trims_only_braces_not_whitespace() {
+        let cell = "｛｝ 大学物理(1-16周单)[教师:李老师,地点:物理楼-1] ｝";
+        let courses = extract_xju_courses(cell, 1, 1, 1);
+        assert_eq!(1, courses.len());
+        assert_eq!("大学物理", courses[0].name);
+        assert_eq!("李老师", courses[0].teacher);
+        assert_eq!("物理楼-1", courses[0].room);
+        assert_eq!(1, courses[0].start_week);
+        assert_eq!(16, courses[0].end_week);
+        assert_eq!(1, courses[0].course_type);
+    }
 }
