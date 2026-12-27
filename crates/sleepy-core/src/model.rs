@@ -14,6 +14,10 @@ fn default_type() -> i32 {
     DEFAULT_TYPE
 }
 
+fn now_millis() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
 fn default_time_json() -> String {
     DEFAULT_TIME_JSON.to_string()
 }
@@ -255,7 +259,7 @@ pub struct TimeTable {
     /// 空串 = 手动模式(timeJson)
     #[serde(default)]
     pub smart_config_json: String,
-    #[serde(default)]
+    #[serde(default = "now_millis")]
     pub created_at: i64,
     /// 单向指向 period_tables.id; null = 未绑定(用兼容列)。一作息表可被多课表引用。
     #[serde(default)]
@@ -288,7 +292,7 @@ impl Default for TimeTable {
             color: default_color(),
             is_default: false,
             smart_config_json: String::new(),
-            created_at: 0,
+            created_at: now_millis(),
             period_table_id: None,
             pre_bind_snapshot_json: String::new(),
             reminder_enabled: true,
@@ -400,9 +404,9 @@ pub struct PeriodTable {
     /// 空串 = 无组合, base 作息适用。
     #[serde(default)]
     pub combo_schedule_json: String,
-    #[serde(default)]
+    #[serde(default = "now_millis")]
     pub created_at: i64,
-    #[serde(default)]
+    #[serde(default = "now_millis")]
     pub updated_at: i64,
 }
 
@@ -427,8 +431,8 @@ impl Default for PeriodTable {
             time_json: default_time_json(),
             smart_config_json: String::new(),
             combo_schedule_json: String::new(),
-            created_at: 0,
-            updated_at: 0,
+            created_at: now_millis(),
+            updated_at: now_millis(),
         }
     }
 }

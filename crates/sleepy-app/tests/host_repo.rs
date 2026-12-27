@@ -789,6 +789,7 @@ fn insert_period_table_stamps_zero_created_at() {
     );
     let id = r.insert_period_table_stamped(PeriodTable {
         name: "新作息".into(),
+        created_at: 0,
         ..PeriodTable::default()
     });
     let stored = r.get_period(id).unwrap();
@@ -798,6 +799,7 @@ fn insert_period_table_stamps_zero_created_at() {
     let id2 = r.insert_period_table_stamped(PeriodTable {
         name: "带戳".into(),
         created_at: 42,
+        updated_at: 0,
         ..PeriodTable::default()
     });
     let stored2 = r.get_period(id2).unwrap();

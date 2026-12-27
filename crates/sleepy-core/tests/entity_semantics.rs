@@ -299,6 +299,41 @@ fn course_serializes_with_android_wire_names() {
 }
 
 #[test]
+fn missing_table_timestamps_use_epoch_millis_and_survive_storage() {
+    use sleepy_core::db;
+    use sleepy_core::migration::database::{PeriodTableDao, SqliteDaos};
+
+    let before = chrono::Utc::now().timestamp_millis();
+    let tables = [TimeTable::default(), serde_json::from_str("{}").unwrap()];
+    let periods = [PeriodTable::default(), serde_json::from_str("{}").unwrap()];
+    let window = before..=chrono::Utc::now().timestamp_millis();
+    let conn = db::open_memory().unwrap();
+    for table in tables {
+        assert!(window.contains(&table.created_at));
+        let id = db::insert_time_table(&conn, &table).unwrap();
+        assert_eq!(
+            db::get_time_table(&conn, id).unwrap().created_at,
+            table.created_at
+        );
+    }
+    let mut dao = SqliteDaos::new(&conn);
+    for mut period in periods {
+        assert!(window.contains(&period.created_at));
+        assert!(window.contains(&period.updated_at));
+        period.id = PeriodTableDao::insert(&mut dao, period.clone());
+        assert!(PeriodTableDao::get_all(&dao).contains(&period));
+    }
+}
+
+#[test]
+fn explicit_table_timestamps_are_preserved_including_zero() {
+    let table: TimeTable = serde_json::from_str(r#"{"createdAt":0}"#).unwrap();
+    assert_eq!(table.created_at, 0);
+    let period: PeriodTable = serde_json::from_str(r#"{"createdAt":42,"updatedAt":0}"#).unwrap();
+    assert_eq!((period.created_at, period.updated_at), (42, 0));
+}
+
+#[test]
 fn time_table_defaults_match_entity_defaults() {
     // TimeTableEntity.kt:14-79 默认值
     let t = TimeTable {
