@@ -2245,7 +2245,6 @@ impl ShellApp {
         // 基线 :315 courses = state.courses(全表课程, 非周投影)。
         let courses = self.pipeline.courses().to_vec();
         let now_local = self.data_now();
-        let now_utc = chrono::Utc::now();
         if format == sleepy_app::screens::today::share::ShareFormat::Ics {
             use sleepy_app::screens::today::share::{
                 share_file_name, share_stamp, CalendarSave, SharePayload,
@@ -2260,7 +2259,7 @@ impl ShellApp {
             };
             self.schedule_toast = None;
             self.last_share_payload = None;
-            match calendar_file(table, &courses, &transfers, now_utc) {
+            match calendar_file(table, &courses, &transfers, chrono::Utc::now) {
                 Ok(file) => {
                     let file_name = share_file_name(&table.name, &share_stamp(now_local), "ics");
                     self.calendar_save =
@@ -2282,7 +2281,7 @@ impl ShellApp {
             &courses,
             &[],
             now_local,
-            now_utc,
+            chrono::Utc::now(),
             Some(&CoreEncoder),
         ) {
             Ok(payload) => {

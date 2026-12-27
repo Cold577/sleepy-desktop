@@ -265,7 +265,7 @@ fn dtstamp(now: &DateTime<Utc>) -> String {
 /// 基线签名 exportIcs(table, courses, transfers = emptyList()) — 默认参数面
 /// 用空 transfers 委托保留, 调休入口走 export_ics_at_with_transfers 四参版。
 pub fn export_ics(table: &TimeTable, courses: &[Course]) -> Result<String, ExportError> {
-    export_ics_at(table, courses, Utc::now())
+    Ok(calendar_file(table, courses, &[], Utc::now)?.content)
 }
 
 /// 确定时刻版(DTSTAMP 可测试), 空 transfers 主路径。
@@ -289,7 +289,7 @@ pub fn export_ics_at_with_transfers(
     transfers: &[crate::prefs::holiday::HolidayTransferEntry],
     now: DateTime<Utc>,
 ) -> Result<String, ExportError> {
-    Ok(calendar_file(table, courses, transfers, now)?.content)
+    Ok(calendar_file(table, courses, transfers, || now)?.content)
 }
 
 pub struct CalendarFile {
@@ -303,7 +303,7 @@ pub fn calendar_file(
     table: &TimeTable,
     courses: &[Course],
     transfers: &[crate::prefs::holiday::HolidayTransferEntry],
-    now: DateTime<Utc>,
+    mut now: impl FnMut() -> DateTime<Utc>,
 ) -> Result<CalendarFile, ExportError> {
     let mut events = 0;
     let mut skipped = 0;
@@ -318,7 +318,6 @@ pub fn calendar_file(
     // 学期起始日规范化为周一(导入数据可能非周一, 直接 plusDays(day-1) 会整体偏移)
     let start = monday_of(strict_date(&table.start_date)?);
     let node_times = parse_node_times(&table.time_json);
-    let stamp = dtstamp(&now);
 
     // 基线 :127-131: transfers 空 → 原课程列表; 非空 → 逐日投影并标注 fixedDate。
     let projected: Vec<Course>;
@@ -449,6 +448,7 @@ pub fn calendar_file(
             c.id,
             java_string_hash(&c.course_name)
         ));
+        let stamp = dtstamp(&now());
         sb.push_str(&format!("DTSTAMP:{stamp}\n"));
         sb.push_str(&format!("DTSTART:{dt_start}\n"));
         sb.push_str(&format!("DTEND:{dt_end}\n"));
@@ -530,7 +530,7 @@ mod calendar_tests {
             selected_weeks: "4,2,2,6".into(),
             ..course()
         };
-        let file = calendar_file(&table(), &[c], &[], now()).unwrap();
+        let file = calendar_file(&table(), &[c], &[], now).unwrap();
         assert_eq!(
             file.content.split('\n').collect::<Vec<_>>(),
             [
@@ -570,7 +570,7 @@ mod calendar_tests {
             ..course()
         };
         let stamp = Utc.with_ymd_and_hms(2026, 9, 1, 12, 34, 56).unwrap();
-        let file = calendar_file(&table(), &[c], &[], stamp).unwrap();
+        let file = calendar_file(&table(), &[c], &[], || stamp).unwrap();
         let description = format!(r"DESCRIPTION:第1 - 2节\n东\,一\;楼\n{teacher}\n乙\n08:15-10:30");
         assert_eq!(
             file.content.split('\n').skip(6).collect::<Vec<_>>(),
@@ -604,7 +604,7 @@ mod calendar_tests {
             fixed_date: Some("2026-09-12".into()),
             ..course()
         };
-        let file = calendar_file(&table(), &[empty, c], &[], now()).unwrap();
+        let file = calendar_file(&table(), &[empty, c], &[], now).unwrap();
         assert_eq!((file.events, file.skipped), (1, 1));
         assert_eq!(
             file.content.split('\n').skip(6).collect::<Vec<_>>(),
@@ -636,18 +636,22 @@ mod calendar_tests {
             selected_weeks: "1,3".into(),
             ..course()
         };
-        let file = calendar_file(&table(), &[c], &[transfer], now()).unwrap();
+        let mut times = [now(), now() + chrono::Duration::seconds(1)].into_iter();
+        let file = calendar_file(&table(), &[c], &[transfer], || times.next().unwrap()).unwrap();
         assert_eq!(
             file.content
                 .lines()
-                .filter(|line| line.starts_with("DTSTART:")
+                .filter(|line| line.starts_with("DTSTAMP:")
+                    || line.starts_with("DTSTART:")
                     || line.starts_with("RRULE:")
                     || line.starts_with("UID:"))
                 .collect::<Vec<_>>(),
             [
                 "UID:7-65-2026-09-19@sleepy",
+                "DTSTAMP:20260901T0000ZZ",
                 "DTSTART:20260919T100000",
                 "UID:7-65-2026-09-21@sleepy",
+                "DTSTAMP:20260901T000001Z",
                 "DTSTART:20260921T100000",
             ]
         );
