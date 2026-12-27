@@ -1,4 +1,4 @@
-//! B00 路由接缝预埋: `paint_schedule` 原样搬迁到本文件, 行为零变化。
+//! 课表页路由、空态和两种课表视图。
 use crate::{styled_label, ShellApp};
 use sleepy_app::render::pages::{show_schedule_page_dated, ScheduleDateContext};
 use sleepy_app::render::strings::resolve_string;
@@ -15,19 +15,125 @@ pub(crate) fn paint_schedule(
     dark: bool,
     neutral: u32,
 ) {
-    // 义务 11: 真实周课程投影(基线 presentationCache.weekCourses,
-    // ScheduleScreen.kt:376) + effectiveRenderTimeJson(sanitize)。
+    // ScheduleScreen.kt:218–266 按整表课程分流，选中周为空仍保留正常视图。
+    if app.pipeline.tables().is_empty() || app.pipeline.courses().is_empty() {
+        app.schedule_snapshot = None;
+        app.schedule_grid_rect = None;
+        app.quick_add_state.dismiss();
+        paint_empty_schedule(app, ui, scheme);
+    } else {
+        paint_populated_schedule(app, ui, scheme, dark, neutral);
+    }
+    let ui_style = app.repo.prefs().get_ui_style();
+    app.paint_share_sheet(ui, scheme, ui_style);
+}
+
+// ScheduleScreen.kt:1031–1156。无表卡片居中，有表无课卡片靠上。
+fn paint_empty_schedule(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+    use sleepy_app::render::strings::resolve_string_locale;
+    use sleepy_app::screens::mine::settings::layout::group_corner_dp;
+    let locale = app.repo.prefs().get_language();
+    let string = |key: &str| resolve_string_locale(key, &locale);
+    let has_table = !app.pipeline.tables().is_empty();
+    let (title, hint, primary, secondary) = if has_table {
+        let name = app
+            .pipeline
+            .current_table()
+            .map_or("", |table| table.name.as_str());
+        (
+            string("schedule_empty_name").replace("%1$s", name),
+            string("schedule_empty_name_hint"),
+            string("schedule_manual_first"),
+            string("schedule_go_manage"),
+        )
+    } else {
+        (
+            string("schedule_empty"),
+            string("schedule_empty_hint"),
+            string("schedule_empty_import"),
+            string("schedule_empty_create_table"),
+        )
+    };
+    let style = app.repo.prefs().get_ui_style();
+    let glass = style == UiStyle::LiquidGlass;
+    let radius = group_corner_dp(app.settings_style(style));
+    let margin = if has_table { 16.0 } else { 32.0 };
+    let area = ui
+        .available_rect_before_wrap()
+        .shrink2(egui::vec2(margin, 12.0));
+    let width = (area.width() - 48.0).max(1.0);
+    let mut heading = text_format(TypeToken::TitleLarge);
+    heading.font_id.family = sleepy_app::theme::fonts::medium_family();
+    heading.color = scheme.on_surface;
+    let mut body = text_format(TypeToken::BodyMedium);
+    body.color = scheme.on_surface_variant;
+    let labels = [(title, heading), (hint, body)].map(|(text, format)| {
+        let mut job = egui::text::LayoutJob::single_section(text, format);
+        job.wrap.max_width = width;
+        ui.painter().layout_job(job)
+    });
+    let height =
+        48.0 + 3.0 * 12.0 + 2.0 * 56.0 + labels.iter().map(|label| label.size().y).sum::<f32>();
+    let offset = if has_table {
+        0.0
+    } else {
+        ((area.height() - height) / 2.0).max(0.0)
+    };
+    let card = egui::Rect::from_min_size(
+        area.min + egui::vec2(0.0, offset),
+        egui::vec2(area.width(), height),
+    );
+    ui.painter()
+        .rect_filled(card, radius, scheme.surface_container);
+    let mut y = card.top() + 24.0;
+    for label in labels {
+        let pos = egui::pos2(card.center().x - label.size().x / 2.0, y);
+        y += label.size().y + 12.0;
+        ui.painter().galley(pos, label, scheme.on_surface);
+    }
+    let mut button = |text, fill, color| {
+        let mut format = text_format(TypeToken::LabelLarge);
+        format.color = color;
+        let rect =
+            egui::Rect::from_min_size(egui::pos2(card.left() + 24.0, y), egui::vec2(width, 56.0));
+        y += 68.0;
+        ui.place(
+            rect,
+            egui::Button::new(egui::text::LayoutJob::single_section(text, format))
+                .min_size(rect.size())
+                .fill(fill)
+                .stroke(egui::Stroke::NONE)
+                .corner_radius(if glass { 28 } else { 16 }),
+        )
+        .clicked()
+    };
+    let first = button(primary, scheme.primary, scheme.on_primary);
+    let second = button(
+        secondary,
+        scheme.secondary_container,
+        scheme.on_secondary_container,
+    );
+    ui.advance_cursor_after_rect(card);
+    if has_table && first {
+        app.open_course_edit(None, None);
+    } else if !has_table && second {
+        app.create_table_and_edit();
+    } else if first || second {
+        app.host.session_mut().select(crate::Tab::Manage);
+        app.push_import_entry(false);
+    }
+}
+
+fn paint_populated_schedule(
+    app: &mut ShellApp,
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    dark: bool,
+    neutral: u32,
+) {
     let week = app.pipeline.selected_week();
     let courses = app.pipeline.week_courses(&mut app.repo, week);
-    // app-closeout 义务 6: 顶栏真图标消费(ScheduleScreen.kt:218-219
-    // hasTable/hasCourses 闸, :269-333 TopBar 三槽)。无表 EmptyState/
-    // 有表无课 NoCourseState 两分支的桌面空态绘制归渲染批(记档);
-    // 本批消费 hasTable&&hasCourses 的完整顶栏。
-    // P1-3: hasCourses = 全表 state.courses 非空(:219), 不是周投影
-    // weekCourses — 选中周无课但全表有课时顶栏仍挂载。
-    if !app.pipeline.tables().is_empty() && !app.pipeline.courses().is_empty() {
-        app.paint_schedule_topbar(ui, scheme);
-    }
+    app.paint_schedule_topbar(ui, scheme);
     // u11s: 失败 Toast 短条上屏(真实 Toast 平台面 CI, 与 backup_toast
     // 同款折算); 下一次成功操作不清除, 与安卓 Toast 自然超时语义记档。
     if let Some(msg) = &app.schedule_toast {
@@ -145,8 +251,6 @@ pub(crate) fn paint_schedule(
     }
     app.register_quick_add_cell_semantics(ui);
     app.paint_quick_add_capsule(ui, scheme);
-    let ui_style = app.repo.prefs().get_ui_style();
-    app.paint_share_sheet(ui, scheme, ui_style);
 }
 
 //  B00 路由接缝预埋: `paint_full_week_page` 原样搬迁到本文件, 行为零变化。
