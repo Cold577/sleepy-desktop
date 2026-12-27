@@ -140,7 +140,9 @@ impl SmartPeriodConfig {
 
     /// validationError(:86-108): Long 累加防溢出。
     pub fn validation_error(&self) -> Option<SmartPeriodValidationError> {
-        let start = self.start_minute()?;
+        let Some(start) = self.start_minute() else {
+            return Some(SmartPeriodValidationError::StartTime);
+        };
         if !(1..=MAX_PERIODS_PER_DAY).contains(&self.total_periods) {
             return Some(SmartPeriodValidationError::PeriodCount);
         }
@@ -186,8 +188,9 @@ impl SmartPeriodConfig {
         let mut rows = Vec::new();
         let trans_mins = self.effective_transition_minutes();
         let period_mins = self.effective_period_minutes();
-        let first_minute = self.start_minute().unwrap();
-        let mut cur = first_minute;
+        let Some(mut cur) = self.start_minute() else {
+            return Vec::new();
+        };
         for i in 0..self.total_periods as usize {
             let start_str = format!("{:02}:{:02}", cur / 60, cur % 60);
             cur += period_mins[i];
@@ -398,4 +401,44 @@ pub fn resolve_auto_period_config(
     }
     let owned: Vec<TimeSlotRow> = standard.into_iter().cloned().collect();
     infer_smart_period_config(&owned, stored)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_stored_start_is_rejected_before_derivation() {
+        let rows = SmartPeriodConfig::default().derive();
+        for start in ["24:00", "8:00", "08:60", ""] {
+            let config: SmartPeriodConfig = serde_json::from_value(serde_json::json!({
+                "startTime": start
+            }))
+            .unwrap();
+            assert_eq!(
+                config.validation_error(),
+                Some(SmartPeriodValidationError::StartTime)
+            );
+            assert!(config.derive().is_empty());
+            let inferred = resolve_auto_period_config(&rows, Some(&config)).unwrap();
+            assert_eq!(inferred.derive(), rows);
+        }
+    }
+
+    #[test]
+    fn last_period_may_end_at_2359_but_not_midnight() {
+        let mut config = SmartPeriodConfig {
+            start_time: "23:14".into(),
+            period_minutes: 45,
+            total_periods: 1,
+            ..SmartPeriodConfig::default()
+        };
+        assert_eq!(config.derive()[0].end, "23:59");
+        config.period_minutes = 46;
+        assert_eq!(
+            config.validation_error(),
+            Some(SmartPeriodValidationError::ExceedsDay)
+        );
+        assert!(config.derive().is_empty());
+    }
 }

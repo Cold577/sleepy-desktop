@@ -331,6 +331,23 @@ fn import_new_table_second_table_not_default() {
 }
 
 #[test]
+fn failed_begin_keeps_retries_at_root_depth() {
+    let mut r = repo();
+    r.connection().execute_batch("BEGIN").unwrap();
+    for _ in 0..2 {
+        // A leaked depth would allow a SAVEPOINT inside this unrelated transaction.
+        assert!(r.atomic(|_| Ok(())).is_err());
+    }
+    r.connection().execute_batch("ROLLBACK").unwrap();
+    r.atomic(|outer| {
+        assert!(!outer.connection().is_autocommit());
+        outer.atomic(|_| Ok(()))
+    })
+    .unwrap();
+    assert!(r.connection().is_autocommit());
+}
+
+#[test]
 fn atomic_rollback_restores_db_rows() {
     let mut r = repo();
     let a = r.insert_table(table("甲", 100, false)).unwrap();
@@ -772,6 +789,7 @@ fn insert_period_table_stamps_zero_created_at() {
     );
     let id = r.insert_period_table_stamped(PeriodTable {
         name: "新作息".into(),
+        created_at: 0,
         ..PeriodTable::default()
     });
     let stored = r.get_period(id).unwrap();
@@ -781,6 +799,7 @@ fn insert_period_table_stamps_zero_created_at() {
     let id2 = r.insert_period_table_stamped(PeriodTable {
         name: "带戳".into(),
         created_at: 42,
+        updated_at: 0,
         ..PeriodTable::default()
     });
     let stored2 = r.get_period(id2).unwrap();

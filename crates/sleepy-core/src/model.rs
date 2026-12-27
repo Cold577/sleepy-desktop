@@ -7,12 +7,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::time_table::DEFAULT_TIME_JSON;
 
-/// 解析器在类型列缺失/不明时默认填 3 而非 0(CourseEntity.kt:70-74),
-/// 防"周次=6 单次实验"误标成"每周都上"。DB 列默认仍是 0(见 19.json type 无 defaultValue)。
-pub const DEFAULT_TYPE: i32 = 3;
+/// CourseEntity.kt:74，缺省时按每周上课处理。
+pub const DEFAULT_TYPE: i32 = 0;
 
 fn default_type() -> i32 {
     DEFAULT_TYPE
+}
+
+fn now_millis() -> i64 {
+    chrono::Utc::now().timestamp_millis()
 }
 
 fn default_time_json() -> String {
@@ -69,7 +72,7 @@ pub struct Course {
     pub step: i32,
     pub start_week: i32,
     pub end_week: i32,
-    /// 0=每周 1=单 2=双 3=显式周集; 缺失默认 3(CourseEntity.kt:70-74)。
+    /// 0=每周 1=单 2=双 3=显式周集; 缺失默认 0(CourseEntity.kt:70-74)。
     /// 存 i32 而非枚举: 旧数据可能存非法 type, inWeek 防御性兜底不丢课。
     #[serde(rename = "type", default = "default_type")]
     pub week_type: i32,
@@ -256,7 +259,7 @@ pub struct TimeTable {
     /// 空串 = 手动模式(timeJson)
     #[serde(default)]
     pub smart_config_json: String,
-    #[serde(default)]
+    #[serde(default = "now_millis")]
     pub created_at: i64,
     /// 单向指向 period_tables.id; null = 未绑定(用兼容列)。一作息表可被多课表引用。
     #[serde(default)]
@@ -289,7 +292,7 @@ impl Default for TimeTable {
             color: default_color(),
             is_default: false,
             smart_config_json: String::new(),
-            created_at: 0,
+            created_at: now_millis(),
             period_table_id: None,
             pre_bind_snapshot_json: String::new(),
             reminder_enabled: true,
@@ -401,9 +404,9 @@ pub struct PeriodTable {
     /// 空串 = 无组合, base 作息适用。
     #[serde(default)]
     pub combo_schedule_json: String,
-    #[serde(default)]
+    #[serde(default = "now_millis")]
     pub created_at: i64,
-    #[serde(default)]
+    #[serde(default = "now_millis")]
     pub updated_at: i64,
 }
 
@@ -428,8 +431,8 @@ impl Default for PeriodTable {
             time_json: default_time_json(),
             smart_config_json: String::new(),
             combo_schedule_json: String::new(),
-            created_at: 0,
-            updated_at: 0,
+            created_at: now_millis(),
+            updated_at: now_millis(),
         }
     }
 }

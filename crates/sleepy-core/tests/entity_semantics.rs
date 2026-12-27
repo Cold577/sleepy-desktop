@@ -60,17 +60,32 @@ fn default_flags_are_false_and_alias_empty() {
     assert_eq!(c.alias, "");
 }
 
-// ---- type 缺省 3 ----
-
 #[test]
-fn missing_type_deserializes_to_explicit_3_not_weekly_0() {
-    // CourseEntity.kt:70-74: 解析器缺类型默认 3, 防"周次=6 单次实验"误标每周
-    let json = r##"{"groupId":"g","tableId":1,"courseName":"实验","day":1,"startNode":1,"step":1,"startWeek":6,"endWeek":6,"color":"#FF6750A4"}"##;
-    let c: Course = serde_json::from_str(json).unwrap();
-    assert_eq!(c.week_type, 3);
-    assert_eq!(DEFAULT_TYPE, 3);
-    assert!(c.in_week(6));
-    assert!(!c.in_week(5));
+fn missing_type_is_weekly_and_explicit_weeks_require_type_three() {
+    use sleepy_core::db;
+
+    assert_eq!(DEFAULT_TYPE, 0);
+    assert_eq!(Course::default().week_type, 0);
+    let conn = db::open_memory().unwrap();
+    let table_id = db::insert_time_table(&conn, &TimeTable::default()).unwrap();
+    let mut json = serde_json::json!({
+        "groupId":"g", "tableId":table_id, "courseName":"实验", "day":1,
+        "startNode":1, "step":1, "startWeek":5, "endWeek":7,
+        "color":"#FF6750A4", "selectedWeeks":"6"
+    });
+    for expected in [0, 3] {
+        if expected == 3 {
+            json["type"] = 3.into();
+        }
+        let c: Course = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(c.week_type, expected);
+        let id = db::insert_course(&conn, &c).unwrap();
+        let stored = db::get_course(&conn, id).unwrap();
+        assert_eq!(stored.week_type, expected);
+        assert_eq!(stored.in_week(5), expected == 0);
+        assert!(stored.in_week(6));
+        assert!(!stored.in_week(8));
+    }
 }
 
 // ---- selectedWeeks 编码/解码 ----
@@ -281,6 +296,41 @@ fn course_serializes_with_android_wire_names() {
     let back: Course = serde_json::from_value(v).unwrap();
     assert_eq!(back.selected_weeks, c.selected_weeks);
     assert_eq!(back.week_type, 3);
+}
+
+#[test]
+fn missing_table_timestamps_use_epoch_millis_and_survive_storage() {
+    use sleepy_core::db;
+    use sleepy_core::migration::database::{PeriodTableDao, SqliteDaos};
+
+    let before = chrono::Utc::now().timestamp_millis();
+    let tables = [TimeTable::default(), serde_json::from_str("{}").unwrap()];
+    let periods = [PeriodTable::default(), serde_json::from_str("{}").unwrap()];
+    let window = before..=chrono::Utc::now().timestamp_millis();
+    let conn = db::open_memory().unwrap();
+    for table in tables {
+        assert!(window.contains(&table.created_at));
+        let id = db::insert_time_table(&conn, &table).unwrap();
+        assert_eq!(
+            db::get_time_table(&conn, id).unwrap().created_at,
+            table.created_at
+        );
+    }
+    let mut dao = SqliteDaos::new(&conn);
+    for mut period in periods {
+        assert!(window.contains(&period.created_at));
+        assert!(window.contains(&period.updated_at));
+        period.id = PeriodTableDao::insert(&mut dao, period.clone());
+        assert!(PeriodTableDao::get_all(&dao).contains(&period));
+    }
+}
+
+#[test]
+fn explicit_table_timestamps_are_preserved_including_zero() {
+    let table: TimeTable = serde_json::from_str(r#"{"createdAt":0}"#).unwrap();
+    assert_eq!(table.created_at, 0);
+    let period: PeriodTable = serde_json::from_str(r#"{"createdAt":42,"updatedAt":0}"#).unwrap();
+    assert_eq!((period.created_at, period.updated_at), (42, 0));
 }
 
 #[test]
