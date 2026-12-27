@@ -128,7 +128,7 @@ fn glass_material_scenes_record_all_eight_callbacks() {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(480.0, 320.0))),
                 ..Default::default()
             };
-            let output = ctx.run_ui(input, |ui| paint_material_scene(ui, &theme, tier));
+            let mut output = ctx.run_ui(input, |ui| paint_material_scene(ui, &theme, tier));
             assert_eq!(
                 output
                     .shapes
@@ -137,6 +137,7 @@ fn glass_material_scenes_record_all_eight_callbacks() {
                     .count(),
                 8
             );
+            output.textures_delta.clear();
         }
     }
 }
