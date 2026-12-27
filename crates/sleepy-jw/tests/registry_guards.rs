@@ -412,21 +412,23 @@ fn high_confidence_stage_ignores_course_count() {
 
 #[test]
 fn equal_confidence_tie_breaks_by_priority_then_first_occurrence() {
-    // 同置信 90: wisedu(priority 20) 优先于 zf(70), 与出现顺序无关。
-    let (best, _) = select_best_with("<html></html>", None, |ty, _| match ty {
-        "zf" => sleepy_jw::registry::ParserOutput {
-            courses: vec![course("zf")],
-            confidence: 90,
-            ..Default::default()
-        },
-        "wisedu" => sleepy_jw::registry::ParserOutput {
-            courses: vec![course("wisedu")],
-            confidence: 90,
-            ..Default::default()
-        },
-        _ => Default::default(),
-    });
-    assert_eq!(best, vec![course("wisedu")]);
+    for (old, new, expected) in [
+        (90, 90, "zf_new"),
+        (79, 79, "zf_new"),
+        (50, 79, "zf"),
+        (79, 50, "zf_new"),
+        (80, 79, "zf"),
+    ] {
+        let (best, _) = select_best_with("<html></html>", None, |ty, _| match ty {
+            "zf" | "zf_new" => sleepy_jw::registry::ParserOutput {
+                courses: vec![course(ty)],
+                confidence: if ty == "zf" { old } else { new },
+                ..Default::default()
+            },
+            _ => Default::default(),
+        });
+        assert_eq!(best, vec![course(expected)], "zf={old}, zf_new={new}");
+    }
     // 平票且优先级同(候选表每键唯一 → 用低置信段验证先出现者):
     // 低置信段按 size → confidence → priority; size/conf/priority 全平 → 先出现者。
     let (best2, _) = select_best_with("<html></html>", None, |ty, _| match ty {

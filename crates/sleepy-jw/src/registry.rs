@@ -1,8 +1,6 @@
-//! JwParserRegistry.kt(374 行)骨架直译: TYPE_PRIORITY 插入序 + FACTORIES
-//! 键集(唯一真源 = catalog::FACTORY_KEYS 182 键快照)+ DECLARED_ONLY 守卫 +
-//! QZ modern 守卫 + 裁决 + declared 注入。真实解析器归 jw-2/jw-3;
-//! 本批交付注册骨架与守卫语义, 未移植解析器以 stub(恒空/零置信)占位,
-//! 缺口键表 factory_gap_keys() 供联动闸与报告消费。
+//! JwParserRegistry.kt：按 TYPE_PRIORITY 插入顺序运行已注册的解析器，
+//! 追加受支持的声明类型，应用声明守卫后按置信度、课数和优先数裁决。
+//! 工厂键集见 catalog::FACTORY_KEYS，factory_gap_keys 用于核对接线覆盖。
 
 use std::sync::LazyLock;
 
@@ -1631,7 +1629,7 @@ fn adjudicate(rows: &[Row]) -> Vec<Course> {
             Some(b) => {
                 row.attempt.confidence > b.attempt.confidence
                     || (row.attempt.confidence == b.attempt.confidence
-                        && priority(&row.ty) < priority(&b.ty))
+                        && priority(&row.ty) > priority(&b.ty))
             }
         };
         if better {
@@ -1648,9 +1646,9 @@ fn adjudicate(rows: &[Row]) -> Vec<Course> {
             Some(b) => {
                 row.result.len() > b.result.len()
                     || (row.result.len() == b.result.len()
-                        && (row.attempt.confidence > b.attempt.confidence
+                        && (row.attempt.confidence < b.attempt.confidence
                             || (row.attempt.confidence == b.attempt.confidence
-                                && priority(&row.ty) < priority(&b.ty))))
+                                && priority(&row.ty) > priority(&b.ty))))
             }
         };
         if better {
@@ -1742,7 +1740,36 @@ where
     (best, attempts)
 }
 
-/// selectBest 生产入口: 默认工厂(jw-2/jw-3 落地后 stub 键逐个接线)。
+/// selectBest 生产入口: 运行注册工厂。
 pub fn select_best(html: &str, declared_type: Option<&str>) -> (Vec<Course>, Vec<ParserAttempt>) {
     select_best_with(html, declared_type, run_factory)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_priority_defaults_to_999_and_exact_ties_keep_first() {
+        let row = |ty: &str, confidence| Row {
+            ty: Some(ty.into()),
+            attempt: ParserAttempt {
+                parser_name: ty.into(),
+                ty: Some(ty.into()),
+                course_count: 1,
+                confidence,
+                matched_features: vec![],
+                exception: None,
+            },
+            result: vec![Course::new(ty, "", "", 1, 1, 2, 1, 2)],
+        };
+        for score in [79, 80] {
+            let rows = [
+                row("zf", score),
+                row("unknown1", score),
+                row("unknown2", score),
+            ];
+            assert_eq!(adjudicate(&rows), rows[1].result);
+        }
+    }
 }
