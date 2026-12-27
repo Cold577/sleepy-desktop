@@ -16,6 +16,7 @@
 //!    等, 全部已就绪)与仓库写入副作用;
 //! 3. 作息表管理列表/编辑课表页的"进入编辑"动作改为导航到该 Subpage(当前仍是
 //!    空白, 待接线批次处理)。
+//!
 //! 分享(`PeriodTableShareSheet`, v1.0.56 T11)依赖平台级分享能力, 桌面尚无对应
 //! 通道, 本批只保留 [`PeriodEditAction::Share`] 动作出口, 不绘制底部弹窗内容。
 
@@ -280,7 +281,7 @@ pub fn period_back_action(unsaved_new: bool, has_discard_pending: bool) -> Perio
 
 /// 保存按钮点击的前半段(:299-317): 校验失败只回填错误文案; 通过则产出待存行
 /// 并交给调用方去算受影响课表预览(:319-326, 仓库读取留给接线批次)。
-pub fn apply_request_save(state: &mut PeriodEditState) -> Result<PeriodTable, ()> {
+pub fn apply_request_save(state: &mut PeriodEditState) -> Option<PeriodTable> {
     match prepare_period_save(
         &state.table,
         &state.name,
@@ -289,11 +290,11 @@ pub fn apply_request_save(state: &mut PeriodEditState) -> Result<PeriodTable, ()
     ) {
         Ok(updated) => {
             state.error = None;
-            Ok(updated)
+            Some(updated)
         }
         Err(validation) => {
             state.error = Some(validation_message(&validation));
-            Err(())
+            None
         }
     }
 }
@@ -341,7 +342,7 @@ mod tests {
     fn apply_request_save_rejects_invalid_rows_and_sets_error() {
         let mut state = PeriodEditState::new(sample_table(), vec![], false);
         let result = apply_request_save(&mut state);
-        assert!(result.is_err());
+        assert!(result.is_none());
         assert!(state.error.is_some());
     }
 
@@ -357,7 +358,7 @@ mod tests {
         );
         state.error = Some("stale".into());
         let result = apply_request_save(&mut state);
-        assert!(result.is_ok());
+        assert!(result.is_some());
         assert!(state.error.is_none());
     }
 
