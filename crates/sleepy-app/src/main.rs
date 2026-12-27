@@ -182,7 +182,7 @@ fn main() -> eframe::Result {
                 rs.renderer.write().callback_resources.insert(state);
                 tier
             });
-            let mut app = ShellApp::new(prefs, tier, data.as_ref());
+            let mut app = ShellApp::new(prefs, tier, data.as_ref())?;
             // 义务 11: 启动装载链(基线 ScheduleViewModel init loadDataSync)。
             app.reload_data();
             // D6: maybeCheckOnStart 对位 — 关闭检查不发请求; 真实外呼只在
@@ -581,12 +581,11 @@ impl ShellApp {
         prefs: AppPrefs<JsonFilePrefs>,
         glass_tier: Option<PipelineTier>,
         data: Option<&DataPaths>,
-    ) -> Self {
-        // 生产入口: 库落数据根目录(数据目录修复); 没有数据根目录或打开失败都回纯内存
-        // (不崩启动, 与 prefs 同语义)。
-        let conn = data
-            .and_then(|d| sleepy_core::db::open(&d.db()).ok())
-            .unwrap_or_else(|| sleepy_core::db::open_memory().expect("memory db"));
+    ) -> rusqlite::Result<Self> {
+        let conn = match data {
+            Some(paths) => sleepy_core::db::open(&paths.db())?,
+            None => sleepy_core::db::open_memory()?,
+        };
         let app = Self::with_repo(
             sleepy_app::host::repo::Repo::new(conn, prefs, repo_now_ms),
             glass_tier,
@@ -614,7 +613,7 @@ impl ShellApp {
                 ));
             }
         }
-        app
+        Ok(app)
     }
 
     /// 数据目录修复: 备份恢复链的其余偏好文档与主偏好同在数据根目录; 没有数据根目录时
@@ -5251,6 +5250,29 @@ mod data_dir_wiring {
     }
 
     #[test]
+    fn production_constructor_propagates_disk_and_migration_errors() {
+        let data = TestDataDir::new();
+        let path = data.paths().db();
+        let open = || {
+            ShellApp::new(
+                AppPrefs::new(JsonFilePrefs::in_memory()),
+                None,
+                Some(data.paths()),
+            )
+        };
+        std::fs::create_dir(&path).unwrap();
+        assert!(open().is_err());
+        std::fs::remove_dir(&path).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA user_version = 7;").unwrap();
+        assert!(open().is_err());
+        let version: i32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 7);
+    }
+
+    #[test]
     fn production_constructor_writes_data_files_only_under_the_data_root() {
         let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let cwd = std::env::current_dir().expect("当前工作目录");
@@ -5260,7 +5282,7 @@ mod data_dir_wiring {
             let store = JsonFilePrefs::open(data.paths().prefs()).expect("主偏好文档");
             let mut prefs = AppPrefs::new(store);
             prefs.set_grid_sub_info("none");
-            let app = ShellApp::new(prefs, None, Some(data.paths()));
+            let app = ShellApp::new(prefs, None, Some(data.paths())).unwrap();
             app.repo.prefs().store().persist().expect("主偏好落盘");
         }
         assert!(
@@ -5293,7 +5315,7 @@ mod data_dir_wiring {
         let doc = data.paths().webdav_prefs();
         {
             let prefs = AppPrefs::new(JsonFilePrefs::in_memory());
-            let mut app = ShellApp::new(prefs, None, Some(data.paths()));
+            let mut app = ShellApp::new(prefs, None, Some(data.paths())).unwrap();
             app.prefs_files.entries_mut("sleepy_webdav").insert(
                 "backup_chain_probe".to_owned(),
                 sleepy_core::prefs::codec::PrefValue::bool(true),
@@ -5498,6 +5520,7 @@ mod shell_capability_tests {
             tier,
             Some(data.paths()),
         )
+        .unwrap()
     }
 
     #[test]
@@ -5572,7 +5595,8 @@ mod segmented_fix {
             AppPrefs::new(JsonFilePrefs::in_memory()),
             None,
             Some(data.paths()),
-        );
+        )
+        .unwrap();
         let ctx = app_ctx();
         let scheme = sleepy_app::theme::palette::light_scheme();
         let style = app.settings_style(UiStyle::Classic);
@@ -5619,7 +5643,8 @@ mod segmented_fix {
             AppPrefs::new(JsonFilePrefs::in_memory()),
             None,
             Some(data.paths()),
-        );
+        )
+        .unwrap();
         let ctx = app_ctx();
         let scheme = sleepy_app::theme::palette::light_scheme();
         let style = app.settings_style(UiStyle::Classic);
@@ -5711,7 +5736,7 @@ mod segmented_fix {
         let mut prefs = AppPrefs::new(JsonFilePrefs::in_memory());
         prefs.set_grid_sub_info("none");
         let data = TestDataDir::new();
-        let mut app = ShellApp::new(prefs, None, Some(data.paths()));
+        let mut app = ShellApp::new(prefs, None, Some(data.paths())).unwrap();
         let ctx = app_ctx();
         let scheme = sleepy_app::theme::palette::light_scheme();
         let style = app.settings_style(UiStyle::Classic);
@@ -5775,7 +5800,8 @@ mod segmented_fix {
             AppPrefs::new(JsonFilePrefs::in_memory()),
             None,
             Some(data.paths()),
-        );
+        )
+        .unwrap();
         let style = app.settings_style(UiStyle::Classic);
         let mut first = ctx.run_ui(base.clone(), |ui| {
             app.paint_display_row(ui, &scheme, style, &row);
@@ -5868,7 +5894,8 @@ mod sheet_corner_fix {
             AppPrefs::new(JsonFilePrefs::in_memory()),
             None,
             Some(data.paths()),
-        );
+        )
+        .unwrap();
         let course = sleepy_core::model::Course {
             course_name: "高等数学".to_owned(),
             ..Default::default()
@@ -5965,7 +5992,8 @@ mod import_parse_wiring {
             AppPrefs::new(JsonFilePrefs::in_memory()),
             None,
             Some(data.paths()),
-        );
+        )
+        .unwrap();
         app.push_import_entry(false);
         app.import_text = text.to_string();
         app
@@ -6006,7 +6034,8 @@ mod import_parse_wiring {
             AppPrefs::new(JsonFilePrefs::in_memory()),
             None,
             Some(data.paths()),
-        );
+        )
+        .unwrap();
         let text = r#"{"name":"外部表","courses":[{"name":"高数","day":1,"startNode":1,"step":2,"startWeek":1,"endWeek":16,"type":0}],"tableInfo":{"timeList":[{"node":1,"startTime":"08:00","endTime":"08:45"},{"node":2,"startTime":"08:55","endTime":"09:40"}],"nodesPerDay":2}}"#;
         app.instance_wiring
             .receiver
