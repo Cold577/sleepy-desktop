@@ -2250,7 +2250,7 @@ impl ShellApp {
             use sleepy_app::screens::today::share::{
                 share_file_name, share_stamp, CalendarSave, SharePayload,
             };
-            use sleepy_core::format::schedule_exporter::{calendar_file, Reminders};
+            use sleepy_core::format::schedule_exporter::calendar_file;
             let table = self.pipeline.effective_current_table().unwrap_or(&table);
             let prefs = self.repo.prefs_mut();
             let transfers = if prefs.is_calendar_apply_transfers() {
@@ -2258,15 +2258,9 @@ impl ShellApp {
             } else {
                 Vec::new()
             };
-            let reminders = Reminders {
-                regular: prefs.get_calendar_reminder_minutes(),
-                first: prefs
-                    .is_calendar_first_alarm_enabled()
-                    .then(|| prefs.get_calendar_first_alarm_minutes()),
-            };
             self.schedule_toast = None;
             self.last_share_payload = None;
-            match calendar_file(table, &courses, &transfers, now_utc, reminders) {
+            match calendar_file(table, &courses, &transfers, now_utc) {
                 Ok(file) => {
                     let file_name = share_file_name(&table.name, &share_stamp(now_local), "ics");
                     self.calendar_save =
@@ -7799,23 +7793,15 @@ mod host_share_wiring {
         assert_eq!(
             content
                 .lines()
-                .filter(|line| line.starts_with("RRULE:")
-                    || line.starts_with("SUMMARY:")
-                    || line.starts_with("TRIGGER:")
-                    || line.starts_with("ACTION:")
-                    || line.starts_with("DESCRIPTION:高数"))
+                .filter(|line| line.starts_with("RRULE:") || line.starts_with("SUMMARY:"))
                 .collect::<Vec<_>>(),
             [
                 "RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20270118T235959Z",
                 "SUMMARY:高数",
-                "TRIGGER:-PT15M",
-                "ACTION:DISPLAY",
-                "DESCRIPTION:高数"
             ]
         );
         assert!(app.schedule_toast.as_deref().unwrap().starts_with("已保存"));
         assert!(app.calendar_save.is_none());
-        app.repo.prefs_mut().set_calendar_reminder_minutes(None);
         app.run_share(ShareFormat::Ics);
         app.calendar_save.as_mut().unwrap().path = path.display().to_string();
         app.finish_calendar_save(true);

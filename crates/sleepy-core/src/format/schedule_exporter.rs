@@ -194,7 +194,7 @@ fn escape_ics(s: &str) -> String {
 fn compact_time(hhmm: &str) -> String {
     let no_colon = hhmm.replace(':', "");
     let t = kotlin_trim(&no_colon);
-    if t.chars().count() == 4 {
+    if t.encode_utf16().count() == 4 {
         format!("{t}00")
     } else {
         t.to_string()
@@ -227,7 +227,7 @@ fn parse_node_times(json_str: &str) -> Vec<(String, String)> {
         };
         let pad = |s: String| {
             let c = s.replace(':', "");
-            if c.chars().count() == 4 {
+            if c.encode_utf16().count() == 4 {
                 format!("{c}00")
             } else {
                 c
@@ -263,7 +263,7 @@ fn dtstamp(now: &DateTime<Utc>) -> String {
 
 /// 导出 ICS(:113-196), 生产入口取当前 UTC 时刻。
 /// 基线签名 exportIcs(table, courses, transfers = emptyList()) — 默认参数面
-/// 用空 transfers 委托保留, 调休入口走 export_ics_at 四参版。
+/// 用空 transfers 委托保留, 调休入口走 export_ics_at_with_transfers 四参版。
 pub fn export_ics(table: &TimeTable, courses: &[Course]) -> Result<String, ExportError> {
     export_ics_at(table, courses, Utc::now())
 }
@@ -280,7 +280,7 @@ pub fn export_ics_at(
 }
 
 /// 四参全量版(基线 exportIcs(table, courses, transfers) :113)。
-/// transfers 非空走基线 :121-126 逐日投影: CourseOccurrences.dates 全集 ×
+/// transfers 非空走基线 :127-131 逐日投影: CourseOccurrences.dates 全集 ×
 /// coursesForDate(date), 每行 copy(fixedDate = date.toString()) → 后续共享事件循环
 /// 走 fixedDate 单事件(无 RRULE, UID 追加 -{fixedDate} 后缀)。
 pub fn export_ics_at_with_transfers(
@@ -289,22 +289,7 @@ pub fn export_ics_at_with_transfers(
     transfers: &[crate::prefs::holiday::HolidayTransferEntry],
     now: DateTime<Utc>,
 ) -> Result<String, ExportError> {
-    Ok(render_calendar(table, courses, transfers, now, None)?.content)
-}
-
-#[derive(Clone, Copy)]
-pub struct Reminders {
-    pub regular: Option<i32>,
-    pub first: Option<i32>,
-}
-
-impl Default for Reminders {
-    fn default() -> Self {
-        Self {
-            regular: Some(15),
-            first: None,
-        }
-    }
+    Ok(calendar_file(table, courses, transfers, now)?.content)
 }
 
 pub struct CalendarFile {
@@ -313,42 +298,12 @@ pub struct CalendarFile {
     pub skipped: usize,
 }
 
-/// 桌面文件保存使用系统日历的时间校验和提醒偏好。原分享接口保留安卓文件格式。
+/// 保存和分享共用同一份 ICS 文本，保存对话框另需事件计数。
 pub fn calendar_file(
     table: &TimeTable,
     courses: &[Course],
     transfers: &[crate::prefs::holiday::HolidayTransferEntry],
     now: DateTime<Utc>,
-    reminders: Reminders,
-) -> Result<CalendarFile, ExportError> {
-    render_calendar(table, courses, transfers, now, Some(reminders))
-}
-
-fn checked_times(c: &Course, table: &TimeTable) -> Option<(String, String)> {
-    use crate::time_table::{effective_course_time, parse_local_time};
-    let (start, end) = effective_course_time(
-        c.is_irregular_time(),
-        &c.start_time,
-        &c.end_time,
-        c.start_node,
-        c.step,
-        &table.time_json,
-    )?;
-    let (start, end) = (parse_local_time(&start)?, parse_local_time(&end)?);
-    (end > start).then(|| {
-        (
-            start.format("%H%M%S").to_string(),
-            end.format("%H%M%S").to_string(),
-        )
-    })
-}
-
-fn render_calendar(
-    table: &TimeTable,
-    courses: &[Course],
-    transfers: &[crate::prefs::holiday::HolidayTransferEntry],
-    now: DateTime<Utc>,
-    reminders: Option<Reminders>,
 ) -> Result<CalendarFile, ExportError> {
     let mut events = 0;
     let mut skipped = 0;
@@ -363,32 +318,14 @@ fn render_calendar(
     // 学期起始日规范化为周一(导入数据可能非周一, 直接 plusDays(day-1) 会整体偏移)
     let start = monday_of(strict_date(&table.start_date)?);
     let node_times = parse_node_times(&table.time_json);
-    let stamp = if reminders.is_some() {
-        now.format("%Y%m%dT%H%M%SZ").to_string()
-    } else {
-        dtstamp(&now)
-    };
-    let first = reminders.and_then(|r| r.first);
-    // 首节候选随周次、固定课和调课而变化，必须按实际日期决定。
-    let expand = !transfers.is_empty() || first.is_some();
+    let stamp = dtstamp(&now);
 
-    // 基线 :121-126: transfers 空 → 原课程列表; 非空 → 逐日投影并标注 fixedDate。
+    // 基线 :127-131: transfers 空 → 原课程列表; 非空 → 逐日投影并标注 fixedDate。
     let projected: Vec<Course>;
-    let exported: &[Course] = if !expand {
+    let exported: &[Course] = if transfers.is_empty() {
         courses
     } else {
-        let mut dates = crate::course_occurrence::occurrence_dates(table, transfers);
-        if reminders.is_some() {
-            for fd in courses.iter().filter_map(|c| c.fixed_date.as_deref()) {
-                match strict_date(fd) {
-                    Ok(d) => dates.push(d),
-                    Err(_) => skipped += 1,
-                }
-            }
-            dates.sort_unstable();
-            dates.dedup();
-        }
-        projected = dates
+        projected = crate::course_occurrence::occurrence_dates(table, transfers)
             .iter()
             .flat_map(|date| {
                 crate::prefs::holiday::courses_for_date(
@@ -409,34 +346,7 @@ fn render_calendar(
         &projected
     };
 
-    let mut winners = std::collections::HashMap::new();
-    let mut rows = Vec::new();
     for c in exported {
-        let times = if reminders.is_some() {
-            let Some(times) = checked_times(c, table) else {
-                skipped += 1;
-                continue;
-            };
-            if first.is_some()
-                && c.start_node <= 1
-                && i64::from(c.start_node) + i64::from(c.step) > 1
-                && times.0.as_str() < "120000"
-            {
-                let candidate = (times.0.clone(), c.id, rows.len());
-                let winner = winners
-                    .entry(&c.fixed_date)
-                    .or_insert_with(|| candidate.clone());
-                if candidate < *winner {
-                    *winner = candidate;
-                }
-            }
-            Some(times)
-        } else {
-            None
-        };
-        rows.push((c, times));
-    }
-    for (index, (c, times)) in rows.into_iter().enumerate() {
         let explicit = if c.fixed_date.is_none() && c.week_type == 3 {
             c.explicit_weeks()
         } else {
@@ -449,37 +359,30 @@ fn render_calendar(
             .unwrap_or(c.end_week);
         // 单双周按起止周奇偶选第一个实际发生周; 无实际发生周整课跳过
         let first_week = match c.week_type {
-            _ if c.fixed_date.is_some() => 1,
             1 => {
                 if c.start_week % 2 == 1 {
                     c.start_week
                 } else {
-                    c.start_week + 1
+                    c.start_week.wrapping_add(1)
                 }
             }
             2 => {
                 if c.start_week % 2 == 0 {
                     c.start_week
                 } else {
-                    c.start_week + 1
+                    c.start_week.wrapping_add(1)
                 }
             }
             _ => explicit.as_ref().map_or(c.start_week, |weeks| weeks[0]),
         };
-        if c.fixed_date.is_none() && first_week > last_week {
+        if first_week > last_week {
+            skipped += 1;
             continue;
         }
 
         let (start_date, end_date) = match &c.fixed_date {
             Some(fd) => {
-                let d = match strict_date(fd) {
-                    Ok(date) => date,
-                    Err(_) if reminders.is_some() => {
-                        skipped += 1;
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                };
+                let d = strict_date(fd)?;
                 (d, d)
             }
             None => (
@@ -500,20 +403,19 @@ fn render_calendar(
                 node_times.get(idx as usize)
             }
         };
-        let (start_time, end_time) = if let Some(times) = times {
-            times
-        } else if c.own_time && !kotlin_is_blank(&c.start_time) && !kotlin_is_blank(&c.end_time) {
-            (compact_time(&c.start_time), compact_time(&c.end_time))
-        } else {
-            (
-                get(c.start_node - 1)
-                    .map(|p| p.0.clone())
-                    .unwrap_or_else(|| "080000".into()),
-                get(c.start_node + c.step - 2)
-                    .map(|p| p.1.clone())
-                    .unwrap_or_else(|| "090000".into()),
-            )
-        };
+        let (start_time, end_time) =
+            if c.own_time && !kotlin_is_blank(&c.start_time) && !kotlin_is_blank(&c.end_time) {
+                (compact_time(&c.start_time), compact_time(&c.end_time))
+            } else {
+                (
+                    get(c.start_node.wrapping_sub(1))
+                        .map(|p| p.0.clone())
+                        .unwrap_or_else(|| "080000".into()),
+                    get(c.start_node.wrapping_add(c.step).wrapping_sub(2))
+                        .map(|p| p.1.clone())
+                        .unwrap_or_else(|| "090000".into()),
+                )
+            };
 
         let day_compact = start_date.format("%Y%m%d").to_string();
         let dt_start = format!("{day_compact}T{start_time}");
@@ -579,7 +481,7 @@ fn render_calendar(
         sb.push_str(&format!(
             "DESCRIPTION:第{} - {}节{}{}{own_line}\n",
             c.start_node,
-            i64::from(c.start_node) + i64::from(c.step) - 1,
+            c.start_node.wrapping_add(c.step).wrapping_sub(1),
             if kotlin_is_blank(&c.room) {
                 String::new()
             } else {
@@ -591,23 +493,6 @@ fn render_calendar(
                 format!("\\n{}", escape_ics(&c.teacher))
             },
         ));
-        let alarm = if winners
-            .get(&c.fixed_date)
-            .is_some_and(|winner| winner.2 == index)
-        {
-            first.map(|minutes| (minutes, "AUDIO"))
-        } else {
-            reminders
-                .and_then(|r| r.regular)
-                .map(|minutes| (minutes, "DISPLAY"))
-        };
-        if let Some((minutes, action)) = alarm {
-            sb.push_str(&format!(
-                "BEGIN:VALARM\nTRIGGER:-PT{}M\nACTION:{action}\nDESCRIPTION:{}\nEND:VALARM\n",
-                minutes.clamp(0, 999),
-                escape_ics(&c.course_name)
-            ));
-        }
         events += 1;
         sb.push_str("END:VEVENT\n");
     }
@@ -645,9 +530,9 @@ mod calendar_tests {
             selected_weeks: "4,2,2,6".into(),
             ..course()
         };
-        let file = calendar_file(&table(), &[c], &[], now(), Reminders::default()).unwrap();
+        let file = calendar_file(&table(), &[c], &[], now()).unwrap();
         assert_eq!(
-            file.content.lines().collect::<Vec<_>>(),
+            file.content.split('\n').collect::<Vec<_>>(),
             [
                 "BEGIN:VCALENDAR",
                 "VERSION:2.0",
@@ -657,139 +542,90 @@ mod calendar_tests {
                 "X-WR-CALNAME:秋",
                 "BEGIN:VEVENT",
                 "UID:7-65@sleepy",
-                "DTSTAMP:20260901T000000Z",
-                "DTSTART:20260914T080000",
-                "DTEND:20260914T084500",
+                "DTSTAMP:20260901T0000ZZ",
+                "DTSTART:20260914T100000",
+                "DTEND:20260914T110000",
                 "RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20260928T235959Z",
-                "EXDATE:20260921T080000",
+                "EXDATE:20260921T100000",
                 "SUMMARY:A",
                 "DESCRIPTION:第1 - 1节",
-                "BEGIN:VALARM",
-                "TRIGGER:-PT15M",
-                "ACTION:DISPLAY",
-                "DESCRIPTION:A",
-                "END:VALARM",
                 "END:VEVENT",
-                "END:VCALENDAR"
+                "END:VCALENDAR",
+                ""
             ]
         );
     }
     #[test]
-    fn daily_alarm_uses_time_then_id_and_replaces_regular_reminder() {
-        let a = Course {
-            end_week: 2,
-            ..course()
-        };
-        let b = Course {
-            id: 3,
-            start_node: 0,
-            step: 2,
-            own_time: true,
-            start_time: "8:00".into(),
-            end_time: "09:00".into(),
-            end_week: 1,
-            course_name: "B,C".into(),
-            ..course()
-        };
-        let noon = Course {
-            id: 1,
-            start_time: "12:00".into(),
-            end_time: "13:00".into(),
-            ..b.clone()
-        };
-        let file = calendar_file(
-            &table(),
-            &[a, b, noon],
-            &[],
-            now(),
-            Reminders {
-                regular: None,
-                first: Some(60),
-            },
-        )
-        .unwrap();
-        let lines: Vec<_> = file
-            .content
-            .lines()
-            .filter(|s| {
-                s.starts_with("DTSTART:")
-                    || s.starts_with("TRIGGER:")
-                    || s.starts_with("ACTION:")
-                    || s.starts_with("DESCRIPTION:") && !s.starts_with("DESCRIPTION:第")
-            })
-            .collect();
-        assert_eq!(
-            lines,
-            [
-                "DTSTART:20260907T080000",
-                "DTSTART:20260907T080000",
-                "TRIGGER:-PT60M",
-                "ACTION:AUDIO",
-                "DESCRIPTION:B\\,C",
-                "DTSTART:20260907T120000",
-                "DTSTART:20260914T080000",
-                "TRIGGER:-PT60M",
-                "ACTION:AUDIO",
-                "DESCRIPTION:A"
-            ]
-        );
-    }
-    #[test]
-    fn fixed_dates_and_invalid_intervals_are_independent() {
+    fn fixed_date_preserves_escaping_custom_time_and_long_lines() {
+        let teacher = "教师".repeat(20);
         let c = Course {
+            course_name: "A,;\\\n课".into(),
+            fixed_date: Some("2026-09-12".into()),
+            room: "东,一;楼".into(),
+            teacher: format!("{teacher}\n乙"),
+            own_time: true,
+            start_time: "08:15".into(),
+            end_time: "10:30".into(),
+            step: 2,
+            ..course()
+        };
+        let stamp = Utc.with_ymd_and_hms(2026, 9, 1, 12, 34, 56).unwrap();
+        let file = calendar_file(&table(), &[c], &[], stamp).unwrap();
+        let description = format!(r"DESCRIPTION:第1 - 2节\n东\,一\;楼\n{teacher}\n乙\n08:15-10:30");
+        assert_eq!(
+            file.content.split('\n').skip(6).collect::<Vec<_>>(),
+            [
+                "BEGIN:VEVENT",
+                "UID:7-1903411968-2026-09-12@sleepy",
+                "DTSTAMP:20260901T123456Z",
+                "DTSTART:20260912T081500",
+                "DTEND:20260912T103000",
+                r"SUMMARY:A\,\;\\\n课",
+                r"LOCATION:东\,一\;楼",
+                description.as_str(),
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        );
+    }
+
+    #[test]
+    fn even_weeks_use_first_matching_date_and_missing_node_defaults() {
+        let c = Course {
+            week_type: 2,
+            day: 3,
+            start_node: 4,
+            ..course()
+        };
+        let empty = Course {
             week_type: 2,
             end_week: 1,
             fixed_date: Some("2026-09-12".into()),
             ..course()
         };
-        let bad = Course {
-            fixed_date: Some("bad".into()),
-            ..course()
-        };
-        let missing = Course {
-            start_node: 2,
-            ..course()
-        };
-        for (minutes, trigger) in [
-            (0, "TRIGGER:-PT0M"),
-            (999, "TRIGGER:-PT999M"),
-            (1000, "TRIGGER:-PT999M"),
-        ] {
-            let file = calendar_file(
-                &table(),
-                &[c.clone(), bad.clone(), missing.clone()],
-                &[],
-                now(),
-                Reminders {
-                    regular: Some(minutes),
-                    first: None,
-                },
-            )
-            .unwrap();
-            assert_eq!((file.events, file.skipped), (1, 2));
-            assert_eq!(
-                file.content.lines().skip(7).collect::<Vec<_>>(),
-                [
-                    "UID:7-65-2026-09-12@sleepy",
-                    "DTSTAMP:20260901T000000Z",
-                    "DTSTART:20260912T080000",
-                    "DTEND:20260912T084500",
-                    "SUMMARY:A",
-                    "DESCRIPTION:第1 - 1节",
-                    "BEGIN:VALARM",
-                    trigger,
-                    "ACTION:DISPLAY",
-                    "DESCRIPTION:A",
-                    "END:VALARM",
-                    "END:VEVENT",
-                    "END:VCALENDAR"
-                ]
-            );
-        }
+        let file = calendar_file(&table(), &[empty, c], &[], now()).unwrap();
+        assert_eq!((file.events, file.skipped), (1, 1));
+        assert_eq!(
+            file.content.split('\n').skip(6).collect::<Vec<_>>(),
+            [
+                "BEGIN:VEVENT",
+                "UID:7-65@sleepy",
+                "DTSTAMP:20260901T0000ZZ",
+                "DTSTART:20260916T080000",
+                "DTEND:20260916T090000",
+                "RRULE:FREQ=WEEKLY;BYDAY=WE;INTERVAL=2;UNTIL=20261007T235959Z",
+                "SUMMARY:A",
+                "DESCRIPTION:第4 - 4节",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        );
     }
 
     #[test]
-    fn transferred_explicit_weeks_use_source_week_and_target_alarm() {
+    fn transferred_explicit_weeks_use_source_week_and_target_date() {
         let transfer = crate::prefs::holiday::HolidayTransferEntry {
             source_date: NaiveDate::from_ymd_opt(2026, 9, 7).unwrap(),
             target_date: NaiveDate::from_ymd_opt(2026, 9, 19).unwrap(),
@@ -800,32 +636,19 @@ mod calendar_tests {
             selected_weeks: "1,3".into(),
             ..course()
         };
-        let file = calendar_file(
-            &table(),
-            &[c],
-            &[transfer],
-            now(),
-            Reminders {
-                regular: Some(15),
-                first: Some(1001),
-            },
-        )
-        .unwrap();
+        let file = calendar_file(&table(), &[c], &[transfer], now()).unwrap();
         assert_eq!(
             file.content
                 .lines()
                 .filter(|line| line.starts_with("DTSTART:")
                     || line.starts_with("RRULE:")
-                    || line.starts_with("TRIGGER:")
-                    || line.starts_with("ACTION:"))
+                    || line.starts_with("UID:"))
                 .collect::<Vec<_>>(),
             [
-                "DTSTART:20260919T080000",
-                "TRIGGER:-PT999M",
-                "ACTION:AUDIO",
-                "DTSTART:20260921T080000",
-                "TRIGGER:-PT999M",
-                "ACTION:AUDIO"
+                "UID:7-65-2026-09-19@sleepy",
+                "DTSTART:20260919T100000",
+                "UID:7-65-2026-09-21@sleepy",
+                "DTSTART:20260921T100000",
             ]
         );
     }
