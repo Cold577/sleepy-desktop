@@ -13,14 +13,17 @@ use sleepy_glass::pipeline::frame::{rt_spec, RtKind};
 use sleepy_glass::pipeline::wire::{fallback_uniform_bytes, uniform_bytes, FallbackUniform};
 use sleepy_glass::shader::GlassUniforms;
 
+use super::component::{component_pane, material, resolve_component, Backdrop};
 use super::pipeline::{create_rt, GlassHostState, RenderTarget};
 use super::plan::{CaptureRequest, CaptureRole};
-use crate::render::nav::glass_control_seat;
+use crate::theme::mode::ThemeResolution;
 use crate::theme::palette::WakeUpColorScheme;
+use sleepy_glass::control::{Component, ComponentMaterial, GlassControl};
 
 /// 场景捕获源 id: 本座自有 id 域, 与 dock 既有 1..=7 共存于不同宿主段;
 /// 为避免与 dock 的 1 号 backdrop 在 GlassHostState.targets 中撞键, 取 0x100。
 pub const SEAT_BACKDROP_ID: u32 = 0x100;
+const COMPONENT_BACKDROP_ID: u32 = 0x102;
 
 /// ⚠️-2(修复轮1): 座捕获 RT 物理 px = rect_dp × density(dock_frame.rs:66-67
 /// carrier 同口径)。纯函数供契约锁; prepare 消费同一单点。
@@ -40,6 +43,7 @@ pub struct SeatFrameExecutor {
     pub tier: PipelineTier,
     /// 玻璃下方内容快照(载体本地; ui 期录, prepare 读不到本帧 graphics)。
     pub scene: Vec<egui::epaint::ClippedShape>,
+    component: Option<(ComponentMaterial, [f32; 4], bool)>,
     prepared: Mutex<Option<wgpu::BindGroup>>,
 }
 
@@ -63,8 +67,65 @@ impl SeatFrameExecutor {
             density,
             tier,
             scene,
+            component: None,
             prepared: Mutex::new(None),
         }
+    }
+
+    /// The caller supplies the scene below this component, in local coordinates.
+    /// None leaves the classic fill or the resting solid thumb in place.
+    pub fn for_component(
+        ctx: egui::Context,
+        rect_dp: egui::Rect,
+        theme: &ThemeResolution,
+        tier: Option<PipelineTier>,
+        backdrop: Backdrop,
+        component: Component,
+        corners_dp: [f32; 4],
+        circular_corners: bool,
+        scene: Vec<egui::epaint::ClippedShape>,
+    ) -> Option<Self> {
+        let selected = resolve_component(theme, tier, backdrop, component)?;
+        let density = ctx.pixels_per_point();
+        if !rect_dp.is_positive() || !rect_dp.is_finite() || !density.is_finite() || density <= 0.0
+        {
+            return None;
+        }
+        let mut executor = Self::new(
+            ctx,
+            rect_dp,
+            1.0,
+            theme.scheme,
+            theme.dark,
+            density,
+            tier?,
+            scene,
+        );
+        executor.component = Some((selected, corners_dp, circular_corners));
+        Some(executor)
+    }
+
+    fn pane(&self) -> crate::render::nav::GlassControlSeat {
+        if let Some((selected, corners, circular)) = &self.component {
+            let size = [self.rect_dp.width(), self.rect_dp.height()];
+            return component_pane(selected, size, *corners, *circular, self.density, self.tier);
+        }
+        let side = 36.0 * self.seat_scale;
+        let selected = material(
+            Component::Control(GlassControl::default()),
+            &self.scheme,
+            self.dark,
+            self.tier,
+        )
+        .expect("regular controls always have a body");
+        component_pane(
+            &selected,
+            [side; 2],
+            [side / 2.0; 4],
+            true,
+            self.density,
+            self.tier,
+        )
     }
 }
 
@@ -90,15 +151,19 @@ impl CallbackTrait for SeatFrameExecutor {
         // 高密度屏 tessellate(ppp) 场景只落 RT 左上角, atlas/uniform 域不一致。
         let size_px = seat_capture_size_px(self.rect_dp, self.density);
         let spec = rt_spec(RtKind::Backdrop, size_px);
-        let stale = state
-            .targets
-            .get(&SEAT_BACKDROP_ID)
-            .map(|rt: &RenderTarget| {
-                rt.texture.width() != spec.width || rt.texture.height() != spec.height
-            });
+        let capture_id = if self.component.is_some() {
+            COMPONENT_BACKDROP_ID
+        } else {
+            SEAT_BACKDROP_ID
+        };
+        let stale = state.targets.get(&capture_id).map(|rt: &RenderTarget| {
+            rt.texture.width() != spec.width || rt.texture.height() != spec.height
+        });
+        // All callbacks prepare before any paints. A component must retain
+        // its own texture even if the next component has identical bounds.
         if stale != Some(false) {
             state.targets.insert(
-                SEAT_BACKDROP_ID,
+                capture_id,
                 create_rt(device, RtKind::Backdrop, size_px, "seat-capture"),
             );
         }
@@ -109,23 +174,10 @@ impl CallbackTrait for SeatFrameExecutor {
             pixels_per_point: ppp,
         };
         let extra = state
-            .render_capture(
-                device,
-                queue,
-                encoder,
-                SEAT_BACKDROP_ID,
-                &primitives,
-                &screen,
-            )
-            .unwrap_or_else(|e| panic!("seat capture {SEAT_BACKDROP_ID} unresolved: {e:?}"));
+            .render_capture(device, queue, encoder, capture_id, &primitives, &screen)
+            .unwrap_or_else(|e| panic!("seat capture {capture_id} unresolved: {e:?}"));
         // 座 uniforms 装配(单点) + 上传(与 GlassPaneCallback::prepare 同式)。
-        let seat = glass_control_seat(
-            &self.scheme,
-            self.dark,
-            self.seat_scale,
-            self.density,
-            self.tier,
-        );
+        let seat = self.pane();
         let bytes = match self.tier {
             PipelineTier::Full => uniform_bytes(&seat.uniforms).to_vec(),
             PipelineTier::BlurVibrancy => fallback_uniform_bytes(&seat.fallback).to_vec(),
@@ -138,7 +190,10 @@ impl CallbackTrait for SeatFrameExecutor {
             mapped_at_creation: false,
         });
         queue.write_buffer(&buffer, 0, &bytes);
-        let view = state.targets[&SEAT_BACKDROP_ID].view.clone();
+        let view = state.targets[&capture_id].view.clone();
+        if self.component.is_some() {
+            state.targets.remove(&capture_id);
+        }
         let bg = state.pipeline.bind_group(device, &buffer, &view);
         *self.prepared.lock().unwrap() = Some(bg);
         extra
@@ -350,3 +405,7 @@ impl CallbackTrait for AttachedNavBackingExecutor {
         render_pass.draw(0..3, 0..1);
     }
 }
+
+#[cfg(test)]
+#[path = "material_scenes.rs"]
+mod material_scenes;
