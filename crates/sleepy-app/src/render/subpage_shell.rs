@@ -153,10 +153,10 @@ pub fn paint_subpage_shell(
     let back_icon: &'static crate::render::icons::Icon =
         if matches!(chrome, BackButtonChrome::GlasmioIsolated) {
             // GlasmioIsolatedIconButton(Rounded.ArrowBack)。
-            &crate::render::icons::ARROW_BACK_ROUNDED
+            &ARROW_BACK_ROUNDED
         } else {
             // GlassIconButton(Outlined.ArrowBack)。
-            &crate::render::icons::ARROW_BACK_OUTLINED
+            &ARROW_BACK_OUTLINED
         };
     paint_icon(ui.painter(), back_icon, back_rect, back_tint);
     // 标题: 单行, TitleLarge, onBackground(:65-69)。
