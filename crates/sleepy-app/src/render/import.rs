@@ -402,7 +402,7 @@ pub fn show_import_entry(
             ui.add(egui::TextEdit::multiline(input_text));
             if ui
                 .add_enabled(
-                    state.parse_enabled(),
+                    state.parse_enabled_for(input_text),
                     egui::Button::new(crate::render::strings::resolve_string("import_parse")),
                 )
                 .clicked()

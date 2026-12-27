@@ -9096,6 +9096,76 @@ mod host_import_preview_wiring {
     const NEW_TABLE_JSON: &str = r#"{"name":"","courses":[{"name":"高数","day":1,"startNode":1,"step":2,"startWeek":1,"endWeek":16,"type":0}],"tableInfo":{"timeList":[{"node":1,"startTime":"08:00","endTime":"08:45"},{"node":2,"startTime":"08:55","endTime":"09:40"}],"nodesPerDay":2}}"#;
 
     #[test]
+    fn paste_then_click_once_opens_preview() {
+        let mut app = import_app();
+        app.push_import_entry(false);
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let frame = |app: &mut ShellApp, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 1200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.paint_import_entry(ui, &scheme))
+        };
+        let button = |out: &egui::FullOutput, key| {
+            let label = resolve_string(key);
+            out.shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .expect("入口按钮已绘制")
+        };
+        let click = |app: &mut ShellApp, pos| {
+            for pressed in [true, false] {
+                let _ = frame(
+                    app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+        };
+        let initial = frame(&mut app, vec![]);
+        let paste = button(&initial, "import_paste");
+        click(&mut app, paste);
+        let expanded = frame(&mut app, vec![]);
+        let parse = button(&expanded, "import_parse");
+        click(&mut app, parse);
+        assert!(app.import_state.as_ref().unwrap().error_message().is_none());
+        click(&mut app, egui::pos2(paste.x, (paste.y + parse.y) * 0.5));
+        let _ = frame(
+            &mut app,
+            vec![egui::Event::Paste(NEW_TABLE_JSON.to_owned())],
+        );
+        assert_eq!(app.import_text, NEW_TABLE_JSON);
+        let filled = frame(&mut app, vec![]);
+        click(&mut app, button(&filled, "import_parse"));
+        assert!(app.import_preview.is_some());
+        app.import_text.clear();
+        assert!(!app
+            .import_state
+            .as_ref()
+            .unwrap()
+            .parse_enabled_for(&app.import_text));
+    }
+
+    #[test]
     fn new_table_parse_commits_preview_with_baseline_defaults() {
         let mut app = import_app();
         app.push_import_entry(false);
