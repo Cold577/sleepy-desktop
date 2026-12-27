@@ -191,3 +191,22 @@ PR 23（`fix/parity-s1-schedule-empty`）在合并前核实其最新运行 `5210
 额外修复：PR 27 新登记的 `component/widget_edit` 深浅两个截图场景（`classic_light.png`、`classic_dark.png`，均 480×760）已在 `tests/golden/targets.rs`、`scenes.json` 正确登记并被 CI 的 `golden` 作业实际拍出（已从该 PR 运行 `52103634388` 的 `golden-report` 产物中确认存在，且 `golden_report.json` 的 `total` 仍为 172，证实这两张未进入比较），但当时仓库里缺少对应基线文件。原因见下文「截图基线核查」。本轮已把这两张截图作为新基线入库（提交 `41721be`），入库前逐张核对 SHA-256 与该次运行产物一致（`classic_light.png` = `80837ae9a4eb7d584a19780794acfef97ddb6e0ac03f5e1ea911fb8745ac1056`，`classic_dark.png` = `bb66b32a4850603a84e5bb8403a8227add839815a23fe9d95f8ff877877e2c6d`）。基线总数由此从 172 张升到 174 张。
 
 截图基线核查（`tests/golden/compare.py`）：`compare.py` 的 `main()` 用 `baselines = sorted(args.baseline.rglob("*.png"))` 枚举已有基线文件，再逐一检查对应 `actual` 是否存在；它没有反向枚举 `actual` 目录或场景登记表来检查「有截图却没有基线」的情形。因此一个新场景只要已经在 `targets.rs`/`scenes.json` 里登记、CI 也确实把它拍进了 `actual/`，但基线目录下还没有对应文件时，这张截图根本不会进入比较循环——既不会出现在 `missing_actual`，也不会被判失败，报告的 `total` 与 `failures` 都不会提到它，等效于静默跳过并始终“通过”。这是比较脚本在“有截图无基线”情形下的一处真实漏洞，本轮按要求未改动脚本行为，只入库了缺失的基线文件堵住这一具体场景的漏洞。
+
+### 2026 年 12 月 27 日本轮并入（int/wave5：PR 24、PR 28、PR 30、PR 23）
+
+本轮在新建的汇总分支 `int/wave5`（从 `origin/feat/desktop-port` 的 `46dec88` 切出）上，先用 `gh pr checks` 逐一核实各草稿 PR 当前的线上结论，再按顺序合并全绿的四个，均为普通合并提交（`--no-ff`），保留原提交；合并过程均为自动合并，无冲突需要人工取舍。
+
+| 批次 | 来源 PR | 合并提交 | 该 PR 线上运行 | 结果 |
+| --- | --- | --- | --- | --- |
+| 日历导出对齐安卓 | PR 24（`fix/parity-ics-export`，HEAD `8b59d53`） | `367fa2c` | [52111260299](https://github.com/lingion/sleepy-desktop/actions/runs/52111260299) | 八项通过 |
+| 撤销重做与异常恢复 | PR 28（`fix/parity-v07-undo`，HEAD `ffbbe1b`） | `b97e1fa` | [52106595779](https://github.com/lingion/sleepy-desktop/actions/runs/52106595779) | 八项通过 |
+| 数据库字段往返 | PR 30（`fix/parity-v05-db-roundtrip`，HEAD `a7e85eb`） | `993fa3d` | [52115595947](https://github.com/lingion/sleepy-desktop/actions/runs/52115595947) | 八项通过 |
+| 无表自动建表与空态 | PR 23（`fix/parity-s1-schedule-empty`，HEAD `82e34e5`） | `438acc1` | [52117341385](https://github.com/lingion/sleepy-desktop/actions/runs/52117341385) | 八项通过 |
+
+PR 31（`fix/parity-v09-locale`）本轮核实时运行 [52117845415](https://github.com/lingion/sleepy-desktop/actions/runs/52117845415) 的 `fmt-clippy-test (ubuntu-latest, ubuntu:22.04)` 与 `fmt-clippy-test (windows-latest)` 两项均为 `fail`，不满足八项全绿，按规则本轮未合并，留待其线上重新全绿后再并入。
+
+日历导出结论（PR 24）：安卓导出器的基准行为是——不写提醒块（`VALARM`）、不写排除日期（`EXDATE`）；对带显式周集合的课程，按该集合覆盖的完整起止周（第一周开始到最后一周结束）输出单个事件区间，而不是逐周或逐次拆分事件、也不按课次个别生成提醒。桌面端原实现多写了 `EXDATE` 并把按周集合裁剪的区间拆得比安卓精细，PR 24 删除了多出的 `EXDATE`、改回按显式周集合的整段起止周导出，使桌面日历文件的事件数量和时间范围与安卓逐项一致。
+
+基线总数本轮未变，仍为 174 张（本轮四个批次均未新增或改动截图场景）。
+
+比较脚本漏洞修复：按既有「截图基线核查」记录的真实漏洞（`compare.py` 只正向枚举 `baselines` 目录，反向——`actual` 目录里有截图而基线目录没有对应文件的情形会被静默放过、不计入任何失败类别），本轮在 `main()` 里补充了对 `actual` 目录的反向枚举：凡是 `actual` 下存在、但在 `baselines` 下找不到同名文件的截图，单列为 `missing_baseline` 一类写入报告并计入退出码（非零），其余比较逻辑、区域规则与容差数值均未改动。提交 `e90fc2e`；`tests/golden/test_compare.py` 新增 `test_actual_without_baseline_fails_and_is_reported` 与 `test_actual_matches_baseline_set_exactly_still_passes` 两条用例锁定该行为，本机 `python3 -m unittest test_compare` 20 条全过；线上 `golden` 作业在基线齐全、无多余截图时行为不变，仍照常通过（以汇总 PR 和移植分支推送后的运行结果为准，见下）。
