@@ -453,6 +453,8 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                             long_names: false,
                             header_variant: "default",
                             dropdown_component: Some(component),
+                            picker_component: None,
+                            component_family: None,
                         });
                     }
                 }
