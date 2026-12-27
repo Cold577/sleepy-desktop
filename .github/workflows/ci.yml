@@ -183,6 +183,14 @@ jobs:
   gui-smoke:
     # xvfb + llvmpipe 软件渲染冒烟 (本机 GUI 禁跑的补偿轨)。
     # 观察项清单 (shell-3/desktop-1 移交) 在 smoke.rs 内记日志。
+    # 2026-12-27 两次挂死实证 (run 52133952165 attempt1 job
+    # 161207080479 卡 71 分钟人工取消): 日志定格在 "smoke gtk coexist
+    # (linux xvfb, G12)" 步, 子进程 stdout 末行为 SpiRegistry 就绪,
+    # 之后父测试 run_scene_subprocess 的 Command::output() 无超时地
+    # 永久等子进程退出, 子进程自身日志因未 flush 到父进程而不可见,
+    # 挂死时子进程在做什么未能判定, 根因未定。本批只加超时兜底,
+    # 不改 run_scene_subprocess 或任何场景体逻辑。
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -214,6 +222,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: smoke (linux xvfb+llvmpipe)
         if: matrix.container != ''
+        timeout-minutes: 5
         shell: bash
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
@@ -228,6 +237,7 @@ jobs:
             cargo test -p sleepy-app --test smoke -- --ignored --nocapture --test-threads=1
       - name: smoke gtk coexist (linux xvfb, G12)
         if: matrix.container != ''
+        timeout-minutes: 5
         shell: bash
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
@@ -238,6 +248,7 @@ jobs:
         run: bash packaging/smoke/smoke_gtk_coexist.sh
       - name: smoke (windows)
         if: matrix.os == 'windows-latest'
+        timeout-minutes: 5
         shell: pwsh
         run: |
           cargo test -p sleepy-app --test smoke -- --ignored --nocapture --test-threads=1
