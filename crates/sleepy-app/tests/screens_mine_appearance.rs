@@ -16,8 +16,8 @@ use sleepy_app::screens::mine::settings::appearance::{
     dock_theme_row, editor_deleted_key, editor_saved_key, hue_commit, hue_drag, merge_preview_hues,
     nav_style_selected, on_colorless_select, on_mode_change, plan_preview_hues, preview_items,
     preview_recalc_visible, seed_row_visible, seed_text, select_dock_theme, select_nav_style,
-    theme_grid_cells, theme_grid_rows, theme_mode_options, ColorMode, ThemeGridCell,
-    DOCK_THEME_CLASSIC, DOCK_THEME_LIQUID_GLASS,
+    theme_grid_cells, theme_grid_rows, theme_mode_change_effect, theme_mode_options, ColorMode,
+    ThemeGridCell, DOCK_THEME_CLASSIC, DOCK_THEME_LIQUID_GLASS,
 };
 use sleepy_app::theme::palette::CUSTOM_KEY_PREFIX;
 use sleepy_core::prefs::keys::{
@@ -60,6 +60,27 @@ fn theme_mode_options_order_and_same_value_no_write() {
         sleepy_app::screens::mine::settings::appearance::select_theme_mode("light", "dark"),
         Some("light")
     );
+}
+
+#[test]
+fn theme_mode_change_effect_persists_and_recalcs_only_on_follow_theme() {
+    // G10-016, :193-200: 同值不写不回调(:194); 真换档恒持久化+回调(:193);
+    // 仅 FOLLOW_THEME 档额外要求重算课程色锚点(:199); CLASSIC/CUSTOM 不重算。
+    assert_eq!(
+        theme_mode_change_effect("dark", "dark", COURSE_COLOR_MODE_FOLLOW_THEME),
+        None
+    );
+    let effect = theme_mode_change_effect("dark", "light", COURSE_COLOR_MODE_FOLLOW_THEME)
+        .expect("换档应产出效果");
+    assert_eq!(effect.new_mode, "dark");
+    assert!(effect.recalc_courses);
+    let effect = theme_mode_change_effect("dark", "light", COURSE_COLOR_MODE_CLASSIC)
+        .expect("换档应产出效果");
+    assert_eq!(effect.new_mode, "dark");
+    assert!(!effect.recalc_courses);
+    let effect = theme_mode_change_effect("dark", "light", COURSE_COLOR_MODE_CUSTOM)
+        .expect("换档应产出效果");
+    assert!(!effect.recalc_courses);
 }
 
 #[test]

@@ -24,7 +24,9 @@
 
 use crate::theme::course_color::{plan_hues_for_groups, stable_hue};
 use crate::theme::palette::{CUSTOM_KEY_PREFIX, KEY_DEFAULT};
-use sleepy_core::prefs::keys::{COURSE_COLOR_MODE_CUSTOM, COURSE_COLOR_SEED_UNSET};
+use sleepy_core::prefs::keys::{
+    COURSE_COLOR_MODE_CUSTOM, COURSE_COLOR_MODE_FOLLOW_THEME, COURSE_COLOR_SEED_UNSET,
+};
 
 /// 分区 (:181-374)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +76,29 @@ pub fn select_theme_mode(next: &'static str, current: &str) -> Option<&'static s
     } else {
         Some(next)
     }
+}
+
+/// 深浅切换落点效果 (G10-016, :193-200): 同值不写不回调(沿用 select_theme_mode);
+/// 真换档 → 恒持久化 + 恒回调(由调用方写 prefs/appearance_mode) + 恒刷组件(调用方
+/// 职责, 本函数不碰渲染); FOLLOW_THEME 档额外要求重算全部课程色锚点(:199
+/// recalcAllCourses, anchor 随新深浅下的 primary 色相改变)。CUSTOM/CLASSIC 档
+/// anchor 与深浅无关, 不重算(与 :199 判断一致)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemeModeChangeEffect {
+    pub new_mode: &'static str,
+    pub recalc_courses: bool,
+}
+
+pub fn theme_mode_change_effect(
+    next: &'static str,
+    current: &str,
+    course_color_mode: i32,
+) -> Option<ThemeModeChangeEffect> {
+    let new_mode = select_theme_mode(next, current)?;
+    Some(ThemeModeChangeEffect {
+        new_mode,
+        recalc_courses: course_color_mode == COURSE_COLOR_MODE_FOLLOW_THEME,
+    })
 }
 
 /// 主题网格单元 (:223-227)。

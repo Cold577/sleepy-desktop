@@ -1,8 +1,11 @@
 //! B00 路由接缝预埋: `MineRoute::Appearance` 分支绘制体原样搬迁, 行为零变化。
 //! 后续 C09c 落地时只改本文件, 不再触碰 main.rs。
+//! 批次6(G10-016): 深浅切换接通持久化+回调, 沿用 `AppearanceScreen.kt:193-200`。
 use crate::ShellApp;
 use sleepy_app::render::settings::show_appearance_sections;
-use sleepy_app::screens::mine::settings::appearance::theme_mode_options;
+use sleepy_app::screens::mine::settings::appearance::{
+    theme_mode_change_effect, theme_mode_options,
+};
 use sleepy_app::screens::mine::settings::layout::SettingsStyle;
 use sleepy_app::theme::palette::WakeUpColorScheme;
 
@@ -27,6 +30,19 @@ pub(crate) fn paint(
         }
     });
     if let Some(mode) = picked {
-        app.appearance_mode = mode.to_owned();
+        let course_color_mode = app.repo.prefs().get_course_color_mode();
+        if let Some(effect) = theme_mode_change_effect(mode, &current, course_color_mode) {
+            // :193 AppPrefs.setThemeMode(context, mode) — 写穿 prefs store。
+            app.repo.prefs_mut().set_theme_mode(effect.new_mode);
+            // :193 onThemeModeChange(mode) — 宿主会话态同步回调对位。
+            app.appearance_mode = effect.new_mode.to_owned();
+            if effect.recalc_courses {
+                // TODO(G10-016 后续批次): :199 recalcAllCourses() 与 refreshWidgets()
+                // 在桌面尚无对位管线(跨课程持久化色相重算 / 悬浮小组件刷新触发均落在
+                // host/repo.rs 与 widgets 刷新批次, 不在本批文件范围 `appearance.rs`
+                // 内), 此处先完成可调用+可测的换档决策与持久化, 重算与刷新接线留给
+                // 对应批次补齐, 不在此处臆造行为。
+            }
+        }
     }
 }
