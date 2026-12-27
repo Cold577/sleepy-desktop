@@ -21,6 +21,10 @@ use crate::host::jw_fetch::{scope_jw_fetch_script, JwFetchBudget};
 use crate::jw_login::frames::{FrameCaptureResult, FrameCaptureStatus};
 use crate::render::strings::resolve_string;
 
+/// sleepy-jw interaction.rs 的 ack.error 缺省兜底字面量(与基线
+/// jw_fetch_format_error 资源中文取值逐字一致), 宿主侧据此识别缺省态。
+const SG_INTERACTION_FALLBACK_ERROR_TEXT_ZH: &str = "抓取返回格式异常";
+
 /// 抓取报错产物 (基线 onCaptureError(result, hint) 双参)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JwCaptureError {
@@ -136,6 +140,22 @@ impl<F: Fn() -> i64 + Clone> JwFetchRuntime<F> {
 
     pub fn sg_interaction_mut(&mut self) -> &mut SgInteraction {
         &mut self.interaction
+    }
+
+    /// G06-18d: S/interaction.rs:141-147(sleepy-jw 纯 CPU 层, 无字符串资源
+    /// 访问) 在 ack.error 为空白时写死安卓基线(A67-68)资源键
+    /// jw_fetch_format_error 对应的中文字面量 "抓取返回格式异常",
+    /// 未走字符串资源机制。该键的解析归宿主层单点(见本文件顶部
+    /// resolve_string 引用), 故在宿主侧识别该已知缺省字面量并换成随
+    /// 当前语言环境解析的字符串资源取值; 真实脚本回传的错误文案原样
+    /// 透传, 不做资源替换。
+    pub fn sg_interaction_error_text(&self) -> String {
+        let raw = self.interaction.error_text();
+        if raw == SG_INTERACTION_FALLBACK_ERROR_TEXT_ZH {
+            resolve_string("jw_fetch_format_error")
+        } else {
+            raw.to_owned()
+        }
     }
 
     /// evaluateFetchWithTimeout(:417-427)。返回应 evaluate 的脚本,
