@@ -4,6 +4,7 @@
 
 pub mod easing;
 pub mod edit_paint;
+pub mod expandable_card;
 pub mod float_host;
 pub mod golden_meta;
 pub mod grid_card_paint;
@@ -20,6 +21,7 @@ pub mod settings;
 pub mod sheets;
 pub mod strings;
 mod strings_locales;
+pub mod subpage_shell;
 pub mod theme;
 pub mod units;
 pub mod wide_shell;
