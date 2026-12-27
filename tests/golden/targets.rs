@@ -1021,17 +1021,18 @@ fn paint_shell_frame(
 
 /// B05 独立组件场景: 把通用下拉选择器直接画在整幅画布上。
 /// 画布底色 = 主题 background; 组件走 `render::choice_menu` 的真实绘制入口,
-/// 不接页面。夹具 = 三张课表, 选中第二张, 菜单展开到终态。
+/// 上方按 SingleChoiceDropdown.kt 的主题分支绘制收起态，下方展示指定组件的展开终态。
 fn paint_dropdown_frame(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
-    _ui_style: UiStyle,
+    ui_style: UiStyle,
     component: DropdownComponent,
     w: f32,
     h: f32,
 ) {
     use sleepy_app::render::choice_menu::{
-        paint_glass_dropdown, paint_material_dropdown, ChoiceMotion, ChoiceOption, ChoiceViewport,
+        paint_glass_dropdown, paint_glass_field, paint_material_dropdown, paint_material_field,
+        ChoiceMotion, ChoiceOption, ChoiceViewport,
     };
     ui.painter()
         .rect_filled(ui.max_rect(), 0.0, scheme.background);
@@ -1042,41 +1043,44 @@ fn paint_dropdown_frame(
     ];
     let viewport = ChoiceViewport::new(w, h);
     let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+    let column = egui::Rect::from_min_size(egui::pos2(48.0, 64.0), egui::vec2(280.0, h - 64.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
         ui.set_clip_rect(area);
+        let _ = if ui_style == UiStyle::LiquidGlass {
+            paint_glass_field(ui, scheme, "选择课表", "第二张课表", true, false)
+        } else {
+            paint_material_field(ui, scheme, "选择课表", "第二张课表", true, false)
+        };
         ui.add_space(64.0);
-        ui.horizontal(|ui| {
-            ui.add_space(48.0);
-            ui.allocate_ui(egui::vec2(280.0, 0.0), |ui| match component {
-                DropdownComponent::MaterialDropdown => {
-                    let _ = paint_material_dropdown(
-                        ui,
-                        scheme,
-                        viewport,
-                        "选择课表",
-                        "第二张课表",
-                        &options,
-                        "second",
-                        true,
-                        true,
-                    );
-                }
-                DropdownComponent::GlassDropdown => {
-                    let motion = ChoiceMotion::settled(true);
-                    let _ = paint_glass_dropdown(
-                        ui,
-                        scheme,
-                        viewport,
-                        "选择课表",
-                        "第二张课表",
-                        &options,
-                        "second",
-                        true,
-                        Some(&motion),
-                    );
-                }
-            });
-        });
+        match component {
+            DropdownComponent::MaterialDropdown => {
+                let _ = paint_material_dropdown(
+                    ui,
+                    scheme,
+                    viewport,
+                    "选择课表",
+                    "第二张课表",
+                    &options,
+                    "second",
+                    true,
+                    true,
+                );
+            }
+            DropdownComponent::GlassDropdown => {
+                let motion = ChoiceMotion::settled(true);
+                let _ = paint_glass_dropdown(
+                    ui,
+                    scheme,
+                    viewport,
+                    "选择课表",
+                    "第二张课表",
+                    &options,
+                    "second",
+                    true,
+                    Some(&motion),
+                );
+            }
+        }
     });
 }
 
