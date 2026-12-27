@@ -194,7 +194,7 @@ fn escape_ics(s: &str) -> String {
 fn compact_time(hhmm: &str) -> String {
     let no_colon = hhmm.replace(':', "");
     let t = kotlin_trim(&no_colon);
-    if t.chars().count() == 4 {
+    if t.encode_utf16().count() == 4 {
         format!("{t}00")
     } else {
         t.to_string()
@@ -227,7 +227,7 @@ fn parse_node_times(json_str: &str) -> Vec<(String, String)> {
         };
         let pad = |s: String| {
             let c = s.replace(':', "");
-            if c.chars().count() == 4 {
+            if c.encode_utf16().count() == 4 {
                 format!("{c}00")
             } else {
                 c
@@ -263,9 +263,9 @@ fn dtstamp(now: &DateTime<Utc>) -> String {
 
 /// 导出 ICS(:113-196), 生产入口取当前 UTC 时刻。
 /// 基线签名 exportIcs(table, courses, transfers = emptyList()) — 默认参数面
-/// 用空 transfers 委托保留, 调休入口走 export_ics_at 四参版。
+/// 用空 transfers 委托保留, 调休入口走 export_ics_at_with_transfers 四参版。
 pub fn export_ics(table: &TimeTable, courses: &[Course]) -> Result<String, ExportError> {
-    export_ics_at(table, courses, Utc::now())
+    Ok(calendar_file(table, courses, &[], Utc::now)?.content)
 }
 
 /// 确定时刻版(DTSTAMP 可测试), 空 transfers 主路径。
@@ -280,7 +280,7 @@ pub fn export_ics_at(
 }
 
 /// 四参全量版(基线 exportIcs(table, courses, transfers) :113)。
-/// transfers 非空走基线 :121-126 逐日投影: CourseOccurrences.dates 全集 ×
+/// transfers 非空走基线 :127-131 逐日投影: CourseOccurrences.dates 全集 ×
 /// coursesForDate(date), 每行 copy(fixedDate = date.toString()) → 后续共享事件循环
 /// 走 fixedDate 单事件(无 RRULE, UID 追加 -{fixedDate} 后缀)。
 pub fn export_ics_at_with_transfers(
@@ -289,6 +289,24 @@ pub fn export_ics_at_with_transfers(
     transfers: &[crate::prefs::holiday::HolidayTransferEntry],
     now: DateTime<Utc>,
 ) -> Result<String, ExportError> {
+    Ok(calendar_file(table, courses, transfers, || now)?.content)
+}
+
+pub struct CalendarFile {
+    pub content: String,
+    pub events: usize,
+    pub skipped: usize,
+}
+
+/// 保存和分享共用同一份 ICS 文本，保存对话框另需事件计数。
+pub fn calendar_file(
+    table: &TimeTable,
+    courses: &[Course],
+    transfers: &[crate::prefs::holiday::HolidayTransferEntry],
+    mut now: impl FnMut() -> DateTime<Utc>,
+) -> Result<CalendarFile, ExportError> {
+    let mut events = 0;
+    let mut skipped = 0;
     let mut sb = String::new();
     sb.push_str("BEGIN:VCALENDAR\n");
     sb.push_str("VERSION:2.0\n");
@@ -300,9 +318,8 @@ pub fn export_ics_at_with_transfers(
     // 学期起始日规范化为周一(导入数据可能非周一, 直接 plusDays(day-1) 会整体偏移)
     let start = monday_of(strict_date(&table.start_date)?);
     let node_times = parse_node_times(&table.time_json);
-    let stamp = dtstamp(&now);
 
-    // 基线 :121-126: transfers 空 → 原课程列表; 非空 → 逐日投影并标注 fixedDate。
+    // 基线 :127-131: transfers 空 → 原课程列表; 非空 → 逐日投影并标注 fixedDate。
     let projected: Vec<Course>;
     let exported: &[Course] = if transfers.is_empty() {
         courses
@@ -329,25 +346,27 @@ pub fn export_ics_at_with_transfers(
     };
 
     for c in exported {
-        // 单双周按起止周奇偶选第一个实际发生周; 无实际发生周整课跳过
+        // 单双周按起止周奇偶选第一个实际发生周; 其余(含 type=3 显式周集)取 startWeek,
+        // 安卓导出完全不读 selectedWeeks(:132-138 无 selectedWeeks 引用), 无实际发生周整课跳过
         let first_week = match c.week_type {
             1 => {
                 if c.start_week % 2 == 1 {
                     c.start_week
                 } else {
-                    c.start_week + 1
+                    c.start_week.wrapping_add(1)
                 }
             }
             2 => {
                 if c.start_week % 2 == 0 {
                     c.start_week
                 } else {
-                    c.start_week + 1
+                    c.start_week.wrapping_add(1)
                 }
             }
             _ => c.start_week,
         };
         if first_week > c.end_week {
+            skipped += 1;
             continue;
         }
 
@@ -379,10 +398,10 @@ pub fn export_ics_at_with_transfers(
                 (compact_time(&c.start_time), compact_time(&c.end_time))
             } else {
                 (
-                    get(c.start_node - 1)
+                    get(c.start_node.wrapping_sub(1))
                         .map(|p| p.0.clone())
                         .unwrap_or_else(|| "080000".into()),
-                    get(c.start_node + c.step - 2)
+                    get(c.start_node.wrapping_add(c.step).wrapping_sub(2))
                         .map(|p| p.1.clone())
                         .unwrap_or_else(|| "090000".into()),
                 )
@@ -420,6 +439,7 @@ pub fn export_ics_at_with_transfers(
             c.id,
             java_string_hash(&c.course_name)
         ));
+        let stamp = dtstamp(&now());
         sb.push_str(&format!("DTSTAMP:{stamp}\n"));
         sb.push_str(&format!("DTSTART:{dt_start}\n"));
         sb.push_str(&format!("DTEND:{dt_end}\n"));
@@ -444,7 +464,7 @@ pub fn export_ics_at_with_transfers(
         sb.push_str(&format!(
             "DESCRIPTION:第{} - {}节{}{}{own_line}\n",
             c.start_node,
-            c.start_node + c.step - 1,
+            c.start_node.wrapping_add(c.step).wrapping_sub(1),
             if kotlin_is_blank(&c.room) {
                 String::new()
             } else {
@@ -456,8 +476,223 @@ pub fn export_ics_at_with_transfers(
                 format!("\\n{}", escape_ics(&c.teacher))
             },
         ));
+        events += 1;
         sb.push_str("END:VEVENT\n");
     }
     sb.push_str("END:VCALENDAR\n");
-    Ok(sb)
+    Ok(CalendarFile {
+        content: sb,
+        events,
+        skipped,
+    })
+}
+
+#[cfg(test)]
+mod calendar_tests {
+    use super::*;
+    use chrono::TimeZone;
+    fn table() -> TimeTable {
+        TimeTable { name: "秋".into(), start_date: "2026-09-09".into(), max_week: 5,
+            time_json: r#"[{"node":3,"start":"10:00","end":"11:00"},{"node":1,"start":"08:00","end":"08:45"}]"#.into(), ..TimeTable::default() }
+    }
+    fn course() -> Course {
+        Course {
+            id: 7,
+            course_name: "A".into(),
+            end_week: 5,
+            ..Course::default()
+        }
+    }
+    fn now() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 9, 1, 0, 0, 0).unwrap()
+    }
+    #[test]
+    fn contiguous_weekly_type0_exports_every_week() {
+        let c = Course {
+            week_type: 0,
+            end_week: 4,
+            day: 5,
+            ..course()
+        };
+        let file = calendar_file(&table(), &[c], &[], now).unwrap();
+        assert_eq!(
+            file.content.split('\n').skip(6).collect::<Vec<_>>(),
+            [
+                "BEGIN:VEVENT",
+                "UID:7-65@sleepy",
+                "DTSTAMP:20260901T0000ZZ",
+                "DTSTART:20260911T100000",
+                "DTEND:20260911T110000",
+                "RRULE:FREQ=WEEKLY;BYDAY=FR;UNTIL=20261002T235959Z",
+                "SUMMARY:A",
+                "DESCRIPTION:第1 - 1节",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        );
+    }
+    #[test]
+    fn single_week_type1_shifts_to_next_odd_week_and_sets_interval() {
+        let c = Course {
+            week_type: 1,
+            start_week: 2,
+            end_week: 7,
+            day: 3,
+            start_node: 4,
+            ..course()
+        };
+        let file = calendar_file(&table(), &[c], &[], now).unwrap();
+        assert_eq!(
+            file.content.split('\n').skip(6).collect::<Vec<_>>(),
+            [
+                "BEGIN:VEVENT",
+                "UID:7-65@sleepy",
+                "DTSTAMP:20260901T0000ZZ",
+                "DTSTART:20260923T080000",
+                "DTEND:20260923T090000",
+                "RRULE:FREQ=WEEKLY;BYDAY=WE;INTERVAL=2;UNTIL=20261021T235959Z",
+                "SUMMARY:A",
+                "DESCRIPTION:第4 - 4节",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        );
+    }
+    /// 安卓 exportIcs(:132-138) 的 when(c.type) 只特判 1/2, type=3(显式周集)落在
+    /// else 分支直接取 c.startWeek/c.endWeek, 全程未读 selectedWeeks —— 哪怕其中有
+    /// 不连续的缺口周, 导出仍按起止整段输出, 不排除缺口周、不写 EXDATE。
+    #[test]
+    fn discontiguous_selected_weeks_are_ignored_and_full_range_is_exported() {
+        let c = Course {
+            week_type: 3,
+            selected_weeks: "4,2,2,6".into(),
+            ..course()
+        };
+        let file = calendar_file(&table(), &[c], &[], now).unwrap();
+        assert_eq!(
+            file.content.split('\n').collect::<Vec<_>>(),
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "PRODID:-//Sleepy//课程表//ZH",
+                "CALSCALE:GREGORIAN",
+                "METHOD:PUBLISH",
+                "X-WR-CALNAME:秋",
+                "BEGIN:VEVENT",
+                "UID:7-65@sleepy",
+                "DTSTAMP:20260901T0000ZZ",
+                "DTSTART:20260907T100000",
+                "DTEND:20260907T110000",
+                "RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20261005T235959Z",
+                "SUMMARY:A",
+                "DESCRIPTION:第1 - 1节",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                ""
+            ]
+        );
+    }
+    #[test]
+    fn fixed_date_preserves_escaping_custom_time_and_long_lines() {
+        let teacher = "教师".repeat(20);
+        let c = Course {
+            course_name: "A,;\\\n课".into(),
+            fixed_date: Some("2026-09-12".into()),
+            room: "东,一;楼".into(),
+            teacher: format!("{teacher}\n乙"),
+            own_time: true,
+            start_time: "08:15".into(),
+            end_time: "10:30".into(),
+            step: 2,
+            ..course()
+        };
+        let stamp = Utc.with_ymd_and_hms(2026, 9, 1, 12, 34, 56).unwrap();
+        let file = calendar_file(&table(), &[c], &[], || stamp).unwrap();
+        let description = format!(r"DESCRIPTION:第1 - 2节\n东\,一\;楼\n{teacher}\n乙\n08:15-10:30");
+        assert_eq!(
+            file.content.split('\n').skip(6).collect::<Vec<_>>(),
+            [
+                "BEGIN:VEVENT",
+                "UID:7-1903411968-2026-09-12@sleepy",
+                "DTSTAMP:20260901T123456Z",
+                "DTSTART:20260912T081500",
+                "DTEND:20260912T103000",
+                r"SUMMARY:A\,\;\\\n课",
+                r"LOCATION:东\,一\;楼",
+                description.as_str(),
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        );
+    }
+
+    #[test]
+    fn even_weeks_use_first_matching_date_and_missing_node_defaults() {
+        let c = Course {
+            week_type: 2,
+            day: 3,
+            start_node: 4,
+            ..course()
+        };
+        let empty = Course {
+            week_type: 2,
+            end_week: 1,
+            fixed_date: Some("2026-09-12".into()),
+            ..course()
+        };
+        let file = calendar_file(&table(), &[empty, c], &[], now).unwrap();
+        assert_eq!((file.events, file.skipped), (1, 1));
+        assert_eq!(
+            file.content.split('\n').skip(6).collect::<Vec<_>>(),
+            [
+                "BEGIN:VEVENT",
+                "UID:7-65@sleepy",
+                "DTSTAMP:20260901T0000ZZ",
+                "DTSTART:20260916T080000",
+                "DTEND:20260916T090000",
+                "RRULE:FREQ=WEEKLY;BYDAY=WE;INTERVAL=2;UNTIL=20261007T235959Z",
+                "SUMMARY:A",
+                "DESCRIPTION:第4 - 4节",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        );
+    }
+
+    #[test]
+    fn transferred_explicit_weeks_use_source_week_and_target_date() {
+        let transfer = crate::prefs::holiday::HolidayTransferEntry {
+            source_date: NaiveDate::from_ymd_opt(2026, 9, 7).unwrap(),
+            target_date: NaiveDate::from_ymd_opt(2026, 9, 19).unwrap(),
+            segment_id: "h".into(),
+        };
+        let c = Course {
+            week_type: 3,
+            selected_weeks: "1,3".into(),
+            ..course()
+        };
+        let mut times = [now(), now() + chrono::Duration::seconds(1)].into_iter();
+        let file = calendar_file(&table(), &[c], &[transfer], || times.next().unwrap()).unwrap();
+        assert_eq!(
+            file.content
+                .lines()
+                .filter(|line| line.starts_with("DTSTAMP:")
+                    || line.starts_with("DTSTART:")
+                    || line.starts_with("RRULE:")
+                    || line.starts_with("UID:"))
+                .collect::<Vec<_>>(),
+            [
+                "UID:7-65-2026-09-19@sleepy",
+                "DTSTAMP:20260901T0000ZZ",
+                "DTSTART:20260919T100000",
+                "UID:7-65-2026-09-21@sleepy",
+                "DTSTAMP:20260901T000001Z",
+                "DTSTART:20260921T100000",
+            ]
+        );
+    }
 }

@@ -206,6 +206,80 @@ pub fn share_payload(
     }
 }
 
+pub struct CalendarSave {
+    pub path: String,
+    pub events: usize,
+    pub skipped: usize,
+}
+
+impl CalendarSave {
+    pub fn new(file_name: &str, events: usize, skipped: usize) -> Self {
+        let safe_name = file_name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+        let path = dirs::download_dir()
+            .filter(|path| path.is_dir())
+            .or_else(dirs::home_dir)
+            .unwrap_or_default()
+            .join(safe_name);
+        Self {
+            path: path.display().to_string(),
+            events,
+            skipped,
+        }
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context) -> Option<bool> {
+        let mut answer = None;
+        egui::Window::new("保存日历文件")
+            .collapsible(false)
+            .resizable(true)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "{} 个日历事件，跳过 {} 条无效记录",
+                    self.events, self.skipped
+                ));
+                ui.label("保存路径");
+                ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(420.0));
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            self.events > 0 && !self.path.trim().is_empty(),
+                            egui::Button::new("保存"),
+                        )
+                        .clicked()
+                    {
+                        answer = Some(true);
+                    }
+                    if ui.button("取消").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        answer
+    }
+
+    pub fn write(&self, content: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        let path = std::path::Path::new(&self.path);
+        if !path.is_absolute() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "请输入完整路径",
+            ));
+        }
+        let mut file = std::fs::File::create_new(path)?;
+        if let Err(error) = file
+            .write_all(content.as_bytes())
+            .and_then(|()| file.sync_all())
+        {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
