@@ -208,6 +208,30 @@ fn suda_rowspan_cell_extends_end_node() {
 }
 
 #[test]
+fn suda_align_match_is_exact_not_substring() {
+    // G17-001: row.attr("align").equals("center", true) 是精确相等, 不是子串包含。
+    // "center-ish" 只包含 "center", 不应被当作 gutter 行/格跳过, 否则会漏算节次推进。
+    let source = r#"<html><body><table id="MainWork_DataGrid1">
+<tr align="CENTER"><td>星期一</td><td>星期二</td></tr>
+<tr align="center-ish"><td>高等数学<br>课程:高等数学<br>(博远楼-101)<br>第1-16周<br>主讲教师:张老师</td><td align="text-center">大学英语<br>课程:大学英语<br>(博远楼-202)<br>第1-16周<br>主讲教师:刘老师</td></tr>
+</table></body></html>"#;
+    let courses = suda_generate(source);
+    let math = courses
+        .iter()
+        .find(|c| c.name == "高等数学")
+        .expect("align=\"center-ish\" 的行不应被当作 gutter 行丢弃");
+    assert_eq!(1, math.start_node);
+    let english = courses
+        .iter()
+        .find(|c| c.name == "大学英语")
+        .expect("align=\"text-center\" 的格不应被当作 gutter 格跳过");
+    assert_eq!(
+        1, english.start_node,
+        "节次推进不应因含 center 的 align 取值而被跳过"
+    );
+}
+
+#[test]
 fn shuwei_activities_preserve_odd_even_week_ranges() {
     let source = r#"{"activities":[{"courseName":"编译原理","weekday":5,"startSection":7,"endSection":8,"weeksStr":"1-15单,2-16双","room":"C-201","teacher":"王老师"}]}"#;
     let courses = shuwei_generate(source);
