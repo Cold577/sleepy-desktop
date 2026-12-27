@@ -1,5 +1,6 @@
 //! render-1 新增组件: 可展开分组卡容器(SettingsCard, SettingsCards.kt:82-152)
 //! + 通用展开/收起交互几何(AccordionControls.kt 全文件)。
+//!
 //! 基线证据(冻结 b356e2349):
 //! - AccordionControls.kt:58-71 accordionSpatialSpec/accordionEffectsSpec:
 //!   LiquidGlass(含 glasmio) spring(dampingRatio=1, stiffness=380) + tween(180);
