@@ -48,6 +48,7 @@ use crate::screens::manage::edit_table::{
 use crate::screens::manage::periods::period_bound_subtitle;
 use crate::screens::manage::tables::jw_update_entry_visible;
 use crate::screens::today::model::{short_node_string, DAY_NAMES};
+use crate::theme::metrics::REGULAR_BUTTON_HEIGHT_DP;
 use crate::theme::mode::alpha;
 use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
@@ -608,7 +609,7 @@ pub fn show_all_tables(
             let new_button = egui::Button::new("新建课表")
                 .fill(scheme.surface_container)
                 .corner_radius(corner_radius(ShapeToken::Large))
-                .min_size(egui::vec2(ui.available_width(), 48.0));
+                .min_size(egui::vec2(ui.available_width(), REGULAR_BUTTON_HEIGHT_DP));
             if ui.add(new_button).clicked() {
                 action = Some(TablesPageAction::CreateNew);
             }
@@ -721,7 +722,7 @@ pub fn show_period_tables(
                 .add(
                     egui::Button::new("新建作息表")
                         .fill(scheme.surface_container)
-                        .min_size(egui::vec2(ui.available_width(), 48.0)),
+                        .min_size(egui::vec2(ui.available_width(), REGULAR_BUTTON_HEIGHT_DP)),
                 )
                 .clicked()
             {
@@ -1190,7 +1191,7 @@ fn show_assignment_grid(
                 let response = ui.add(
                     egui::Button::new(egui::RichText::new(label).color(fg))
                         .fill(fill)
-                        .min_size(egui::vec2(48.0, 48.0)),
+                        .min_size(egui::vec2(48.0, REGULAR_BUTTON_HEIGHT_DP)),
                 );
                 if response.clicked() {
                     let mut new_assigns = assigns.to_vec();
@@ -1581,7 +1582,7 @@ pub fn show_edit_table_form_with_editor(
                     egui::Button::new("保存")
                         .fill(scheme.primary)
                         .corner_radius(corner_radius(ShapeToken::Large))
-                        .min_size(egui::vec2(ui.available_width(), 48.0)),
+                        .min_size(egui::vec2(ui.available_width(), REGULAR_BUTTON_HEIGHT_DP)),
                 )
                 .clicked()
             {

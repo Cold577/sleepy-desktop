@@ -1440,7 +1440,7 @@ const TEXT_BUTTON_MIN_WIDTH: f32 = 58.0;
 /// ManagementPage.kt:132 经典分支 padding(top 4, end 8).heightIn(min 48)。
 const VIEW_ALL_TOP_PAD: f32 = 4.0;
 const VIEW_ALL_END_PAD: f32 = 8.0;
-const VIEW_ALL_MIN_HEIGHT: f32 = 48.0;
+const VIEW_ALL_MIN_HEIGHT: f32 = crate::theme::metrics::REGULAR_BUTTON_HEIGHT_DP;
 /// ManagementPage.kt:129-130 液态玻璃分支 padding(top 8, end 8).heightIn(min 44), end 同经典;
 /// :134 的按钮形状只管按下态, 桌面两种风格都不画按下态。这是无玻璃宿主时的样子: 查看全部是
 /// GlassTextButton(:32 以别名 TextButton 引入), GlassButtons.kt:50 的 hasGlass() 要求液态玻璃

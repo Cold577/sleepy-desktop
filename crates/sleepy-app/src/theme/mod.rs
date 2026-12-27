@@ -4,6 +4,7 @@
 pub mod course_color;
 pub mod custom;
 pub mod fonts;
+pub mod metrics;
 pub mod mode;
 pub mod palette;
 pub mod shape;
