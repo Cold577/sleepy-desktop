@@ -1,6 +1,7 @@
 //! JwUndergradLegacyParser.kt(106 行, b356e2349)直译: jnu 第二文档捕获 +
-//! 相邻同课合并 / swust 末七列物理行号。bjtu 路由在 JwBjtuParser(现代优先
-//! 回退本族 parseBjtuLegacy), 本模块只接 jnu/swust 两个注册键。
+//! 相邻同课合并 / swust 末七列物理行号 / bjtu 旧版表格正则块抽取。
+//! bjtu 由 JwBjtuParser(现代优先)回退本族 parseBjtuLegacy, 经
+//! parsers/bjtu.rs:243 以 "bjtu" 协议键转调本模块。
 //! 366 显式资源边界(EXPLICIT_SCHEDULE_RESOURCE_BOUND)过滤在 generate 出口。
 //! confidence/matchedFeatures 继承 JwParser 基类默认 0/空。
 
@@ -8,6 +9,7 @@ use scraper::Html;
 
 use crate::bounds::EXPLICIT_SCHEDULE_RESOURCE_BOUND;
 use crate::course::Course;
+use crate::week_ranges::school_week_ranges;
 
 use super::common as c;
 
@@ -40,6 +42,7 @@ pub fn generate(source: &str, protocol: &str) -> Vec<Course> {
     let courses = match protocol {
         "jnu" => parse_jnu(source),
         "swust" => parse_swust(source),
+        "bjtu" => parse_bjtu_legacy(source),
         _ => Vec::new(),
     };
     courses
@@ -203,6 +206,71 @@ fn parse_swust(source: &str) -> Vec<Course> {
                     end,
                 ));
             }
+        }
+    }
+    output
+}
+
+/// parseBjtuLegacy(:78-105): 旧版北交大 table.table.table-bordered 逐格正则块
+/// 抽取。首个非空格为日标签, 跳过且不计入 day 自增; 其余格(含空格)
+/// day 都自增一次。块命中失败(无周次文本)整块舍弃, 不影响同格其余块。
+fn parse_bjtu_legacy(source: &str) -> Vec<Course> {
+    let doc = Html::parse_document(source);
+    let Some(table) = crate::html::select_first(&doc, "table.table.table-bordered") else {
+        return Vec::new();
+    };
+    let block_re = c::java_regex(r"\w{7}\s\S+\s[^\[]+\[.]\s[^A-Z]+\w{5}");
+    let name_re = c::java_regex(r"]\s.+\s\[");
+    let room_re = c::java_regex(r"[A-Z]{2}\d\d\d");
+    let teacher_re = c::java_regex(r"\d\d周\s\S+");
+    let weeks_re = c::java_regex(r"第([0-9,\-]+)周");
+    let mut output = Vec::new();
+    for (node, row) in c::element_select(table, "tr").into_iter().enumerate() {
+        let node = node as i32;
+        let mut first_nonempty = true;
+        let mut day = 1i32;
+        for cell in c::element_select(row, "td") {
+            let text = c::trim(&c::text(cell)).to_string();
+            if first_nonempty && !text.is_empty() {
+                first_nonempty = false;
+                continue;
+            }
+            for block in block_re.find_iter(&text).flatten() {
+                let raw = block.as_str();
+                let Some(name_match) = name_re.find(raw).ok().flatten() else {
+                    continue;
+                };
+                let name_raw = name_match.as_str();
+                let name = name_raw
+                    .get(2..name_raw.len().saturating_sub(2))
+                    .unwrap_or("")
+                    .to_string();
+                let room = room_re
+                    .find(raw)
+                    .ok()
+                    .flatten()
+                    .map(|m| m.as_str().to_string())
+                    .unwrap_or_default();
+                let teacher = teacher_re
+                    .find(raw)
+                    .ok()
+                    .flatten()
+                    .and_then(|m| m.as_str().split_once(' ').map(|(_, rest)| rest.to_string()))
+                    .unwrap_or_default();
+                let Some(weeks_caps) = weeks_re.captures(raw).ok().flatten() else {
+                    continue;
+                };
+                let Some(weeks_text) = weeks_caps.get(1).map(|m| m.as_str()) else {
+                    continue;
+                };
+                for (start, end, parity) in school_week_ranges(weeks_text, false) {
+                    let mut course =
+                        Course::new(&name, &room, &teacher, day, node, node, start, end);
+                    course.course_type = parity;
+                    output.push(course);
+                }
+            }
+            day += 1;
         }
     }
     output
