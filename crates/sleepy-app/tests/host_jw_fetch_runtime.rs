@@ -200,3 +200,39 @@ fn waiting_log_drain_applies_budget_and_rearms_on_resume() {
     t.set(5_600);
     assert!(rt.tick().is_some(), "恢复后重排的超时到点生效");
 }
+
+/// G06-18d: sleepy-jw interaction.rs 的 ack.error 空白缺省兜底写死中文
+/// 字面量, 未走字符串资源; 宿主层 sg_interaction_error_text 必须替换为
+/// 按语言环境解析的字符串资源取值, 而真实脚本错误文案原样透传。
+#[test]
+fn sg_interaction_error_text_resolves_blank_ack_fallback_via_string_resource() {
+    let (_t, now) = clock();
+    let mut rt = JwFetchRuntime::new(now, school("sg_asset"));
+    rt.evaluate_fetch_with_timeout("js", 1_000, "cap-sg", true);
+    rt.sg_interaction_mut()
+        .handle_request(r#"{"sessionId":"cap-sg","requestId":1,"kind":"alert"}"#);
+    rt.sg_interaction_mut().click_positive();
+    rt.sg_interaction_mut().handle_acknowledged(
+        r#"{"sessionId":"cap-sg","requestId":1,"attemptId":1,"accepted":false,"error":""}"#,
+    );
+    assert_eq!(rt.sg_interaction().error_text(), "抓取返回格式异常");
+    assert_eq!(
+        rt.sg_interaction_error_text(),
+        resolve_string("jw_fetch_format_error"),
+        "空白 ack.error 必须换成字符串资源, 不是裸写死中文"
+    );
+}
+
+#[test]
+fn sg_interaction_error_text_passes_through_real_script_error_unchanged() {
+    let (_t, now) = clock();
+    let mut rt = JwFetchRuntime::new(now, school("sg_asset"));
+    rt.evaluate_fetch_with_timeout("js", 1_000, "cap-sg", true);
+    rt.sg_interaction_mut()
+        .handle_request(r#"{"sessionId":"cap-sg","requestId":1,"kind":"alert"}"#);
+    rt.sg_interaction_mut().click_positive();
+    rt.sg_interaction_mut().handle_acknowledged(
+        r#"{"sessionId":"cap-sg","requestId":1,"attemptId":1,"accepted":false,"error":"network down"}"#,
+    );
+    assert_eq!(rt.sg_interaction_error_text(), "network down");
+}
