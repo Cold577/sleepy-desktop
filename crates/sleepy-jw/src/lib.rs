@@ -22,6 +22,8 @@ pub mod pinyin;
 pub mod pipeline;
 pub mod registry;
 pub mod school_cities;
+pub mod school_recent;
+pub mod school_search;
 pub mod school_sections;
 pub mod script;
 pub mod source_table_name;
