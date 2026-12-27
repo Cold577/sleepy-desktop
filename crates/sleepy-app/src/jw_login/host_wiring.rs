@@ -65,7 +65,7 @@ pub enum LoginHostResult {
     /// 会话仍在进行 (未登录完成/未超时/未关闭)。
     Pending,
     /// 抓取 + 协议判定 + 解析均成功 (断点 D 落地产物)。
-    Parsed(ParsedCapture),
+    Parsed(Box<ParsedCapture>),
     /// 抓取失败 (超时/页面错误/桥回传 `ok=false`, 对位安卓 :291-295 `catch`
     /// 的抓取子因)。
     FetchError(String),
@@ -190,7 +190,7 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
                     .map(|n| n.last_url().to_string())
                     .unwrap_or_default();
                 self.result = match bridge_capture(&capture, &current_url) {
-                    Ok(parsed) => LoginHostResult::Parsed(parsed),
+                    Ok(parsed) => LoginHostResult::Parsed(Box::new(parsed)),
                     Err(err) => LoginHostResult::ParseError(err),
                 };
             }
