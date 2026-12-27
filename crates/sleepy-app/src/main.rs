@@ -297,12 +297,27 @@ enum Subpage {
     /// B00 预埋位: 新建作息表整页, 真实实现与接线归 G01, 当前无入口可达。
     #[allow(dead_code)]
     CreatePeriodTable,
-    /// M-071 批次 3 预埋位: 教务登录网页窗口整页。真实窗口由
+    /// M-071 批次 3 接线完: 教务登录网页窗口整页。真实窗口由
     /// jw_login::host_wiring::LoginHost::open 创建(登录窗是 wry 子窗口,
-    /// 不是 egui 绘制内容), 本子页当前只承载占位提示; 选校页入口接线
-    /// 留给后续批次, 当前无入口可达。
-    #[allow(dead_code)]
+    /// 不是 egui 绘制内容), 本子页只承载占位提示 + 打开失败反馈; 入口
+    /// 由选校页 `SchoolSelectOutcome::Open` 经 `pending_login_open` 接通。
     JwWebViewLogin,
+}
+
+/// C05a 续批: 选校通过准入后的待打开请求 (`route_seam::school_select`
+/// 产生, `ShellApp::ui` 下一帧经 `jw_login::host_wiring::LoginHost::open`
+/// 消费), 纯数据、不持有任何窗口句柄。
+struct PendingLoginOpen {
+    config: sleepy_app::jw_login::shell::LoginShellConfig,
+    school: sleepy_jw::catalog::School,
+}
+
+/// C05a 续批: 选校未通过准入时的提示弹窗态 (对位 `catalogNotice`,
+/// JwImportActivity.kt:1095/1325-1349)。`message_key` 是
+/// `render::strings` 的 key, 由 UI 侧按当前语言解析。
+struct JwCatalogNotice {
+    school_name: String,
+    message_key: &'static str,
 }
 
 /// P2-4 (c): 宣布后待执行的排查包组装作业。snapshot/school 于宣布时捕获
@@ -412,6 +427,16 @@ struct ShellApp {
     /// 命令通道/抓取会话(jw_login::host_wiring::LoginHost)。打开入口接线
     /// 留给后续批次(选校页尚未落地), 本字段每帧调用一次 pump 推进。
     jw_login_host: Option<sleepy_app::jw_login::host_wiring::LoginHost<fn() -> i64>>,
+    /// C05a 续批: 选校通过准入后排队的登录窗口打开请求, 下一帧的 `ui`
+    /// 在 `pump` 之前取走并消费 (`host_wiring::LoginHost::open`)。
+    pending_login_open: Option<PendingLoginOpen>,
+    /// C05a 续批: 选校未通过准入 (`!canImport || isUnverified`) 时的
+    /// catalogNotice 提示弹窗态, 对位安卓同名文案、不跳转。
+    jw_catalog_notice: Option<JwCatalogNotice>,
+    /// C05a 续批: 登录窗口创建失败 (wry 建窗错误, 安卓同一入口不会出现
+    /// 这个失败态, 是桌面平台特有分支) 的用户可见反馈, 复用
+    /// `show_jw_error_dialog` 骨架渲染。
+    jw_login_open_error: Option<String>,
     /// lastDiagnosticSnapshot remember(:208); 错误路置 null(:1271)。
     last_diagnostic_snapshot: Option<sleepy_app::screens::import::diag_dump::DiagnosticSnapshot>,
     /// dumpProgress remember(:211) 非空判定折算忙旗(阶段卡片 UI 归渲染批,
@@ -728,6 +753,9 @@ impl ShellApp {
             // 构造定戳(JwDiagnosticSession.kt:69 Date() 本地钟)。
             last_capture_result: None,
             jw_login_host: None,
+            pending_login_open: None,
+            jw_catalog_notice: None,
+            jw_login_open_error: None,
             last_diagnostic_snapshot: None,
             diag_dump_busy: false,
             diag_dump_progress: None,
@@ -2935,7 +2963,7 @@ impl ShellApp {
 
 impl eframe::App for ShellApp {
     // eframe 0.38 契约: App::ui(&mut egui::Ui, &mut Frame)(epi.rs:197)。
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // 主题注入 (义务8): prefs + OS 深浅 → ThemeResolution → egui Style,
         // 逐帧重解 (设置页改动下一帧生效), 无跨帧缓存。
         let os = EguiOsTheme(ui.ctx().system_theme());
@@ -2973,8 +3001,11 @@ impl eframe::App for ShellApp {
         // course-edit 批: 浮卡落库对话框(移动确认/调休目的地/冲突审批)。
         self.paint_float_dialog(ui, &theme.scheme);
 
-        // M-071 批次 3: 教务登录壳宿主每帧推进一次 (断点 C/D 接线;
-        // 入口尚未接通, 字段恒为 None 之前这里是纯粹的 no-op)。
+        // C05a 续批(断点 A/B): 选校页排队的登录窗口打开请求, 在本帧
+        // pump 之前取走并消费——与安卓 onSchoolSelected 后立刻进
+        // WebViewLogin 同一拍, 不跨帧滞留。
+        self.consume_pending_login_open(frame);
+        // M-071 批次 3: 教务登录壳宿主每帧推进一次。
         if let Some(host) = self.jw_login_host.as_mut() {
             host.pump();
         }
@@ -3654,6 +3685,9 @@ impl ShellApp {
                         TypeToken::BodyMedium,
                         scheme.on_surface,
                     );
+                    // C05a 续批: 打开失败(wry 建窗错误)的用户可见反馈,
+                    // 复用教务错误弹窗骨架, 不 panic。
+                    self.paint_jw_login_open_error(ui, scheme);
                 }
             }
         });
@@ -3786,6 +3820,86 @@ impl ShellApp {
 
     fn paint_import_entry(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
         route_seam::import_entry::paint_import_entry(self, ui, scheme)
+    }
+
+    /// C05a 续批(断点 A/B): 选校页排队的登录窗口打开请求消费点——装配
+    /// 四个生产对象(`WebContext`/`ThreadViewportTimer`/
+    /// `ReqwestCookieJar`/`frame`)调用 `LoginHost::open`。失败只落错误
+    /// 反馈, 不 panic (wry 建窗失败是桌面平台特有分支, 安卓同一入口不会
+    /// 出现这个失败态)。
+    fn consume_pending_login_open(&mut self, frame: &mut eframe::Frame) {
+        let Some(pending) = self.pending_login_open.take() else {
+            return;
+        };
+        let context = wry::WebContext::new(None);
+        let timer: std::sync::Arc<dyn sleepy_app::jw_login::runtime::ViewportTimer + Send + Sync> =
+            std::sync::Arc::new(sleepy_app::jw_login::runtime::ThreadViewportTimer);
+        let sep_jar: std::sync::Arc<
+            std::sync::Mutex<dyn sleepy_app::jw_login::cookies::CookieJar + Send>,
+        > = std::sync::Arc::new(std::sync::Mutex::new(
+            sleepy_app::jw_login::cookie_bridge::ReqwestCookieJar::new(std::sync::Arc::new(
+                reqwest::cookie::Jar::default(),
+            )),
+        ));
+        let now: fn() -> i64 = sleepy_app::jw_login::host_wiring::system_now_millis;
+        match sleepy_app::jw_login::host_wiring::LoginHost::open(
+            &*frame,
+            context,
+            pending.config,
+            pending.school,
+            now,
+            timer,
+            sep_jar,
+        ) {
+            Ok(host) => {
+                self.jw_login_host = Some(host);
+                self.jw_login_open_error = None;
+            }
+            Err(err) => {
+                self.jw_login_open_error = Some(
+                    sleepy_app::jw_login::open_request::open_failure_message(&err),
+                );
+            }
+        }
+    }
+
+    /// C05a 续批: catalogNotice 弹窗绘制 + 动作消费(「关闭」= 清空通知态,
+    /// 不跳转, 对位 :1328 `onDismissRequest`/:1341 非 mayTry 分支)。
+    fn paint_jw_catalog_notice(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+        let Some(notice) = self.jw_catalog_notice.as_ref() else {
+            return;
+        };
+        let locale = self.repo.prefs().get_language();
+        let dismissed = sleepy_app::render::jw_catalog_notice::show_jw_catalog_notice(
+            ui.ctx(),
+            scheme,
+            &notice.school_name,
+            notice.message_key,
+            &locale,
+        );
+        if dismissed {
+            self.jw_catalog_notice = None;
+        }
+    }
+
+    /// C05a 续批: 登录窗口打开失败反馈, 复用 `show_jw_error_dialog` 骨架
+    /// (教务 Activity 路既有错误弹窗样式, 项目目前没有专属「打开失败」
+    /// 文案资源, 原样显示拼好的错误串)。
+    fn paint_jw_login_open_error(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+        let Some(message) = self.jw_login_open_error.clone() else {
+            return;
+        };
+        let locale = self.repo.prefs().get_language();
+        let action = sleepy_app::render::import::show_jw_error_dialog(
+            ui.ctx(),
+            scheme,
+            &message,
+            None,
+            &locale,
+        );
+        if action.is_some() {
+            self.jw_login_open_error = None;
+        }
     }
 
     /// P2-4 (a): errorMsg?.let(:1476) — 教务 Activity 路错误单源 =

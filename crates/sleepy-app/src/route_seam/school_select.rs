@@ -1,6 +1,8 @@
 //! C05a: `Subpage::SchoolSelect` 真实实现, 教务直连选校页接线
 //! (B00 占位移交实现, 行为见 `sleepy_app::render::school_select`)。
 use crate::ShellApp;
+use crate::Subpage;
+use sleepy_app::jw_login::open_request::{decide_school_select_outcome, SchoolSelectOutcome};
 use sleepy_app::render::school_select::show_school_select;
 use sleepy_app::screens::import::school_select::{SchoolSelectAction, SchoolSelectState};
 use sleepy_app::screens::mine::settings::layout::SettingsStyle;
@@ -23,18 +25,34 @@ pub(crate) fn paint(
         };
         show_school_select(ui, scheme, settings_style, state, &catalog, &recent_keys)
     };
-    // `onSchoolSelected`: RecentJwSchools 记录最近导入(AppPrefs.recordRecentJwSchool
-    // 对位) + 进入教务直连既有下一步——桌面没有安卓那样的 WebView 登录页
-    // (jw_login 目录本批不许动), 复用既有导入入口页 URL 解析链路
-    // (ImportEntryState::ParseText), 与 `self.import_school` 既有消费点
-    // (export_diagnostic_dump 回落、start_jw_update 注入)同源。
+    // `onSchoolSelected`(JwImportActivity.kt:1089-1098): 可导入 + 非未核实
+    // 才进 WebViewLogin, 否则弹 catalogNotice 同文案提示、不跳转——判定与
+    // 文案分流经 `jw_login::open_request::decide_school_select_outcome`
+    // (纯函数, 数据源同一份 schools.json 目录, School::can_import/
+    // is_unverified 已落地, 不需要新增字段)。"仍要尝试"二次确认通道本批
+    // 不接线(见该函数文档), 本批对未通过准入的学校一律停在原地。
     if let Some(SchoolSelectAction::SchoolSelected(school)) = action {
-        app.repo
-            .prefs_mut()
-            .record_recent_jw_school(&school.stable_key());
-        app.import_text = school.url.clone();
-        app.import_school = Some(school);
-        app.school_select_state = None;
-        app.close_subpage();
+        match decide_school_select_outcome(&school) {
+            SchoolSelectOutcome::Open(config) => {
+                app.repo
+                    .prefs_mut()
+                    .record_recent_jw_school(&school.stable_key());
+                app.import_school = Some(school.clone());
+                app.pending_login_open = Some(crate::PendingLoginOpen { config, school });
+                app.school_select_state = None;
+                app.close_subpage();
+                app.push_subpage(Subpage::JwWebViewLogin);
+            }
+            SchoolSelectOutcome::Blocked { message_key, .. } => {
+                app.jw_catalog_notice = Some(crate::JwCatalogNotice {
+                    school_name: school.name.clone(),
+                    message_key,
+                });
+            }
+        }
     }
+    // catalogNotice 弹窗是本页(选校页)之上的覆盖层, 未通过准入时停在
+    // 本页原地, 所以绘制点也落在本页(对位 :1325 `catalogNotice?.let` 与
+    // `SelectSchool` 同一个 Compose 作用域下)。
+    app.paint_jw_catalog_notice(ui, scheme);
 }
