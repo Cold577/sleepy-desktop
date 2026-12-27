@@ -59,6 +59,10 @@
     "single_pane": {
       "width": 412,
       "height": 915
+    },
+    "component": {
+      "width": 320,
+      "height": 120
     }
   },
   "widget_tiers": {
@@ -288,6 +292,25 @@
       "variants": [
         "three_line",
         "hide_time"
+      ],
+      "fixture": "golden"
+    },
+    {
+      "id": "component_segmented",
+      "batch": "P0",
+      "enabled": true,
+      "kind": "component",
+      "layouts": [
+        "component"
+      ],
+      "themes": [
+        "classic_light",
+        "classic_dark",
+        "glass_light",
+        "glass_dark"
+      ],
+      "forms": [
+        "segmented"
       ],
       "fixture": "golden"
     },

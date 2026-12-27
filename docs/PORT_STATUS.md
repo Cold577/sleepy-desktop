@@ -99,3 +99,27 @@ Windows CI 使用 `windows-latest`，安装包形态为便携 ZIP，教务登录
 3. 工作流全绿后，在远程环境继续验收从实际打包产物启动、导入导出、桌面文件关联、中文输入、Linux Wayland 和系统集成。教务长尾、Android 备份差异按现有台账追踪。
 
 本轮本地只调查源码、Git 和 CI 日志并编辑文件。编译、全量测试、截图、打包和验证统一在线上 CI 进行。现有本地工作树、缓存和历史开发资料保留。
+
+### 2026 年 12 月 27 日第一波汇总一(route-seam/strings/accordion-shell/pickers)记录
+
+本轮把四个已完成的草稿 PR 按顺序 cherry-pick 到汇总分支 `feat/parity-wave1a-integration`(从 `9f32426` 切出), 统一补 golden 场景并重拍基线, 再快进并入 `feat/desktop-port`。
+
+| Git 提交 | 目的 | 对应运行 | 作业结果 |
+| --- | --- | --- | --- |
+| `e1282fe`(PR #13 `f925578`, 单提交) | 把 `main.rs` 约 1500 行的 `paint_subpage` 全部子页分支体、`paint_mine_route` 十一个分支体、`paint_split`/`paint_single`/`paint_pane`、课表页一组函数、`paint_today`/`paint_manage`/`paint_mine` 原样搬迁到 `crates/sleepy-app/src/route_seam/` 各自独立文件, `main.rs` 侧每个方法只留一行转发；同批预埋 `enum Subpage` 十个新变体(SchoolSelect/Export/TableReminder/Holiday/CustomThemeEditor/PeriodEdit/HeaderSettings/WidgetSettings/TableHoliday/CreatePeriodTable)及占位分派/文案 | 汇总 PR [CI 52077692355](https://github.com/lingion/sleepy-desktop/actions/runs/52077692355)、[52077697387](https://github.com/lingion/sleepy-desktop/actions/runs/52077697387) | 复核：逐函数比对搬迁前后函数体, 统一 `self.`/`app.` 并去除空白折行差异后全部一致; 确认十个新 `Subpage` 变体当前无任何入口可达, 像素零变化 |
+| `69b320d`、`9106fee`(PR #10 `2dd16ed`/`05e1a53`, 两提交) | 文案表全量对齐安卓基线 1263 键五语言; 修 zh-TW 语系祖先回落链及对应 coverage 测试编译错 | 同上 | 通过 |
+| `7f9e44e`、`934dc50`(PR #9 `b507600`/`bb128fe`, 两提交) | 新增可展开分组卡容器与子页外壳样式组件; 修两处新文件文档注释触发的 clippy 列表缩进告警 | 同上 | 通过 |
+| `8c1b170`、`1dba429`、`89090a3`(PR #11 `6b1f73d`/`9469487`/`0cde267`, 三提交) | 新增时间与日期选择器组件及对应 golden 场景 8 张; 日期选择器改用 egui 0.38 的 `scope_id` | 同上 | 通过 |
+| `87b2d3f` | 复核 PR 9：对照安卓基线 `b356e2349` 逐值核对组件常量, 发现并修三处偏差——`CardStyle::LiquidGlass` 的展开箭头应为 `GlasmioPlainDisclosureButton`(48dp 内嵌 20dp 静态双符号, 不旋转)而非 `RotatingChevron`；`resolve_back_button_chrome` 的玻璃判据应只看 `LocalUiStyle==LiquidGlass`, 不要求 host；动效时长/弹簧参数判据注释口径修正。圆角、padding、头部高度、chevron 角度、tween/spring 数值、glasmio 22/17、返回键 44/48 触控靶等其余常量与安卓原文一致, 未改动。同时补 `paint_expandable_card`/`paint_subpage_shell` 两个组件级绘制入口 | 同上 | 通过 |
+| `26f2992`、`df63787` | 新增可展开分组卡与子页外壳组件的 golden 截图场景(经典/玻璃、深/浅)；子页外壳返回键图标改回同文件导入以消未使用导入告警 | 同上 | 通过 |
+| `4f79191` | 入库运行 [52077692355](https://github.com/lingion/sleepy-desktop/actions/runs/52077692355)(headSha 同提交)`golden` 作业产出的新增 16 张截图(组件 8 张 + 选择器 8 张)为基线, 入库前逐张 sha256 核对与该次运行产物一致; 既有 144 张零变化, 总数 144 升到 160 | [PR CI 52077692355](https://github.com/lingion/sleepy-desktop/actions/runs/52077692355) 与并入 `feat/desktop-port` 后的 [push CI 52077697387](https://github.com/lingion/sleepy-desktop/actions/runs/52077697387) | 两端八个作业全部通过, `golden` 比较 `{"total": 160, "failed": 0, "missing": 0}` |
+| `feat/parity-wave1a-integration` 快进到 `feat/desktop-port`(`4f79191`, 经 PR [#15](https://github.com/lingion/sleepy-desktop/pull/15)) | 把汇总分支整体快进到移植分支, 无合并提交 | 同上 `52077697387` | 八个作业全部通过 |
+
+冲突处理：按计划预期, 冲突只落在 `crates/sleepy-app/src/render/mod.rs` 的模块声明与 `tests/golden/targets.rs` 的场景清单, 均为两边新增项并列, 手工保留双方后无需取舍。
+
+基线核对：新增 16 张截图逐一确认非空白、尺寸与既有同类场景一致, 且深浅主题、经典与玻璃风格之间存在实际像素差异, 不是同一张图重复入库。
+
+仍未解决的事项：
+
+- 新预埋的十个 `Subpage` 变体尚无入口可达, 对应子页界面本身仍待后续批次实现。
+- 本批 golden 基线仍由 xvfb 与 llvmpipe 离屏软渲染产出, 玻璃主题没有真实光学效果, 与前几轮记录的局限一致。

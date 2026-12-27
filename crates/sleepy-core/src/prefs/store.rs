@@ -372,10 +372,6 @@ impl<S: PrefsStore> AppPrefs<S> {
         }
     }
 
-    pub fn set_dark(&mut self, value: bool) {
-        self.store.put_bool(KEY_DARK, value);
-    }
-
     pub fn get_theme_key(&self) -> String {
         self.store.get_string(KEY_THEME, THEME_KEY_DEFAULT)
     }
@@ -767,14 +763,13 @@ impl<S: PrefsStore> AppPrefs<S> {
         self.set_conflict_default_top(current);
     }
 
-    /// 冷启动装载磁盘值进内存真相源, 幂等。坏 JSON → 空 (安卓 decodeDefaultTopMap 同语义)。
+    /// 冷启动装载磁盘值进内存真相源, 幂等。
+    /// 对位安卓 `decodeDefaultTopMap`: 空串/空白 → 空表; 坏 JSON → 空表;
+    /// 否则逐键 `optLong(k, Long.MIN_VALUE)`, 非整数项 (Bool/Null/容器/不可转 String)
+    /// 或恰为 Long.MIN_VALUE 的项跳过该键, 数值字符串经 Double.parseDouble 强转保留。
     pub fn prime_conflict_default_top(&mut self) {
         let text = self.store.get_string(KEY_CONFLICT_DEFAULT_TOP, "{}");
-        let disk: IndexMap<String, i64> = if text.trim().is_empty() {
-            IndexMap::new()
-        } else {
-            serde_json::from_str(&text).unwrap_or_default()
-        };
+        let disk = decode_conflict_default_top(&text);
         if self.conflict_default_top != disk {
             self.conflict_default_top = disk;
         }
@@ -1537,15 +1532,42 @@ fn recent_jw_sanitize(keys: &[String], limit: usize) -> Vec<String> {
     out
 }
 
-/// AppPrefs.decodeRecentJwSchoolKeys 直译: 坏 JSON → 空; 非字符串/空白项跳过。
+/// AppPrefs.decodeRecentJwSchoolKeys 直译:
+/// 坏 JSON → 空; 每项走 `JSONArray.optString(i, "")` — 非字符串项按
+/// `JSON.toString` 强转 (数字 `1` → `"1"`, 布尔 → `"true"`, JSON null →
+/// `"null"`, 容器 → 紧凑 JSON 文本), 空串项跳过。
 fn decode_recent_jw_school_keys(text: &str) -> Vec<String> {
-    match serde_json::from_str::<serde_json::Value>(text) {
-        Ok(serde_json::Value::Array(arr)) => arr
+    // new JSONArray(text): org.json 宽容词法 (单引号/尾逗号/裸值), 词法异常 → 空。
+    match crate::wakeup::compat::orgjson::android_array_construct(text) {
+        Some((items, _)) => items
             .iter()
-            .filter_map(|v| v.as_str())
+            .map(crate::wakeup::compat::orgjson::value_to_string)
             .filter(|s| !s.trim().is_empty())
-            .map(str::to_string)
             .collect(),
-        _ => Vec::new(),
+        None => Vec::new(),
     }
+}
+
+/// 安卓 `decodeDefaultTopMap` 直译 (`AppPrefs.kt:587-600`):
+/// 空串/空白 → 空; `new JSONObject(text)` 词法异常 → 空 (逐字对位 catch 分支);
+/// 否则逐键 `optLong(k, Long.MIN_VALUE)`, 落 `Long.MIN_VALUE` 的项视为无效跳过,
+/// 其余保留插入序。数字按 Number.longValue (Double 向零截断/NaN→0/越界饱和),
+/// 数值字符串按 `(long) Double.parseDouble` 强转, Bool/Null/容器走默认 → 跳过。
+fn decode_conflict_default_top(text: &str) -> IndexMap<String, i64> {
+    if text.trim().is_empty() {
+        return IndexMap::new();
+    }
+    let Some((map, order)) = crate::wakeup::compat::orgjson::android_object_construct(text) else {
+        return IndexMap::new();
+    };
+    // 按 sidecar 记录的插入序遍历 (与 org.json 首插序一致); 空表时 entries 亦为空。
+    let mut out: IndexMap<String, i64> = IndexMap::new();
+    for (k, _) in order.object_entries() {
+        let n = crate::wakeup::compat::orgjson::opt_long(&map, k, i64::MIN);
+        if n == i64::MIN {
+            continue;
+        }
+        out.insert(k.clone(), n);
+    }
+    out
 }

@@ -17,12 +17,12 @@ use sleepy_app::theme::palette::{
     by_key, dark_course_palette_primary, light_course_palette_primary, to_argb, ColorRole,
     WakeUpColorScheme, CUSTOM_KEY_PREFIX, KEY_DEFAULT, KEY_SYSTEM,
 };
-use sleepy_core::prefs::keys::KEY_THEME_MODE;
 use sleepy_core::prefs::keys::{
     COURSE_COLOR_MODE_CUSTOM, COURSE_COLOR_MODE_FOLLOW_THEME, COURSE_COLOR_SEED_UNSET,
     DOCK_THEME_CLASSIC, DOCK_THEME_LIQUID_GLASS, KEY_DOCK_THEME, KEY_UI_STYLE, THEME_MODE_DARK,
     THEME_MODE_LIGHT, THEME_MODE_SYSTEM,
 };
+use sleepy_core::prefs::keys::{KEY_DARK, KEY_THEME_MODE};
 use sleepy_core::prefs::store::{AppPrefs, JsonFilePrefs, PrefsStore, UiStyle};
 
 struct StubOs(bool);
@@ -106,7 +106,7 @@ fn theme_mode_invalid_literal_falls_to_system_branch() {
 #[test]
 fn legacy_dark_boolean_wins_only_when_theme_mode_absent() {
     let mut p = prefs();
-    p.set_dark(true);
+    p.store_mut().put_bool(KEY_DARK, true);
     assert!(resolve_theme(&p, &StubOs(false)), "无三态时旧 boolean 生效");
     p.set_theme_mode(THEME_MODE_LIGHT);
     assert!(

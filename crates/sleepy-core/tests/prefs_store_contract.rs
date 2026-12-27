@@ -6,6 +6,7 @@
 //! 停写键只读迁移, INT/量程/clamp 语义, 备份互通零转换。
 
 use chrono::NaiveDate;
+use indexmap::IndexMap;
 use sleepy_core::prefs::codec::{self, PrefsFileSnapshot};
 use sleepy_core::prefs::holiday::{HolidayRange, HolidayTransferEntry};
 use sleepy_core::prefs::keys::*;
@@ -597,6 +598,69 @@ fn conflict_default_top_memory_truth_source_and_prime() {
     assert!(r.get_conflict_default_top().is_empty());
 }
 
+#[test]
+fn conflict_default_top_prime_is_per_key_tolerant_like_android() {
+    // 安卓 decodeDefaultTopMap: 逐键 optLong(k, Long.MIN_VALUE), 坏值跳过该键, 其余保留。
+    let mut p = fresh();
+    p.store_mut().put_string(
+        KEY_CONFLICT_DEFAULT_TOP,
+        "{\"a\":1,\"b\":\"x\",\"c\":\"2\"}",
+    );
+    p.prime_conflict_default_top();
+    let map = p.get_conflict_default_top();
+    assert_eq!(map.get("a"), Some(&1));
+    assert_eq!(map.get("b"), None, "非整数项只跳过该键");
+    assert_eq!(
+        map.get("c"),
+        Some(&2),
+        "数值字符串经 Double.parseDouble 强转保留"
+    );
+    assert_eq!(map.len(), 2);
+}
+
+#[test]
+fn conflict_default_top_prime_skips_non_numeric_types_and_keeps_order() {
+    let mut p = fresh();
+    p.store_mut().put_string(
+        KEY_CONFLICT_DEFAULT_TOP,
+        r#"{"z":1,"b":true,"n":null,"o":{"k":1},"arr":[1],"f":2.9,"s":"3.7"}"#,
+    );
+    p.prime_conflict_default_top();
+    let map = p.get_conflict_default_top();
+    let keys: Vec<&str> = map.keys().map(String::as_str).collect();
+    assert_eq!(keys, vec!["z", "f", "s"]);
+    assert_eq!(map.get("z"), Some(&1));
+    assert_eq!(map.get("f"), Some(&2), "Double 向零截断");
+    assert_eq!(map.get("s"), Some(&3), "字符串 3.7 截断为 3");
+}
+
+#[test]
+fn conflict_default_top_prime_bad_json_or_blank_is_empty() {
+    for text in ["", "   ", "not json", "[1,2]", "null"] {
+        let mut p = fresh();
+        p.store_mut().put_string(KEY_CONFLICT_DEFAULT_TOP, text);
+        p.prime_conflict_default_top();
+        assert!(p.get_conflict_default_top().is_empty(), "text={text:?}");
+    }
+}
+
+#[test]
+fn recent_jw_school_keys_decode_coerces_non_strings_like_android() {
+    // 安卓 decodeRecentJwSchoolKeys: JSONArray.optString(i, ""), 数字/布尔项强转保留。
+    let mut p = fresh();
+    p.store_mut()
+        .put_string(KEY_RECENT_JW_SCHOOLS, "[\"1\",2,true]");
+    assert_eq!(p.get_recent_jw_school_keys(), vec!["1", "2", "true"]);
+}
+
+#[test]
+fn recent_jw_school_keys_decode_skips_blank_and_keeps_container_text() {
+    let mut p = fresh();
+    p.store_mut()
+        .put_string(KEY_RECENT_JW_SCHOOLS, "[\"\",\"  \",1.5,{\"k\":1}]");
+    assert_eq!(p.get_recent_jw_school_keys(), vec!["1.5", "{\"k\":1}"]);
+}
+
 // ───────── changeBus: replay=1 + 容量 16 DROP_OLDEST ─────────
 
 #[test]
@@ -616,7 +680,7 @@ fn change_bus_emits_only_for_android_emit_sites() {
     let mut p = fresh();
     let sub = p.subscribe_changes();
     // 安卓 setter 无 tryEmit 的键不广播
-    p.set_dark(true);
+    p.store_mut().put_bool(KEY_DARK, true);
     p.set_daily_reminder_enabled(false);
     assert!(sub.try_recv().is_err());
     // 有 tryEmit 的键广播
@@ -627,6 +691,36 @@ fn change_bus_emits_only_for_android_emit_sites() {
     assert_eq!(sub.try_recv().as_deref(), Ok(KEY_NEAREST_BUSY_DAY_TODAY));
     assert_eq!(sub.try_recv().as_deref(), Ok(KEY_NEAREST_BUSY_DAY));
     assert!(sub.try_recv().is_err());
+}
+
+// PRF-03: 安卓 9 个 callbackFlow 发强类型值; 桌面裁定保留键名字符串发射 (接口形态
+// 差异), 消费方自行重读。锁: 每次 setter 发射恰为该键的键名字面量, 无重复/无合并。
+#[test]
+fn change_bus_emits_key_name_strings_not_typed_values() {
+    let mut p = fresh();
+    let sub = p.subscribe_changes();
+    p.set_nav_dock(true);
+    p.set_ui_style(UiStyle::LiquidGlass);
+    p.set_start_view("today");
+    p.set_course_color_mode(COURSE_COLOR_MODE_CUSTOM);
+    p.set_course_color_seed_hue(120.0);
+    p.set_conflict_default_top(IndexMap::new());
+    let mut got = Vec::new();
+    while let Ok(k) = sub.try_recv() {
+        got.push(k);
+    }
+    assert_eq!(
+        got,
+        vec![
+            KEY_NAV_DOCK,
+            KEY_UI_STYLE,
+            KEY_START_VIEW,
+            KEY_COURSE_COLOR_MODE,
+            KEY_COURSE_COLOR_SEED_HUE,
+            KEY_CONFLICT_DEFAULT_TOP,
+        ],
+        "订阅仅发键名字符串 (安卓 9 个 Flow 发强类型值, 桌面裁定保留此形态)"
+    );
 }
 
 #[test]
