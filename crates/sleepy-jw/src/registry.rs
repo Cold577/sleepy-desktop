@@ -340,7 +340,7 @@ fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
         // jw-3 qz 系 HTML 14 键: generate Err(NoTable) 对位 JwParseException,
         // attempt.parserName 恒 JwQzParser、type 恒 qz(基线 attempts 构造)。
         // jw-3 qz_app: JSON 协议; 解析失败映射基线 runCatching 异常出口
-        // (kotlinx JsonDecodingException; 本实现 serde_json 消息, 只取前 60 字)。
+        // (kotlinx JsonDecodingException; 消息只取前 60 个 UTF-16 单元)。
         "qz_app" => Some(match crate::parsers::qz_app::generate(html) {
             Ok(courses) => ParserOutput {
                 courses,

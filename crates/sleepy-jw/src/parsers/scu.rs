@@ -12,9 +12,8 @@ use crate::course::Course;
 
 use super::common as c;
 
-/// kotlinx Json { isLenient } total 化入口(qz_app 同款记档)。
 fn parse_root(source: &str) -> Option<Value> {
-    serde_json::from_str(source).ok()
+    c::lenient_json(source).ok()
 }
 
 /// JsonPrimitive.contentOrNull trim orEmpty(:150-152)。

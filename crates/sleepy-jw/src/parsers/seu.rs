@@ -11,9 +11,8 @@ use crate::parity::adjusted_range;
 
 use super::common as c;
 
-/// kotlinx Json { isLenient } total 化入口(ustc 同款记档)。
 fn parse_root(source: &str) -> Option<Value> {
-    serde_json::from_str(c::trim(source)).ok()
+    c::lenient_json(c::trim(source)).ok()
 }
 
 /// JsonPrimitive.contentOrNull: 字符串/数字/布尔内容文本, null/容器 None。

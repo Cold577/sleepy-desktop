@@ -55,7 +55,7 @@ pub fn week_runs(bitmap: &str) -> Vec<(i32, i32, i32)> {
 
 /// generateCourseList(:36-82)。
 pub fn generate(source: &str) -> Vec<Course> {
-    let rows: Vec<Value> = match serde_json::from_str::<Value>(source) {
+    let rows: Vec<Value> = match c::lenient_json(source) {
         Ok(Value::Object(root)) => match root.get("classTimetableVOList") {
             Some(Value::Array(rows)) => rows.clone(),
             _ => return Vec::new(),

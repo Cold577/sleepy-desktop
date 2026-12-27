@@ -47,7 +47,7 @@ pub(crate) fn generate_with(
     module_names: &[&str],
     map_section: &dyn Fn(i32) -> i32,
 ) -> Vec<Course> {
-    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(source) else {
+    let Ok(Value::Object(root)) = c::lenient_json(source) else {
         return Vec::new();
     };
     let Some(datas) = root.get("datas").and_then(Value::as_object) else {
