@@ -1042,6 +1042,11 @@ impl<S: PrefsStore, F: Fn() -> i64 + Clone> Repo<S, F> {
         let expected_transfers = expected_transfers.to_vec();
         let result = ScheduleImportStore::atomic(self, |r| {
             let Some(table) = r.get_table(expected_table.id) else {
+                eprintln!(
+                    "DIAG3 get_table_miss expected_id={} all_ids={:?}",
+                    expected_table.id,
+                    r.get_all_tables().iter().map(|t| t.id).collect::<Vec<_>>()
+                );
                 return Ok(false);
             };
             let period = table.period_table_id.and_then(|id| r.get_period(id));
