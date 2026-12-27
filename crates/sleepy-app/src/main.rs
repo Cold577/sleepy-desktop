@@ -3600,10 +3600,15 @@ impl ShellApp {
         scheme: &WakeUpColorScheme,
         settings_style: SettingsStyle,
     ) {
+        let ui_style = self.repo.prefs().get_ui_style();
         match route {
-            MineRoute::AllTables => route_seam::mine_all_tables::paint(self, ui, scheme),
-            MineRoute::CourseList => route_seam::mine_course_list::paint(self, ui, scheme),
-            MineRoute::PeriodTables => route_seam::mine_period_tables::paint(self, ui, scheme),
+            MineRoute::AllTables => route_seam::mine_all_tables::paint(self, ui, scheme, ui_style),
+            MineRoute::CourseList => {
+                route_seam::mine_course_list::paint(self, ui, scheme, ui_style)
+            }
+            MineRoute::PeriodTables => {
+                route_seam::mine_period_tables::paint(self, ui, scheme, ui_style)
+            }
             MineRoute::Appearance => {
                 route_seam::mine_appearance::paint(self, ui, scheme, settings_style)
             }

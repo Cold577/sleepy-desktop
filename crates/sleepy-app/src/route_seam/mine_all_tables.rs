@@ -2,9 +2,14 @@
 use crate::ShellApp;
 use sleepy_app::render::manage::{show_all_tables, TablesPageAction};
 use sleepy_app::theme::palette::WakeUpColorScheme;
+use sleepy_core::prefs::store::UiStyle;
 
-pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
-    let ui_style = app.repo.prefs().get_ui_style();
+pub(crate) fn paint(
+    app: &mut ShellApp,
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    ui_style: UiStyle,
+) {
     // 义务 11: 真实表集合/选中态/当前周 + 学校目录(教务更新入口判定)。
     let tables = app.pipeline.tables().to_vec();
     let selected = app.pipeline.selected_table_id().unwrap_or(0);

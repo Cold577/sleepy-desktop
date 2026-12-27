@@ -2,9 +2,14 @@
 use crate::ShellApp;
 use sleepy_app::render::manage::show_period_tables;
 use sleepy_app::theme::palette::WakeUpColorScheme;
+use sleepy_core::prefs::store::UiStyle;
 
-pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
-    let ui_style = app.repo.prefs().get_ui_style();
+pub(crate) fn paint(
+    app: &mut ShellApp,
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    ui_style: UiStyle,
+) {
     let periods = app.repo.get_all_period_tables();
     let tables = app.pipeline.tables().to_vec();
     show_period_tables(ui, scheme, ui_style, &periods, &tables);

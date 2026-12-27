@@ -44,7 +44,7 @@ use crate::render::wide_shell::{paint_wide_shell, WideCardPaint, WideShellEnv};
 use crate::screens::today::model::{localized_day, DAY_NAMES};
 use crate::theme::course_color::text_color_on_color;
 use crate::theme::palette::WakeUpColorScheme;
-use crate::theme::type_scale::{text_format, TypeToken};
+use crate::theme::type_scale::{font_size, text_format, TypeToken};
 use crate::widgets::fixed_window::{Status, WindowEntry, WindowResult};
 use crate::widgets::forms::{scroll_decision, WidgetFamily, WidgetScrollPolicy};
 use crate::widgets::geometry::{
@@ -478,7 +478,7 @@ pub const TODAY_ROW_STYLE: RowBlockStyle = RowBlockStyle {
     stack_gap: 3.0,
     lane_gap: 5.0,
     single_font: 11.0,
-    lane_font: 10.0,
+    lane_font: font_size(TypeToken::SmallMeta),
     stack_single_lane: true,
 };
 
@@ -487,8 +487,8 @@ pub const TWO_DAY_ROW_STYLE: RowBlockStyle = RowBlockStyle {
     row_h: 36.0,
     stack_gap: 3.0,
     lane_gap: 5.0,
-    single_font: 10.0,
-    lane_font: 9.0,
+    single_font: font_size(TypeToken::SmallMeta),
+    lane_font: font_size(TypeToken::Micro),
     stack_single_lane: false,
 };
 
@@ -890,7 +890,7 @@ pub fn show_two_day_widget(
                                     {
                                         ui.add_space(6.0);
                                         let mut format = text_format(TypeToken::BodySmall);
-                                        format.font_id.size = 10.0;
+                                        format.font_id.size = font_size(TypeToken::SmallMeta);
                                         format.color = ink.on_surface_variant;
                                         ui.add(egui::Label::new(
                                             egui::text::LayoutJob::single_section(
@@ -1167,8 +1167,8 @@ fn paint_week_family_columns(
             painter,
             &resolve_widget_string("widget_create_schedule"),
             rect.left() + outer_pad,
-            rect.top() + outer_pad + dp(15.0),
-            dp(15.0),
+            rect.top() + outer_pad + dp(font_size(TypeToken::SectionHead)),
+            dp(font_size(TypeToken::SectionHead)),
             FontFamily::Proportional,
             argb_to_color32(s.on_surface),
         );
@@ -1185,8 +1185,8 @@ fn paint_week_family_columns(
             painter,
             &resolve_widget_string(key),
             rect.center().x,
-            rect.top() + outer_pad + dp(10.0),
-            dp(10.0),
+            rect.top() + outer_pad + dp(font_size(TypeToken::SmallMeta)),
+            dp(font_size(TypeToken::SmallMeta)),
             crate::theme::fonts::bold_family(),
             argb_to_color32(s.on_surface_variant),
         );
@@ -1235,7 +1235,7 @@ fn paint_week_family_columns(
             let (galley, _) = widget_text_galley(
                 painter,
                 &chip_text,
-                dp(9.0),
+                dp(font_size(TypeToken::Micro)),
                 FontFamily::Proportional,
                 chip_color,
             );
@@ -1255,7 +1255,7 @@ fn paint_week_family_columns(
 }
 
 /// 周视图课名字号: 安卓 WeekViewWidget.kt:72-79 估窗与 renderWeekViewRegular 画课名用同一支 9 号画笔。
-const WEEK_VIEW_NAME_PT: f32 = 9.0;
+const WEEK_VIEW_NAME_PT: f32 = font_size(TypeToken::Micro);
 
 /// 周视图课名量宽, 估窗(show_week_view_widget)与绘制(paint_week_view_face)共用这一处。
 fn week_view_name_width(painter: &Painter, text: &str) -> f32 {
@@ -1364,7 +1364,7 @@ fn paint_week_view_face(
             let (galley, _) = widget_text_galley(
                 painter,
                 &more,
-                dp(9.0),
+                dp(font_size(TypeToken::Micro)),
                 crate::theme::fonts::bold_family(),
                 more_color,
             );
