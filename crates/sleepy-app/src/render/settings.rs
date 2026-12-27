@@ -864,7 +864,15 @@ pub fn show_general_page(
         language_label, normalize_language_code, LANGUAGE_OPTIONS,
     };
     let mut selected_language: Option<&'static str> = None;
+    // 经典下拉以 Popup 形式悬浮于内容之上(ExposedDropdownMenu.kt), 悬浮窗口本身
+    // 拦截其下内容的触摸; 本层未用独立 Area/Layer, 菜单展开的这一帧需在绘制语言行后
+    // 停止绘制并接收下方各行, 否则下方行按正常布局顺序落在菜单浮层的同一屏幕区域,
+    // 以后注册的 Sense 抢占该区域的悬停/点击, 导致菜单项点击判定不到(悬停恒为假)。
+    let mut menu_open_this_frame = false;
     for row in crate::screens::mine::settings::general::general_page_rows() {
+        if menu_open_this_frame {
+            continue;
+        }
         if row.is_section_title {
             styled_label(ui, row.key, TypeToken::TitleSmall, scheme.on_surface);
             continue;
@@ -884,6 +892,7 @@ pub fn show_general_page(
                 let screen = ui.ctx().viewport_rect();
                 let viewport = ChoiceViewport::new(screen.width(), screen.height());
                 let was_open = language_menu.is_open();
+                menu_open_this_frame = was_open;
                 let (field_response, item_hits): (egui::Response, Vec<(egui::Rect, String)>) =
                     if style.is_glasmio() {
                         if was_open {
@@ -1795,6 +1804,8 @@ mod general_language_tests {
                 &mut undo_text,
             );
         });
+        let mut first = first;
+        first.textures_delta.clear();
         drop(first);
         assert_eq!(picked, None, "关闭态绘制不应产生选中回传");
         assert!(!session.is_open(), "未点击字段前会话应保持 Idle");
