@@ -1149,3 +1149,93 @@ pub(crate) fn sync_schedule_session_lifecycle(app: &mut ShellApp, active: bool) 
     }
     app.schedule_session_active = active;
 }
+
+#[cfg(test)]
+mod empty_schedule_golden {
+    use super::*;
+    use sleepy_app::theme::palette::{dark_scheme, light_scheme};
+    use sleepy_core::prefs::store::{AppPrefs, JsonFilePrefs};
+
+    // 二进制路由场景直接走 ShellApp，与库级 golden 的固定有课夹具隔离。
+    #[test]
+    fn schedule_empty_frames() {
+        for (scene, has_table, dark) in [
+            ("schedule/no_table/light", false, false),
+            ("schedule/no_table/dark", false, true),
+            ("schedule/no_courses/light", true, false),
+            ("schedule/no_courses/dark", true, true),
+        ] {
+            let repo = sleepy_app::host::repo::Repo::new(
+                sleepy_core::db::open_memory().unwrap(),
+                AppPrefs::new(JsonFilePrefs::in_memory()),
+                (|| 1_700_000_000_000) as fn() -> i64,
+            );
+            let mut app = ShellApp::with_repo(repo, None);
+            if has_table {
+                app.repo
+                    .insert_table(sleepy_core::model::TimeTable {
+                        name: "春季".into(),
+                        start_date: "2026-09-07".into(),
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+            app.reload_data();
+            let ctx = egui::Context::default();
+            sleepy_app::theme::fonts::install_fonts(&ctx);
+            let scheme = if dark { dark_scheme() } else { light_scheme() };
+            ctx.set_visuals(sleepy_app::render::theme::scheme_to_visuals(&scheme, dark));
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                app.paint_schedule(ui, &scheme, dark, crate::course_neutral_argb(&scheme));
+            });
+            out.textures_delta.clear();
+            let texts: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let expected = if has_table {
+                [
+                    "「春季」还是空的",
+                    "往这张课表里加课，或导入新的课表",
+                    "手动添加课程",
+                    "前往课表管理",
+                ]
+            } else {
+                [
+                    "还没有课表",
+                    "前往「课表管理」导入，或手动创建第一张课表。",
+                    "导入第一张课表",
+                    "手动创建第一张课表",
+                ]
+            };
+            assert_eq!(texts, expected, "{scene}");
+            let card = out
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.fill == scheme.surface_container => {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .expect(scene);
+            assert_eq!(card.left(), if has_table { 16.0 } else { 32.0 }, "{scene}");
+            if has_table {
+                assert_eq!(card.top(), 12.0, "{scene}");
+            } else {
+                assert_eq!(card.center().y, 400.0, "{scene}");
+            }
+        }
+    }
+}

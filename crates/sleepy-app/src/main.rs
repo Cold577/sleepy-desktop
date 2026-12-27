@@ -7607,6 +7607,52 @@ mod host_share_wiring {
     }
 
     #[test]
+    fn empty_schedule_buttons_open_the_android_destinations() {
+        for (has_table, label, page) in [
+            (false, "导入第一张课表", Subpage::ImportEntry),
+            (false, "手动创建第一张课表", Subpage::EditTable),
+            (true, "手动添加课程", Subpage::CourseEdit),
+            (true, "前往课表管理", Subpage::ImportEntry),
+        ] {
+            let mut app = share_app();
+            let id = app.pipeline.selected_table_id().unwrap();
+            if has_table {
+                app.repo.delete_course_group(id, "g-1");
+            } else {
+                app.repo.delete_table(id);
+            }
+            app.reload_data();
+            let ctx = egui::Context::default();
+            install_fonts(&ctx);
+            click_text(&ctx, &mut app, label);
+            assert_eq!(app.subpages.last(), Some(&page), "{label}");
+            if page == Subpage::ImportEntry {
+                assert_eq!(app.host.session().selected(), Tab::Manage);
+            }
+            assert!(app.repo.get_courses(id).is_empty());
+        }
+    }
+
+    #[test]
+    fn full_week_and_empty_table_both_paint_share_sheet() {
+        for empty in [false, true] {
+            let mut app = share_app();
+            if empty {
+                let id = app.pipeline.selected_table_id().unwrap();
+                app.repo.delete_course_group(id, "g-1");
+                app.reload_data();
+            }
+            app.schedule_view_mode = sleepy_app::screens::schedule::topbar::ViewMode::Full;
+            let ctx = egui::Context::default();
+            install_fonts(&ctx);
+            app.open_share_sheet();
+            paint_schedule(&ctx, &mut app);
+            click_text(&ctx, &mut app, "Sleepy 原生格式");
+            assert!(app.last_share_payload.is_some());
+        }
+    }
+
+    #[test]
     fn share_trigger_opens_sheet_and_native_entry_produces_payload_keeping_sheet() {
         use sleepy_app::screens::today::share::SharePayload;
         let mut app = share_app();
