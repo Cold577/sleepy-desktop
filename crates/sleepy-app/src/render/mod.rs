@@ -2,6 +2,7 @@
 //! 本层只做像素折算、曲线求值、动画作用域宿主状态机与绘制;
 //! 禁重写任何决策/几何/文案逻辑, 禁发明基线没有的视觉行为。
 
+pub mod choice_menu;
 pub mod easing;
 pub mod edit_paint;
 pub mod float_host;
