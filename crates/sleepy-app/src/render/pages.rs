@@ -908,7 +908,10 @@ pub fn show_schedule_page_dated(
                 head_rect.center(),
                 Align2::CENTER_CENTER,
                 day_name(*dow),
-                FontId::proportional(12.0 * env.scale),
+                // G07-023(CourseTableView.kt:1845-1853 labelLarge 14sp): 安卓两侧
+                // (有/无日期)同取 14sp, labelLarge 不随 hasDate 变, 单行分支此前
+                // 遗留 12sp 字号未跟两行分支同步。
+                FontId::proportional(14.0 * env.scale),
                 fg,
             );
         }
