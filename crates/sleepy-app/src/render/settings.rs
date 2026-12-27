@@ -849,7 +849,11 @@ pub fn material_switch(
 /// 两态共用 GlassLanguageMenu 等价呈现(GeneralSettingsScreen.kt:73-84); 选中回传
 /// 给宿主写 set_language, 本层不持久化、不触发重绘(桌面无 Activity.recreate,
 /// 宿主按返回值写偏好后下一帧自然生效)。弹层只做静止展开(无弹簧动画), 记档于
-/// 批 V09 验收说明; 点击菜单外部关闭未实现, 记档于同批已知缺口。
+/// 批 V09 验收说明。菜单展开时下拉浮层画入独立 egui::Area(Order::Foreground),
+/// 下方各行照常按原行序绘制(安卓 DropdownMenu/GlassLanguageMenu 的 Popup 悬浮
+/// 其他内容之上, 不吞没下方内容); 浮层内先铺一张全屏透明接收层再画菜单项, 借
+/// Foreground 层序盖住下方 Middle 层的全部行, 点击浮层外部(含字段本身)只关闭
+/// 菜单、不下穿触发下方行的点击, 点击菜单项才选中。
 pub fn show_general_page(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -864,15 +868,7 @@ pub fn show_general_page(
         language_label, normalize_language_code, LANGUAGE_OPTIONS,
     };
     let mut selected_language: Option<&'static str> = None;
-    // 经典下拉以 Popup 形式悬浮于内容之上(ExposedDropdownMenu.kt), 悬浮窗口本身
-    // 拦截其下内容的触摸; 本层未用独立 Area/Layer, 菜单展开的这一帧需在绘制语言行后
-    // 停止绘制并接收下方各行, 否则下方行按正常布局顺序落在菜单浮层的同一屏幕区域,
-    // 以后注册的 Sense 抢占该区域的悬停/点击, 导致菜单项点击判定不到(悬停恒为假)。
-    let mut menu_open_this_frame = false;
     for row in crate::screens::mine::settings::general::general_page_rows() {
-        if menu_open_this_frame {
-            continue;
-        }
         if row.is_section_title {
             styled_label(ui, row.key, TypeToken::TitleSmall, scheme.on_surface);
             continue;
@@ -892,94 +888,92 @@ pub fn show_general_page(
                 let screen = ui.ctx().viewport_rect();
                 let viewport = ChoiceViewport::new(screen.width(), screen.height());
                 let was_open = language_menu.is_open();
-                menu_open_this_frame = was_open;
-                let (field_response, item_hits): (egui::Response, Vec<(egui::Rect, String)>) =
-                    if style.is_glasmio() {
-                        if was_open {
-                            let result = choice_menu::paint_glass_dropdown(
-                                ui,
-                                scheme,
-                                viewport,
-                                &title_text,
-                                label,
-                                &options,
-                                current,
-                                true,
-                                None,
-                            );
-                            let hits = result
-                                .menu
-                                .map(|menu| {
-                                    menu.rows
-                                        .iter()
-                                        .zip(options.iter())
-                                        .map(|(rect, option)| (*rect, option.id.clone()))
-                                        .collect::<Vec<_>>()
-                                })
-                                .unwrap_or_default();
-                            (result.card_response, hits)
-                        } else {
-                            let (_, response) = choice_menu::paint_glass_field(
-                                ui,
-                                scheme,
-                                &title_text,
-                                label,
-                                true,
-                                false,
-                            );
-                            (response, Vec::new())
-                        }
-                    } else {
-                        let result = choice_menu::paint_material_dropdown(
-                            ui,
-                            scheme,
-                            viewport,
-                            &title_text,
-                            label,
-                            &options,
-                            current,
-                            true,
-                            was_open,
-                        );
-                        let hits = result
-                            .menu
-                            .map(|menu| {
-                                menu.items
-                                    .iter()
-                                    .zip(options.iter())
-                                    .map(|(rect, option)| (*rect, option.id.clone()))
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default();
-                        (result.field_response, hits)
-                    };
+                // 字段本身恒常画在原行序位置(两态都用), 展开态下方各行跟着
+                // 照常绘制, 不再停帧吞没下方内容。
+                let (field_rect, field_response) = if style.is_glasmio() {
+                    choice_menu::paint_glass_field(ui, scheme, &title_text, label, true, was_open)
+                } else {
+                    choice_menu::paint_material_field(
+                        ui,
+                        scheme,
+                        &title_text,
+                        label,
+                        true,
+                        was_open,
+                    )
+                };
                 let mut picked_this_frame = false;
                 if was_open {
-                    for (rect, id) in &item_hits {
-                        let resp = ui.interact(
-                            *rect,
-                            ui.scope_id().with(("general_language_item", id.as_str())),
-                            egui::Sense::click(),
-                        );
-                        if resp.clicked() {
-                            if let Some(chosen) = language_menu.pick(id, true, &options) {
-                                language_menu.finish();
-                                picked_this_frame = true;
-                                let resolved = normalize_language_code(&chosen);
-                                if resolved != current {
-                                    selected_language = Some(resolved);
+                    let overlay_id = ui.scope_id().with("general_language_menu_overlay");
+                    let item_ids: Vec<egui::Id> = options
+                        .iter()
+                        .map(|option| overlay_id.with(("item", option.id.as_str())))
+                        .collect();
+                    egui::Area::new(overlay_id)
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(egui::Pos2::ZERO)
+                        .movable(false)
+                        .show(ui.ctx(), |area_ui| {
+                            // 全屏透明接收层先画(同层后画的部件判线优先), 借
+                            // Foreground 层序盖住下方 Middle 层的全部行; 浮层外部
+                            // (含字段本身)的点击都会先落到这层上, 只关菜单、不
+                            // 下穿到被盖住的下方行。
+                            let catcher = area_ui.interact(
+                                screen,
+                                overlay_id.with("outside_catcher"),
+                                egui::Sense::click(),
+                            );
+                            let item_rects: Vec<egui::Rect> = if style.is_glasmio() {
+                                let menu_height =
+                                    choice_menu::glass_menu_estimated_height(options.len())
+                                        .min(choice_menu::glass_menu_max_height(viewport));
+                                let menu_rect =
+                                    choice_menu::glass_menu_rect(field_rect, menu_height, viewport);
+                                choice_menu::paint_glass_menu_with_alpha(
+                                    area_ui, scheme, menu_rect, &options, current, None, 1.0,
+                                )
+                            } else {
+                                let width = choice_menu::material_menu_width(field_rect.width());
+                                let height =
+                                    choice_menu::material_menu_estimated_height(options.len());
+                                let placement = choice_menu::place_material_menu(
+                                    field_rect,
+                                    egui::vec2(width, height),
+                                    viewport,
+                                );
+                                choice_menu::paint_material_menu(
+                                    area_ui,
+                                    scheme,
+                                    placement.rect,
+                                    &options,
+                                    current,
+                                    true,
+                                )
+                            };
+                            for ((rect, option), item_id) in
+                                item_rects.iter().zip(options.iter()).zip(item_ids.iter())
+                            {
+                                let resp = area_ui.interact(*rect, *item_id, egui::Sense::click());
+                                if resp.clicked() {
+                                    if let Some(chosen) =
+                                        language_menu.pick(&option.id, true, &options)
+                                    {
+                                        language_menu.finish();
+                                        picked_this_frame = true;
+                                        let resolved = normalize_language_code(&chosen);
+                                        if resolved != current {
+                                            selected_language = Some(resolved);
+                                        }
+                                    }
                                 }
                             }
-                        }
-                    }
-                }
-                if !picked_this_frame && field_response.clicked() {
-                    if was_open {
-                        language_menu.close(None);
-                        language_menu.finish();
-                    } else {
-                        language_menu.open(true, options.len());
-                    }
+                            if !picked_this_frame && catcher.clicked() {
+                                language_menu.close(None);
+                                language_menu.finish();
+                            }
+                        });
+                } else if field_response.clicked() {
+                    language_menu.open(true, options.len());
                 }
             }
             "settings_high_refresh" => {
@@ -1715,6 +1709,22 @@ mod general_language_tests {
         let mut undo_text = String::new();
         let mut picked: Option<&'static str> = None;
 
+        // Area 首次使用的那一帧是 egui 的量尺寸帧(隐形、不可交互), 真实尺寸要到
+        // 下一帧才确定; 先跑一帧垫场使尺寸落盘, 后续帧才是真正可见可点的展开帧
+        // (对真实运行只多等一帧, 肉眼不可见; 单测要显式垫出这一帧)。
+        let mut primed = ctx.run_ui(base.clone(), |ui| {
+            picked = show_general_page(
+                ui,
+                &s,
+                style,
+                "zh-CN",
+                &mut session,
+                &mut high_refresh,
+                &mut undo_text,
+            );
+        });
+        primed.textures_delta.clear();
+
         let mut first = ctx.run_ui(base.clone(), |ui| {
             picked = show_general_page(
                 ui,
@@ -1809,5 +1819,170 @@ mod general_language_tests {
         drop(first);
         assert_eq!(picked, None, "关闭态绘制不应产生选中回传");
         assert!(!session.is_open(), "未点击字段前会话应保持 Idle");
+    }
+
+    /// 语言菜单展开时, 下方行(settings_high_refresh)必须照常绘制: 下拉浮层画入
+    /// 独立 Area(Order::Foreground), 不再像 be15e63 那样停帧吞没下方内容
+    /// (安卓 DropdownMenu/GlassLanguageMenu 为悬浮 Popup, 不盖没其他内容)。
+    #[test]
+    fn menu_open_still_paints_rows_below_language() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let base = RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(412.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut session = ChoiceSession::idle();
+        assert!(session.open(true, 5), "会话应能从 Idle 打开");
+        let mut high_refresh = false;
+        let mut undo_text = String::new();
+        let mut picked: Option<&'static str> = None;
+
+        // 先垫一帧让 Area 首次量尺寸(隐形帧)落盘, 下一帧才是真正可见展开帧。
+        let mut primed = ctx.run_ui(base.clone(), |ui| {
+            picked = show_general_page(
+                ui,
+                &s,
+                style,
+                "zh-CN",
+                &mut session,
+                &mut high_refresh,
+                &mut undo_text,
+            );
+        });
+        primed.textures_delta.clear();
+
+        let mut output = ctx.run_ui(base, |ui| {
+            picked = show_general_page(
+                ui,
+                &s,
+                style,
+                "zh-CN",
+                &mut session,
+                &mut high_refresh,
+                &mut undo_text,
+            );
+        });
+        output.textures_delta.clear();
+        assert_eq!(picked, None, "展开帧本身不应产生选中回传");
+        assert!(session.is_open(), "未点击任何项前会话应仍是展开态");
+
+        let below_text = crate::render::strings::resolve_string("settings_high_refresh");
+        let found = output.shapes.iter().any(|c| match &c.shape {
+            Shape::Text(t) => t.galley.job.text == below_text,
+            _ => false,
+        });
+        assert!(
+            found,
+            "菜单展开时下方的 settings_high_refresh 行必须仍被绘制"
+        );
+    }
+
+    /// 点击菜单外部(语言行以下、菜单展开高度覆盖不到的 settings_undo_depth 行)
+    /// 只应关闭菜单, 不应下穿触发该行自身的点击, 对齐安卓 DropdownMenu
+    /// 点击外部关闭、且外部那次点击不作用于被盖住内容的语义;
+    /// 同帧另断言开关 high_refresh 未被此次点击误翻转。
+    #[test]
+    fn click_outside_menu_closes_without_triggering_row_below() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let base = RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(412.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut session = ChoiceSession::idle();
+        assert!(session.open(true, 5), "会话应能从 Idle 打开");
+        let mut high_refresh = false;
+        let mut undo_text = String::new();
+        let mut picked: Option<&'static str> = None;
+
+        // 先垫一帧让 Area 首次量尺寸(隐形帧)落盘, 下一帧起才是真正可见可点帧。
+        let mut primed = ctx.run_ui(base.clone(), |ui| {
+            picked = show_general_page(
+                ui,
+                &s,
+                style,
+                "zh-CN",
+                &mut session,
+                &mut high_refresh,
+                &mut undo_text,
+            );
+        });
+        primed.textures_delta.clear();
+
+        let mut first = ctx.run_ui(base.clone(), |ui| {
+            picked = show_general_page(
+                ui,
+                &s,
+                style,
+                "zh-CN",
+                &mut session,
+                &mut high_refresh,
+                &mut undo_text,
+            );
+        });
+        first.textures_delta.clear();
+
+        // settings_undo_depth 行文字必须仍被绘制(下方行未被停帧吞没, 对应本批
+        // 语言行下方行照常绘制的要求)。
+        let found_below_row = first.shapes.iter().any(|c| match &c.shape {
+            Shape::Text(t) => {
+                t.galley.job.text == crate::render::strings::resolve_string("settings_undo_depth")
+            }
+            _ => false,
+        });
+        assert!(
+            found_below_row,
+            "菜单展开时下方的 settings_undo_depth 行必须仍被绘制"
+        );
+
+        // 点击画布左下角: 经典菜单最宽 280dp、最高约 240dp, 均从字段下方贴身展开,
+        // 画布左下角在任何字段位置下都确定落在菜单矩形之外, 不依赖具体行文字
+        // 的像素坐标, 用来验证"点击菜单外部"这一类位置。
+        let below_pos = egui::pos2(10.0, 798.0);
+
+        let click = RawInput {
+            events: vec![
+                Event::PointerMoved(below_pos),
+                Event::PointerButton {
+                    pos: below_pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::default(),
+                },
+                Event::PointerButton {
+                    pos: below_pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::default(),
+                },
+            ],
+            ..base
+        };
+        let mut second = ctx.run_ui(click, |ui| {
+            picked = show_general_page(
+                ui,
+                &s,
+                style,
+                "zh-CN",
+                &mut session,
+                &mut high_refresh,
+                &mut undo_text,
+            );
+        });
+        second.textures_delta.clear();
+        assert_eq!(picked, None, "点击菜单外部不应产生语言选中回传");
+        assert!(!session.is_open(), "点击菜单外部必须关闭菜单会话");
+        assert!(!high_refresh, "点击菜单外部不应下穿触发下方行的开关点击");
     }
 }
