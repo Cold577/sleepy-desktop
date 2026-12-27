@@ -452,6 +452,7 @@ struct ShellApp {
     /// 义务 11: 分享弹层展开态(ScheduleScreen.kt:309 showShareSheet)。
     show_share_sheet: bool,
     /// 最近分享载荷(系统分享通道/剪贴板平台面归 CI, 本机保留产物)。
+    calendar_save: Option<sleepy_app::screens::today::share::CalendarSave>,
     last_share_payload: Option<sleepy_app::screens::today::share::SharePayload>,
     /// 义务 11: 详情编辑路由暂存(onEditCourse 消费面; course-edit 批接
     /// CourseEdit 子页真实路由, 暂存保留为进入时刻的课程快照)。
@@ -736,6 +737,7 @@ impl ShellApp {
             webdav: None,
             webdav_prefs: JsonFilePrefs::in_memory(),
             show_share_sheet: false,
+            calendar_save: None,
             last_share_payload: None,
             pending_edit_course: None,
             course_editor: None,
@@ -2242,14 +2244,49 @@ impl ShellApp {
         };
         // 基线 :315 courses = state.courses(全表课程, 非周投影)。
         let courses = self.pipeline.courses().to_vec();
-        let transfers = self.repo.prefs_mut().get_holiday_transfers(table.id);
         let now_local = self.data_now();
-        let now_utc = now_local.and_utc();
+        let now_utc = chrono::Utc::now();
+        if format == sleepy_app::screens::today::share::ShareFormat::Ics {
+            use sleepy_app::screens::today::share::{
+                share_file_name, share_stamp, CalendarSave, SharePayload,
+            };
+            use sleepy_core::format::schedule_exporter::{calendar_file, Reminders};
+            let table = self.pipeline.effective_current_table().unwrap_or(&table);
+            let prefs = self.repo.prefs_mut();
+            let transfers = if prefs.is_calendar_apply_transfers() {
+                prefs.get_holiday_transfers(table.id)
+            } else {
+                Vec::new()
+            };
+            let reminders = Reminders {
+                regular: prefs.get_calendar_reminder_minutes(),
+                first: prefs
+                    .is_calendar_first_alarm_enabled()
+                    .then(|| prefs.get_calendar_first_alarm_minutes()),
+            };
+            self.schedule_toast = None;
+            self.last_share_payload = None;
+            match calendar_file(table, &courses, &transfers, now_utc, reminders) {
+                Ok(file) => {
+                    let file_name = share_file_name(&table.name, &share_stamp(now_local), "ics");
+                    self.calendar_save =
+                        Some(CalendarSave::new(&file_name, file.events, file.skipped));
+                    self.last_share_payload = Some(SharePayload::File {
+                        file_name,
+                        mime: "text/calendar",
+                        content: file.content,
+                        display_name: table.name.clone(),
+                    });
+                }
+                Err(error) => self.schedule_toast = Some(error.to_string()),
+            }
+            return;
+        }
         match share_payload(
             format,
             &table,
             &courses,
-            &transfers,
+            &[],
             now_local,
             now_utc,
             Some(&CoreEncoder),
@@ -2265,6 +2302,36 @@ impl ShellApp {
         }
     }
 
+    fn finish_calendar_save(&mut self, save: bool) {
+        use sleepy_app::screens::today::share::SharePayload;
+        let Some(request) = self.calendar_save.take() else {
+            return;
+        };
+        if !save {
+            self.schedule_toast = None;
+            return;
+        }
+        if let Some(SharePayload::File {
+            content,
+            mime: "text/calendar",
+            ..
+        }) = &self.last_share_payload
+        {
+            match request.write(content) {
+                Ok(()) => {
+                    self.schedule_toast = Some(format!(
+                        "已保存 {} 个日历事件，跳过 {} 条无效记录。{}",
+                        request.events, request.skipped, request.path
+                    ))
+                }
+                Err(error) => {
+                    self.schedule_toast = Some(format!("保存失败，{error}"));
+                    self.calendar_save = Some(request);
+                }
+            }
+        }
+    }
+
     /// 分享弹层(ScheduleScreen.kt:313-319): 底部浮层与详情弹层同款,
     /// 选中即分享保持展开(sheet_dismiss_on_select=false)。
     fn paint_share_sheet(
@@ -2274,6 +2341,12 @@ impl ShellApp {
         ui_style: UiStyle,
     ) {
         if !self.show_share_sheet {
+            return;
+        }
+        if let Some(request) = &mut self.calendar_save {
+            if let Some(save) = request.show(ui.ctx()) {
+                self.finish_calendar_save(save);
+            }
             return;
         }
         let mut picked = None;
@@ -7697,6 +7770,61 @@ mod host_share_wiring {
             other => panic!("ICS 入口应为文件载荷, 实际 {other:?}"),
         }
         assert_eq!(app.backup_toast, None, "G5 接真后无缺口 toast");
+    }
+
+    #[test]
+    fn calendar_save_cancel_failure_and_retry() {
+        use sleepy_app::screens::today::share::ShareFormat;
+        let mut app = share_app();
+        let dir = TestDataDir::new();
+        let path = dir.paths().root().join("日历.ics");
+        app.run_share(ShareFormat::Ics);
+        app.calendar_save.as_mut().unwrap().path = path.display().to_string();
+        app.finish_calendar_save(false);
+        assert!(!path.exists());
+        assert!(app.schedule_toast.is_none());
+        assert!(app.calendar_save.is_none());
+
+        app.run_share(ShareFormat::Ics);
+        app.calendar_save.as_mut().unwrap().path = dir.paths().root().display().to_string();
+        app.finish_calendar_save(true);
+        assert!(app
+            .schedule_toast
+            .as_deref()
+            .unwrap()
+            .starts_with("保存失败"));
+        app.calendar_save.as_mut().unwrap().path = path.display().to_string();
+        app.finish_calendar_save(true);
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            content
+                .lines()
+                .filter(|line| line.starts_with("RRULE:")
+                    || line.starts_with("SUMMARY:")
+                    || line.starts_with("TRIGGER:")
+                    || line.starts_with("ACTION:")
+                    || line.starts_with("DESCRIPTION:高数"))
+                .collect::<Vec<_>>(),
+            [
+                "RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20270118T235959Z",
+                "SUMMARY:高数",
+                "TRIGGER:-PT15M",
+                "ACTION:DISPLAY",
+                "DESCRIPTION:高数"
+            ]
+        );
+        assert!(app.schedule_toast.as_deref().unwrap().starts_with("已保存"));
+        assert!(app.calendar_save.is_none());
+        app.repo.prefs_mut().set_calendar_reminder_minutes(None);
+        app.run_share(ShareFormat::Ics);
+        app.calendar_save.as_mut().unwrap().path = path.display().to_string();
+        app.finish_calendar_save(true);
+        assert!(app
+            .schedule_toast
+            .as_deref()
+            .unwrap()
+            .starts_with("保存失败"));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), content);
     }
 
     #[test]
