@@ -227,3 +227,21 @@ PR 31（`fix/parity-v09-locale`）本轮核实时运行 [52117845415](https://gi
 - PR 31（`fix/parity-v09-locale`）：另有线程在改，本轮按要求不处理。
 
 基线总数本轮未变，仍为 174 张（本轮两个批次均未新增或改动截图场景）。
+
+### 2026 年 12 月 28 日本轮并入（int/wave7：PR 39、PR 35、PR 37、PR 31、PR 40）
+
+本轮在新建的汇总分支 `int/wave7`（从 `origin/feat/desktop-port` 的 `9221512` 切出）上，先用 `gh pr checks` 逐一核实各草稿 PR 当前的线上结论（均为八项通过），再按顺序合并，均为普通合并提交（`--no-ff`），保留原提交；合并过程均为自动合并，无冲突需要人工取舍。
+
+| 批次 | 来源 PR | 合并提交 | 该 PR 线上运行 | 结果 |
+| --- | --- | --- | --- | --- |
+| CI 冒烟超时兜底 | PR 39（`ci/gui-smoke-timeout`） | `045bfde` | [52143781448](https://github.com/lingion/sleepy-desktop/actions/runs/52143781448) | 八项通过 |
+| 小组件编辑页分区序与默认值单测 | PR 35（`fix/parity-widget-edit-items`） | `c777d7a` | [52133952165](https://github.com/lingion/sleepy-desktop/actions/runs/52133952165) | 八项通过 |
+| 教务排查包真正落盘 | PR 37（`fix/parity-diag-bundle`） | `0819912` | [52140089020](https://github.com/lingion/sleepy-desktop/actions/runs/52140089020) | 八项通过 |
+| 通用页语言行接下拉选择器 | PR 31（`fix/parity-v09-locale`） | `ba2df84` | [52143602451](https://github.com/lingion/sleepy-desktop/actions/runs/52143602451) | 八项通过 |
+| 冒烟子进程等待加超时根治挂死 | PR 40（`fix/smoke-subprocess-timeout`） | `4e13b14` | [52146302911](https://github.com/lingion/sleepy-desktop/actions/runs/52146302911) | 八项通过 |
+
+本轮未并入及原因：
+
+- PR 34（`fix/parity-jw-parser-2`）：另有线程在改，且包含临时诊断提交，本轮按要求不处理。
+
+本轮五个来源 PR 的 golden 作业均已各自通过，说明没有画面变化，基线总数本轮未变，仍为 174 张。
