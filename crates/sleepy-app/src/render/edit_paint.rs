@@ -447,15 +447,24 @@ pub fn show_course_editor(
                         );
                         if block.is_irregular_time {
                             ui.horizontal(|ui| {
-                                ui.label(resolve_string("start_time"));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut block.start_time)
-                                        .desired_width(60.0),
+                                // B04/G07-011 接线: 起止时间改走 TimePickerField(弹 24h 表盘)。
+                                crate::render::time_picker_field::time_field_with_dialog(
+                                    ui,
+                                    scheme,
+                                    egui::Id::unique(("block_start_time", id)),
+                                    &mut block.start_time,
+                                    &resolve_string("start_time"),
+                                    60.0,
+                                    false,
                                 );
-                                ui.label(resolve_string("end_time"));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut block.end_time)
-                                        .desired_width(60.0),
+                                crate::render::time_picker_field::time_field_with_dialog(
+                                    ui,
+                                    scheme,
+                                    egui::Id::unique(("block_end_time", id)),
+                                    &mut block.end_time,
+                                    &resolve_string("end_time"),
+                                    60.0,
+                                    false,
                                 );
                             });
                             field(ui, "irregular_duration_label", &mut block.duration_text);
@@ -1147,7 +1156,11 @@ pub fn show_occurrence_editor(
                 });
                 if editor.custom {
                     ui.horizontal(|ui| {
+                        // G07-011 核对: OccurrenceEditor.kt:223-225 起止是带标签的裸 TextField
+                        // (非 TimePickerField), 桌面只补标签, 不接表盘弹窗(以安卓源码为准)。
+                        ui.label(resolve_string("occurrence_start"));
                         ui.add(egui::TextEdit::singleline(&mut editor.start).desired_width(60.0));
+                        ui.label(resolve_string("occurrence_end"));
                         ui.add(egui::TextEdit::singleline(&mut editor.end).desired_width(60.0));
                     });
                 }

@@ -29,6 +29,7 @@ mod strings_locales;
 pub mod subpage_shell;
 pub mod theme;
 pub mod time_picker;
+pub mod time_picker_field;
 pub mod units;
 pub mod wide_shell;
 pub mod widgets_paint;

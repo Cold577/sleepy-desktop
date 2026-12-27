@@ -879,19 +879,18 @@ fn show_smart_period_editor(
         },
         new_config,
     );
-    // 第一节开始(:144-150): TimePickerField 弹窗平台面按桌面 TextEdit 先例折算。
+    // 第一节开始(:144-150): B04/G07-011 接线, TimePickerField 弹 24h 表盘。
     ui.horizontal(|ui| {
-        styled_label(
-            ui,
-            &s("edit_period_first_start"),
-            TypeToken::LabelSmall,
-            scheme.on_surface_variant,
-        );
         let mut start = config.start_time.clone();
-        if ui
-            .add(egui::TextEdit::singleline(&mut start).desired_width(64.0))
-            .changed()
-        {
+        if crate::render::time_picker_field::time_field_with_dialog(
+            ui,
+            scheme,
+            egui::Id::unique("smart_period_first_start"),
+            &mut start,
+            &s("edit_period_first_start"),
+            64.0,
+            false,
+        ) {
             let candidate = SmartPeriodConfig {
                 start_time: start,
                 ..config.clone()
