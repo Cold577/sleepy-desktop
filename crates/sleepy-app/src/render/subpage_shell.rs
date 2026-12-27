@@ -1,4 +1,5 @@
 //! render-1 新增组件: 子页通用外壳样式(SleepySubpageScaffold.kt 全文件)。
+//!
 //! 基线证据(冻结 b356e2349):
 //! - SleepySubpageScaffold.kt:32-35 文档注释: 统一 TopAppBar 颜色、pinned 滚动行为
 //!   + nestedScroll 接线、以及跨主题 44/48dp 返回键人体工学;
