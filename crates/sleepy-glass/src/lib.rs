@@ -7,6 +7,7 @@
 pub const BASELINE: &str = "b356e2349";
 
 pub mod contour;
+pub mod control;
 pub mod fallback;
 pub mod geometry;
 pub mod material;
