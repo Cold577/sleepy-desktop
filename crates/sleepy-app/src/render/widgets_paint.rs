@@ -1041,7 +1041,7 @@ fn paint_week_list_face(
             let pill = week_list_pill_rect(col, top, course_pad, row_h);
             painter.rect_filled(pill, dp(4.0), ink.fill);
             let name = display_name(course, use_alias);
-            let text = ellipsize_by(&measure9, &name, max_text_w);
+            let text = ellipsize_by(measure9, &name, max_text_w);
             let mut f = text_format(TypeToken::Micro);
             f.color = ink.text;
             if strike {
