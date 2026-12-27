@@ -207,17 +207,26 @@ def main():
     if not keys:
         raise SystemExit(f"{res_dir} 下没有解析到任何 string 资源")
 
-    # 落地五种语言: 各自目录, 缺键回落默认 values(简体)。
+    # 落地五种语言。zh-TW 目录缺键时 aapt2 运行期按 zh 语系祖先链先回落 zh-rCN
+    # (简体), 再回落默认 values; 其余语言目录缺键直接回落默认 values。
+    def fallback_chain(l):
+        if l == "zh":
+            return ["zh"]
+        if l == "zh-TW":
+            return ["zh-TW", "zh-rCN", "default"]
+        return [l, "default"]
+
     values = {}
     for l in LOCALES:
         values[l] = {}
+        chain = fallback_chain(l)
         for key in keys:
-            if l == "zh":
-                values[l][key] = raw["zh"][key]
-            elif key in raw[l]:
-                values[l][key] = raw[l][key]
+            for src in chain:
+                if key in raw[src]:
+                    values[l][key] = raw[src][key]
+                    break
             else:
-                values[l][key] = raw["default"][key]
+                raise SystemExit(f"键 {key} 在 {l} 的所有回落源都缺席: {chain}")
         for key, v in new_keys.items():
             values[l][key] = v[l]
 
@@ -244,25 +253,35 @@ def main():
     open(os.path.join(render_dir, "strings_locales.rs"), "w", encoding="utf8").write("".join(parts))
 
     array_names = sorted(arrays_raw["zh"])
+    # 数组同样走 zh-TW→zh-rCN→default 链, 与 resolve_string_locale 口径一致。
+    array_chain = {l: fallback_chain(l) for l in LOCALES}
+    array_resolved = {}
+    for l in LOCALES:
+        array_resolved[l] = {}
+        for name in array_names:
+            for src in array_chain[l]:
+                if name in arrays_raw[src]:
+                    array_resolved[l][name] = arrays_raw[src][name]
+                    break
     parts = [HEADER_ARRAYS]
     parts.append(
         "\n/// 数组键登记: (键, 每种语言各项数), 顺序与键集锁定为基线全集。\n"
         "pub fn array_keys() -> &'static [(&'static str, [usize; 5])] {\n    &[\n"
     )
     for name in array_names:
-        counts = [len(arrays_raw[l].get(name, [])) for l in LOCALES]
+        counts = [len(array_resolved[l][name]) for l in LOCALES]
         if len(set(counts)) != 1:
             raise SystemExit(f"数组 {name} 各语言项数不一致: {counts}")
         parts.append(f"        ({rust(name)}, {counts}),\n")
     parts.append("    ]\n}\n")
     parts.append(
-        "\n/// 数组逐项文案; 表缺席的语言回落默认 values(简体), 与 resolve_string_locale 同口径。\n"
+        "\n/// 数组逐项文案; zh-TW 目录缺项时按 zh 语系祖先链回落 zh-rCN, 其余语言回落默认 values, 与 resolve_string_locale 同口径。\n"
         "pub fn resolve_array(key: &str, locale: &str) -> Option<Vec<String>> {\n"
         "    let items: &[&str] = match (key, locale) {\n"
     )
     for loc in LOCALES:
         for name in array_names:
-            src = arrays_raw[loc].get(name) or arrays_raw["default"].get(name, [])
+            src = array_resolved[loc][name]
             items = ", ".join(rust(x) for x in src)
             parts.append(f"        ({rust(name)}, {rust(loc)}) => &[{items}],\n")
     parts.append("        _ => return None,\n    };\n")

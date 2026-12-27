@@ -15,7 +15,7 @@ pub fn array_keys() -> &'static [(&'static str, [usize; 5])] {
     ]
 }
 
-/// 数组逐项文案; 表缺席的语言回落默认 values(简体), 与 resolve_string_locale 同口径。
+/// 数组逐项文案; zh-TW 目录缺项时按 zh 语系祖先链回落 zh-rCN, 其余语言回落默认 values, 与 resolve_string_locale 同口径。
 pub fn resolve_array(key: &str, locale: &str) -> Option<Vec<String>> {
     let items: &[&str] = match (key, locale) {
         ("day_names", "zh") => &["周一", "周二", "周三", "周四", "周五", "周六", "周日"],

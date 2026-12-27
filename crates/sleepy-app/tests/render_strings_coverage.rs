@@ -1294,7 +1294,8 @@ fn android_key_list_matches_baseline_size() {
         d
     };
     assert_eq!(sorted.len(), deduped.len(), "键清单有重复");
-    assert_eq!(ANDROID_KEYS, sorted.as_slice(), "键清单需按字典序");
+    let sorted_keys: Vec<&str> = sorted.iter().map(|key| **key).collect();
+    assert_eq!(ANDROID_KEYS, sorted_keys.as_slice(), "键清单需按字典序");
 }
 
 /// 覆盖率总锁: 1253 键 x 5 语言全部命中, 且取值不得等于键名本身(禁裸键)。
@@ -1406,4 +1407,88 @@ fn bare_quotes_stripped_like_aapt2() {
         !resolve_string_locale("jw_err_ucas_sep_portal", "es").contains('"'),
         "es 裸引号应已剥离"
     );
+}
+
+/// zh-TW 语系祖先回落链: values-zh-rTW 目录缺席的基线键, aapt2 运行期按 zh 语系
+/// 祖先链先回落 zh-rCN(简体), 再回落默认 values。以下 34 个基线键在 values-zh-rTW
+/// 全目录缺席, zh-TW 取值必须等于 zh-rCN(即 zh_table)取值, 不得回落成默认 values
+/// (默认 values 与 zh-rCN 有 29 处不同, 如 import_three_layers_dropped 的全角逗号版)。
+#[test]
+fn zh_tw_falls_back_to_zh_cn_not_default() {
+    // 全目录缺席的 34 个基线键: zh-TW 必须与 zh 主值逐字一致。
+    const TW_FALLBACK_KEYS: &[&str] = &[
+        "appearance_header_hanging",
+        "appearance_header_show_x",
+        "change_group_color",
+        "color_auto",
+        "color_custom",
+        "color_follow_group",
+        "color_group_auto",
+        "color_refresh",
+        "color_toast_last_group",
+        "color_use_different",
+        "conflict_default_top_title",
+        "group_color_confirm_msg",
+        "group_color_confirm_title",
+        "import_multi_location_warning",
+        "import_multi_location_warning_detail",
+        "import_three_layers_dropped",
+        "import_three_layers_kept",
+        "irregular_time_format",
+        "irregular_time_order",
+        "jw_diag_campus_vpn_hint",
+        "jw_diag_empty_semester",
+        "jw_diag_header_no_node",
+        "jw_diag_image_cells",
+        "jw_diag_no_container",
+        "jw_diag_qz_vpn_hint",
+        "jw_diag_session_expired",
+        "jw_diag_unknown_empty",
+        "jw_diag_wrong_protocol",
+        "jw_fetch_empty",
+        "jw_fetch_network",
+        "jw_fetch_parse_failed",
+        "jw_fetch_session_expired",
+        "school_location_city_compact_one",
+        "today_nav_today_short",
+    ];
+    for key in TW_FALLBACK_KEYS {
+        assert_eq!(
+            resolve_string_locale(key, "zh-TW"),
+            resolve_string_locale(key, "zh"),
+            "{key} 在 zh-TW 必须回落 zh-rCN(简体), 不得回落默认 values"
+        );
+    }
+    // 三条可区分方向的样本: zh-rCN 取值与默认 values 取值不同(半角逗号 vs 全角逗号、
+    // 短句 vs 长句), 锁死回落方向确实是 zh-rCN 而非默认 values。
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "import_three_layers_dropped",
+            "以下日期存在超过两层的冲突课程,已跳过:%1$s",
+            "以下日期存在超过两层的冲突课程，已跳过：%1$s",
+        ),
+        (
+            "jw_diag_campus_vpn_hint",
+            "该校教务系统可能仅校内可访问,请连接校园网或 VPN",
+            "该校教务系统仅校内可访问。若在校外，请先连接校园网或 VPN 后再试",
+        ),
+        (
+            "jw_fetch_empty",
+            "本学期暂无课程,请确认是否选对学期",
+            "本学期暂无课程，请确认是否选对学期",
+        ),
+    ];
+    for (key, zh_cn, default_zh) in cases {
+        assert_eq!(
+            resolve_string_locale(key, "zh-TW"),
+            *zh_cn,
+            "{key} 在 zh-TW 必须取 zh-rCN 形态"
+        );
+        assert_ne!(zh_cn, default_zh, "{key} 两条中文源必须不同才能锁回落方向");
+        assert_eq!(
+            resolve_string_locale(key, "zh"),
+            *zh_cn,
+            "{key} 中文主值即 zh-rCN"
+        );
+    }
 }
