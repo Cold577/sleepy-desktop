@@ -214,6 +214,13 @@ fn glass_frames_differ_from_classic_frames() {
         if glass.family == GoldenFamily::Nav {
             continue;
         }
+        // 设置子页族只接 classic_light/glass_dark/custom_light 三主题
+        // (G13H/B06 台账固定, 无 classic_dark 变体), 同 id 经典对位不存在;
+        // 其 classic 分叉由 theme_switch_covers_classic_and_glass_light_dark
+        // 等既有契约另锁, 本锁跳过该族。
+        if glass.family == GoldenFamily::SettingsPage {
+            continue;
+        }
         let classic_slug = if glass.theme == ThemeVariant::GlassLight {
             "classic_light"
         } else {
