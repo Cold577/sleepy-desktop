@@ -303,3 +303,40 @@ PR 54 合入后核查：其提交 `c2e02cf` 把日头无日期分支（`crates/s
 - PR 59（`feat/parity-widget-weeklist`）：核实时用 `--watch` 等到结束，其 `fmt-clippy-test (ubuntu-latest, ubuntu:22.04)` 与 `golden` 两项均失败，不满足八项全绿，本轮不并入，留待该 PR 自身线上重新全绿后再并入。
 
 本轮四个来源 PR 的 golden 作业均已各自通过，说明没有画面变化，基线总数本轮未变，仍为 174 张。
+
+### 2026 年 12 月 28 日本轮并入（int/wave11：PR 60、PR 62、PR 59）
+
+本轮在新建的汇总分支 `int/wave11`（从 `origin/feat/desktop-port` 的 `aab4006` 切出）上，先用 `gh pr checks` 逐一核实各草稿 PR 当前的线上结论，再按顺序合并，均为普通合并提交（`--no-ff`），保留原提交；合并过程均为自动合并，无冲突需要人工取舍。
+
+| 批次 | 来源 PR | 合并提交 | 该 PR 线上运行 | 结果 |
+| --- | --- | --- | --- | --- |
+| 作息表编辑页绘制层与动作出口(G10-068/G10-069) | PR 60（`feat/parity-periods-editor`） | `4a86cd5` | 核实时八项通过 | 八项通过 |
+| 节假日设置页调休说明卡与课表切换下拉(G10-060) | PR 62（`feat/parity-holiday-rest`） | `a752137` | 核实时八项通过 | 八项通过 |
+| WeekList 小组件改画 7 列卡面与课程色胶囊(M-063) | PR 59（`feat/parity-widget-weeklist`） | `2a57f2b` | 核实时七项通过、`golden` 判红(预期) | 七项通过，`golden` 预期判红 |
+
+PR 59 核实时的七项（build-release ×2、commit-lint、fmt-clippy-test ×2、gui-smoke ×2）全部通过，仅 `golden` 因小组件改画而判红，属预期；汇总分支的运行 [52181498615](https://github.com/lingion/sleepy-desktop/actions/runs/52181498615) 中，`golden` 作业报告的 `failures` 恰好是以下 12 张，与预期完全一致，`missing_actual`、`missing_baseline` 均为空，未发现任何多出的场景：
+
+- `widget/week_list/small/classic_light.png`、`widget/week_list/small/classic_dark.png`、`widget/week_list/small/glass_light.png`、`widget/week_list/small/glass_dark.png`
+- `widget/week_list/standard/classic_light.png`、`widget/week_list/standard/classic_dark.png`、`widget/week_list/standard/glass_light.png`、`widget/week_list/standard/glass_dark.png`
+- `widget/week_list/wide/classic_light.png`、`widget/week_list/wide/classic_dark.png`、`widget/week_list/wide/glass_light.png`、`widget/week_list/wide/glass_dark.png`
+
+已用该次运行 `golden-report` 产物里的 `actual/` 对应 12 张图逐一替换本地同名基线文件（提交号见下），其余基线未改动，基线总数不变，仍为 174 张（本轮无新增场景，只替换既有 12 张）。替换后基线文件的 SHA-256：
+
+| 文件 | SHA-256 |
+| --- | --- |
+| `widget/week_list/small/classic_dark.png` | `25dae6fa938b0d995029723368d859f4abc63fc459d5814a84b74577260534c3` |
+| `widget/week_list/small/classic_light.png` | `0027fbbaa896940b04db0436c4ce3b708f85a2ea9d9176b1e30d44d41b943083` |
+| `widget/week_list/small/glass_dark.png` | `cc6c39a77d25c8b8cd16c22c332e06edeb9fad8275579bea9795b42f0ffbc7fb` |
+| `widget/week_list/small/glass_light.png` | `07c600586d31ddae922fe041c2e0d26a9d43240b254bec1e2d5742f6e28c7eae` |
+| `widget/week_list/standard/classic_dark.png` | `ab3f78733c246576f3c0f33fc7a0fd19d193e16ee47668cae6ef44a6fb31cffa` |
+| `widget/week_list/standard/classic_light.png` | `eab95434546a5d4799e07a2eb40a71c5eb2cc0390e13b5fbad08dea1eb2cb5dc` |
+| `widget/week_list/standard/glass_dark.png` | `b51048ed0aef83af522d76929900290c2905a9321cf6c95ba5fe0560929824aa` |
+| `widget/week_list/standard/glass_light.png` | `80ca3a739fe6468d51ae6c411ff7a0f0d5d0ada0713222480ce0a696aee4230f` |
+| `widget/week_list/wide/classic_dark.png` | `e21dc0f9b6310b30eaf654dc6f2192b577c2d84b2ff387c1af673e602949b16b` |
+| `widget/week_list/wide/classic_light.png` | `9bdf52ce687ba4c39e85451d8b472b70ecc7f7abcab59280d7bbba78b73dbb0f` |
+| `widget/week_list/wide/glass_dark.png` | `1ccae3bf24bc55ed49305eb1234f762859e4dbf31c467a229e8e311589a8c6a5` |
+| `widget/week_list/wide/glass_light.png` | `dd3899c389bf4ddb3cbdf341dad3563107494296319a48c4329aa09fa4937941` |
+
+本轮未并入及原因：无，三个草稿 PR 全部并入。
+
+第六轮（int/wave6）记录已在文档中存在，核查后未发现缺失，无需补记。
