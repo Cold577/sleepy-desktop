@@ -293,15 +293,14 @@ pub const FACTORY_DIAG_NAMES: [(&str, &str); 182] = [
 
 /// 已接线真解析器(jw-0 已交付且 confidence 真值可用)。
 /// ecupl classic 的 confidence/matchedFeatures 缺口归 jw-3(控制器裁决),
-/// 故 ecupl 键整体留在 stub; ecupl_super 的 matchedFeatures 缺口(安卓
-/// Super 类不在本批范围)按 runCatching.getOrDefault(emptyList) 语义以
-/// 空列表占位并记档, ecupl_script 已接 script::matched_features 真值。
+/// 故 ecupl 键整体留在 stub; ecupl_script/ecupl_super 的 matchedFeatures
+/// 缺口按 runCatching.getOrDefault(emptyList) 语义以空列表占位并记档。
 fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
     match ty {
         "ecupl_script" => Some(ParserOutput {
             courses: crate::ecupl::script::generate(html),
             confidence: crate::ecupl::script::confidence(html),
-            matched_features: crate::ecupl::script::matched_features(html),
+            matched_features: Vec::new(),
             exception: None,
         }),
         "ecupl_super" => Some(ParserOutput {

@@ -174,7 +174,7 @@ pub fn generate(source: &str) -> Vec<Course> {
                     .map(|n| c::trim(&n).to_string())
                     .filter(|n| !c::is_blank(n))
                     .collect();
-                c::sort_utf16(&mut names);
+                names.sort();
                 names.dedup();
                 names.join("、")
             }

@@ -470,7 +470,13 @@ fn xjtu_table(table: ElementRef<'_>) -> Vec<Course> {
             continue;
         }
         let id = ch::id(cell);
-        let Some(day) = c::utf16_digit_at(&id, 3).filter(|d| (1..=7).contains(d)) else {
+        let Some(day) = id
+            .chars()
+            .nth(3)
+            .and_then(|ch| ch.to_digit(10))
+            .map(|d| d as i32)
+            .filter(|d| (1..=7).contains(d))
+        else {
             continue;
         };
         for block in blocks(&ch::inner_html(cell)) {

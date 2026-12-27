@@ -142,7 +142,7 @@ pub(crate) fn parse_week_ranges(week_indexes: &str) -> Vec<(i32, i32, i32)> {
 }
 
 pub fn generate(source: &str) -> Vec<Course> {
-    let Ok(Value::Object(root)) = c::lenient_json(source) else {
+    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(source) else {
         return Vec::new();
     };
 
