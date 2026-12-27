@@ -8,7 +8,7 @@ use fancy_regex::Regex;
 use super::bounds::{explicit_schedule_end, EXPLICIT_SCHEDULE_RESOURCE_BOUND};
 use super::course::JwCourse;
 use super::grammar::{self, java_parse_int, kotlin_trim};
-use super::helpers::{contains_ignore_case, distinct_courses, kotlin_is_blank};
+use super::helpers::{distinct_courses, equals_ignore_case, kotlin_is_blank};
 use super::html;
 
 pub fn parse_suda(source: &str) -> Vec<JwCourse> {
@@ -43,7 +43,7 @@ pub fn parse_suda(source: &str) -> Vec<JwCourse> {
             .unwrap_or(false)
     });
     for row in rows {
-        if contains_ignore_case(&html::attr(row, "align"), "center")
+        if equals_ignore_case(&html::attr(row, "align"), "center")
             || html::children(row).iter().any(|c| c.value().name() == "th")
         {
             continue;
@@ -61,7 +61,7 @@ pub fn parse_suda(source: &str) -> Vec<JwCourse> {
         }
         let mut column = 0usize;
         for cell in html::children_tagged(row, &["td"]) {
-            if contains_ignore_case(&html::attr(cell, "align"), "center") {
+            if equals_ignore_case(&html::attr(cell, "align"), "center") {
                 continue;
             }
             while column < 7 && occupied_until[column] >= node {

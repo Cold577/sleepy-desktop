@@ -421,6 +421,31 @@ pub(crate) fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
     (0..=h.len() - n.len()).any(|start| (0..n.len()).all(|i| eq_ignore(h[start + i], n[i])))
 }
 
+/// Kotlin String.equals(other, ignoreCase = true): 等长逐 char 双路大小写折叠比较,
+/// 与 contains_ignore_case 共用同一折叠规则, 但要求整串等长精确匹配(JwWakeUpCompatParsers.kt
+/// :1065-1066/:1074 的 row.attr("align").equals("center", true) 对位, 不做任何 trim)。
+pub(crate) fn equals_ignore_case(a: &str, b: &str) -> bool {
+    let ca: Vec<char> = a.chars().collect();
+    let cb: Vec<char> = b.chars().collect();
+    if ca.len() != cb.len() {
+        return false;
+    }
+    let eq_ignore = |x: char, y: char| -> bool {
+        if x == y {
+            return true;
+        }
+        let ux = x.to_uppercase().next().unwrap_or(x);
+        let uy = y.to_uppercase().next().unwrap_or(y);
+        if ux == uy {
+            return true;
+        }
+        let lx = ux.to_lowercase().next().unwrap_or(ux);
+        let ly = uy.to_lowercase().next().unwrap_or(uy);
+        lx == ly
+    };
+    ca.iter().zip(cb.iter()).all(|(&x, &y)| eq_ignore(x, y))
+}
+
 /// WakeUpCompat.stripMarkup(:1330) = Jsoup.parse(value).text().trim()。
 pub(crate) fn strip_markup(value: &str) -> String {
     html::parse_text(value)
@@ -471,5 +496,27 @@ pub(crate) fn duration_to_nodes(start: i32, end: i32) -> i32 {
         d if d <= 200 => 2,
         d if (210..=340).contains(&d) => 3,
         _ => 4,
+    }
+}
+
+#[cfg(test)]
+mod equals_ignore_case_tests {
+    use super::equals_ignore_case;
+
+    #[test]
+    fn matches_center_regardless_of_case() {
+        assert!(equals_ignore_case("center", "center"));
+        assert!(equals_ignore_case("CENTER", "center"));
+        assert!(equals_ignore_case("Center", "center"));
+        assert!(equals_ignore_case("CeNtEr", "center"));
+    }
+
+    #[test]
+    fn rejects_values_that_only_contain_center() {
+        assert!(!equals_ignore_case("text-center", "center"));
+        assert!(!equals_ignore_case("center-ish", "center"));
+        assert!(!equals_ignore_case(" center", "center"));
+        assert!(!equals_ignore_case("center ", "center"));
+        assert!(!equals_ignore_case("", "center"));
     }
 }
