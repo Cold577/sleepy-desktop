@@ -4312,6 +4312,23 @@ impl ShellApp {
         self.last_diagnostic_snapshot = snapshot;
     }
 
+    /// G05-049 (JwImportActivity.kt:1161-1164 对位写入缝): parseHtml 成功后
+    /// effectiveType + lastAttempts 的宿主写入, 与 note_capture_result 同帧
+    /// 落点; paint_conflict_preview 从这两个字段现读现算预览红条
+    /// (host_thu_warning_wiring 已锁消费面, 本函数补齐生产写入面)。
+    /// 签名独立于 note_capture_result, 不扰动既有诊断导出测试面; 真实
+    /// WebView 面接真时, jw_frame_host 的 Deliver 消费分支内与
+    /// note_capture_result 并列调用本函数。
+    #[allow(dead_code)] // WebView 平台面未接真前的注入缝(裁决要求记档留缝)。
+    fn note_parse_attempts(
+        &mut self,
+        effective_type: Option<&str>,
+        attempts: Vec<(String, sleepy_jw::registry::ParserOutput)>,
+    ) {
+        self.import_effective_type = effective_type.map(str::to_owned);
+        self.import_parse_attempts = attempts;
+    }
+
     /// CourseSelectionSheet(:92-260): 全屏勾选界面 — 标题/计数/全选开关/
     /// 确认(非空才可点)/逐组复选卡。默认全选; 组序 CASE_INSENSITIVE 单点。
     fn paint_selection_sheet(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
@@ -10741,6 +10758,103 @@ mod host_thu_warning_wiring {
         app.push_import_entry(false);
         assert_eq!(None, app.import_effective_type, "重开导入壳清协议语境");
         assert!(app.import_parse_attempts.is_empty(), "重开导入壳清尝试序");
+    }
+
+    /// G05-049 写入缝单测: thu:skipped-unsupported 取 1(正)/0(零) 两值,
+    /// 对位基线 :1161-1164 的 toIntOrNull ?: 0 兜底与 :821-822 count>0 门槛。
+    fn thu_attempts_with_skip(skip: i32) -> Vec<(String, sleepy_jw::registry::ParserOutput)> {
+        vec![(
+            "thu".to_owned(),
+            sleepy_jw::registry::ParserOutput {
+                courses: Vec::new(),
+                confidence: 0,
+                matched_features: vec![format!("thu:skipped-unsupported={skip}")],
+                exception: None,
+            },
+        )]
+    }
+
+    #[test]
+    fn note_parse_attempts_with_positive_skip_shows_thu_warning() {
+        let (mut app, id) = thu_app();
+        app.note_parse_attempts(Some("thu"), thu_attempts_with_skip(1));
+        let preview = preview_for(&app, id);
+        let texts = painted_texts(&mut app, &preview);
+        let expected = sleepy_app::screens::import::thu_warning::thu_parser_warning(
+            Some("thu"),
+            &[("thu", thu_attempts_with_skip(1).pop().unwrap().1)],
+            "zh-CN",
+        )
+        .unwrap();
+        assert!(
+            texts.iter().any(|t| t == &expected),
+            "跳过数为 1 必须产出红条(count>0 门槛)"
+        );
+    }
+
+    #[test]
+    fn note_parse_attempts_with_zero_skip_shows_no_warning() {
+        let (mut app, id) = thu_app();
+        app.note_parse_attempts(Some("thu"), thu_attempts_with_skip(0));
+        let preview = preview_for(&app, id);
+        let texts = painted_texts(&mut app, &preview);
+        assert!(
+            !texts.iter().any(|t| t.contains("清华课程安排")),
+            "跳过数为 0 不产红条(count>0 门槛不过)"
+        );
+    }
+
+    /// G05-049: 801-847 过滤后重算 — 勾选确认重建预览(handle_selection_confirm)
+    /// 不得清空或绕过宿主 attempts 语境, 过滤后红条必须按原跳过数继续上屏。
+    #[test]
+    fn selection_confirm_rebuild_preserves_thu_warning_after_filtering() {
+        use sleepy_app::desktop::wakeup_client::{PostReply, WakeUpTransport};
+        struct NoNet;
+        impl WakeUpTransport for NoNet {
+            fn post_form(
+                &self,
+                _url: &str,
+                _body: &str,
+                _headers: &[(String, String)],
+            ) -> Result<PostReply, String> {
+                Ok(PostReply {
+                    status: 503,
+                    text: String::new(),
+                })
+            }
+        }
+        let (mut app, table_id) = thu_app();
+        let text = r#"{"name":"进件","courses":[{"name":"高数","day":1,"startNode":1,"step":2,"startWeek":1,"endWeek":16,"type":0},{"name":"大物","day":2,"startNode":1,"step":2,"startWeek":1,"endWeek":16,"type":0}],"tableInfo":{"timeList":[{"node":1,"startTime":"08:00","endTime":"08:45"},{"node":2,"startTime":"08:55","endTime":"09:40"}],"nodesPerDay":2}}"#;
+        app.push_import_entry(true);
+        app.import_text = text.to_owned();
+        app.run_import_parse(&NoNet);
+        app.note_parse_attempts(Some("thu"), thu_attempts_with_skip(1));
+        assert_eq!(2, app.selection_groups.len());
+        // 只留第一组, 触发过滤后重算。
+        app.selection_selected.truncate(1);
+        app.handle_selection_confirm();
+        let preview = app
+            .import_preview
+            .as_ref()
+            .expect("过滤重建进冲突框")
+            .clone();
+        assert_eq!(
+            Some("thu".to_owned()),
+            app.import_effective_type,
+            "过滤重算不得清空宿主协议语境"
+        );
+        let texts = painted_texts(&mut app, &preview);
+        let expected = sleepy_app::screens::import::thu_warning::thu_parser_warning(
+            Some("thu"),
+            &[("thu", thu_attempts_with_skip(1).pop().unwrap().1)],
+            "zh-CN",
+        )
+        .unwrap();
+        assert!(
+            texts.iter().any(|t| t == &expected),
+            "过滤后重算的预览必须保留 THU 跳过告警"
+        );
+        let _ = table_id;
     }
 }
 
