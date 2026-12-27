@@ -346,17 +346,8 @@ pub fn calendar_file(
     };
 
     for c in exported {
-        let explicit = if c.fixed_date.is_none() && c.week_type == 3 {
-            c.explicit_weeks()
-        } else {
-            None
-        };
-        let last_week = explicit
-            .as_ref()
-            .and_then(|weeks| weeks.last())
-            .copied()
-            .unwrap_or(c.end_week);
-        // 单双周按起止周奇偶选第一个实际发生周; 无实际发生周整课跳过
+        // 单双周按起止周奇偶选第一个实际发生周; 其余(含 type=3 显式周集)取 startWeek,
+        // 安卓导出完全不读 selectedWeeks(:132-138 无 selectedWeeks 引用), 无实际发生周整课跳过
         let first_week = match c.week_type {
             1 => {
                 if c.start_week % 2 == 1 {
@@ -372,9 +363,9 @@ pub fn calendar_file(
                     c.start_week.wrapping_add(1)
                 }
             }
-            _ => explicit.as_ref().map_or(c.start_week, |weeks| weeks[0]),
+            _ => c.start_week,
         };
-        if first_week > last_week {
+        if first_week > c.end_week {
             skipped += 1;
             continue;
         }
@@ -389,7 +380,7 @@ pub fn calendar_file(
                     + chrono::Duration::weeks((first_week - 1) as i64)
                     + chrono::Duration::days((c.day - 1) as i64),
                 start
-                    + chrono::Duration::weeks((last_week - 1) as i64)
+                    + chrono::Duration::weeks((c.end_week - 1) as i64)
                     + chrono::Duration::days((c.day - 1) as i64),
             ),
         };
@@ -459,14 +450,6 @@ pub fn calendar_file(
         } else {
             sb.push_str(&format!("RRULE:FREQ=WEEKLY{interval}{until}\n"));
         }
-        if let Some(weeks) = explicit {
-            for week in first_week..last_week {
-                if weeks.binary_search(&week).is_err() {
-                    let date = start_date + chrono::Duration::weeks(i64::from(week - first_week));
-                    sb.push_str(&format!("EXDATE:{}T{start_time}\n", date.format("%Y%m%d")));
-                }
-            }
-        }
         sb.push_str(&format!("SUMMARY:{}\n", escape_ics(&c.course_name)));
         if !kotlin_is_blank(&c.room) {
             sb.push_str(&format!("LOCATION:{}\n", escape_ics(&c.room)));
@@ -524,7 +507,64 @@ mod calendar_tests {
         Utc.with_ymd_and_hms(2026, 9, 1, 0, 0, 0).unwrap()
     }
     #[test]
-    fn explicit_weeks_limit_both_ends_and_exclude_internal_gaps() {
+    fn contiguous_weekly_type0_exports_every_week() {
+        let c = Course {
+            week_type: 0,
+            end_week: 4,
+            day: 5,
+            ..course()
+        };
+        let file = calendar_file(&table(), &[c], &[], now).unwrap();
+        assert_eq!(
+            file.content.split('\n').skip(6).collect::<Vec<_>>(),
+            [
+                "BEGIN:VEVENT",
+                "UID:7-65@sleepy",
+                "DTSTAMP:20260901T0000ZZ",
+                "DTSTART:20260911T100000",
+                "DTEND:20260911T110000",
+                "RRULE:FREQ=WEEKLY;BYDAY=FR;UNTIL=20261002T235959Z",
+                "SUMMARY:A",
+                "DESCRIPTION:第1 - 1节",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        );
+    }
+    #[test]
+    fn single_week_type1_shifts_to_next_odd_week_and_sets_interval() {
+        let c = Course {
+            week_type: 1,
+            start_week: 2,
+            end_week: 7,
+            day: 3,
+            start_node: 4,
+            ..course()
+        };
+        let file = calendar_file(&table(), &[c], &[], now).unwrap();
+        assert_eq!(
+            file.content.split('\n').skip(6).collect::<Vec<_>>(),
+            [
+                "BEGIN:VEVENT",
+                "UID:7-65@sleepy",
+                "DTSTAMP:20260901T0000ZZ",
+                "DTSTART:20260923T080000",
+                "DTEND:20260923T090000",
+                "RRULE:FREQ=WEEKLY;BYDAY=WE;INTERVAL=2;UNTIL=20261021T235959Z",
+                "SUMMARY:A",
+                "DESCRIPTION:第4 - 4节",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        );
+    }
+    /// 安卓 exportIcs(:132-138) 的 when(c.type) 只特判 1/2, type=3(显式周集)落在
+    /// else 分支直接取 c.startWeek/c.endWeek, 全程未读 selectedWeeks —— 哪怕其中有
+    /// 不连续的缺口周, 导出仍按起止整段输出, 不排除缺口周、不写 EXDATE。
+    #[test]
+    fn discontiguous_selected_weeks_are_ignored_and_full_range_is_exported() {
         let c = Course {
             week_type: 3,
             selected_weeks: "4,2,2,6".into(),
@@ -543,10 +583,9 @@ mod calendar_tests {
                 "BEGIN:VEVENT",
                 "UID:7-65@sleepy",
                 "DTSTAMP:20260901T0000ZZ",
-                "DTSTART:20260914T100000",
-                "DTEND:20260914T110000",
-                "RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20260928T235959Z",
-                "EXDATE:20260921T100000",
+                "DTSTART:20260907T100000",
+                "DTEND:20260907T110000",
+                "RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20261005T235959Z",
                 "SUMMARY:A",
                 "DESCRIPTION:第1 - 1节",
                 "END:VEVENT",
