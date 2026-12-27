@@ -245,3 +245,23 @@ PR 31（`fix/parity-v09-locale`）本轮核实时运行 [52117845415](https://gi
 - PR 34（`fix/parity-jw-parser-2`）：另有线程在改，且包含临时诊断提交，本轮按要求不处理。
 
 本轮五个来源 PR 的 golden 作业均已各自通过，说明没有画面变化，基线总数本轮未变，仍为 174 张。
+
+### 2026 年 12 月 28 日本轮并入（int/wave8：PR 46、PR 45、PR 43、PR 41、PR 48）
+
+本轮在新建的汇总分支 `int/wave8`（从 `origin/feat/desktop-port` 的 `c6029dc` 切出）上，先用 `gh pr checks` 逐一核实各草稿 PR 当前的线上结论（PR 48 核实时仍在跑，已用 `--watch` 等到结束），再按顺序合并全绿的五个，均为普通合并提交（`--no-ff`），保留原提交；合并过程均为自动合并，无冲突需要人工取舍。
+
+| 批次 | 来源 PR | 合并提交 | 该 PR 线上运行 | 结果 |
+| --- | --- | --- | --- | --- |
+| 教务解析器裁决恢复（北交大旧版、eams5 宽松解码、华政脚本诊断标签等） | PR 46（`fix/parity-jw-parser-3`） | `420b513` | [52155873844](https://github.com/lingion/sleepy-desktop/actions/runs/52155873844) | 八项通过 |
+| 苏州大学作息对齐 | PR 45（`fix/parity-suda-align`） | `1d55cca` | [52155568315](https://github.com/lingion/sleepy-desktop/actions/runs/52155568315) | 八项通过 |
+| 教务登录桥接脚本 | PR 43（`feat/jw-bridge-a`） | `53db131` | [52154651258](https://github.com/lingion/sleepy-desktop/actions/runs/52154651258) | 八项通过 |
+| 学校目录与拼音搜索 | PR 41（`feat/parity-school-catalog`） | `23b1beb` | [52148811369](https://github.com/lingion/sleepy-desktop/actions/runs/52148811369) | 八项通过 |
+| 新疆大学单块回退裁剪修复 | PR 48（`fix/parity-xju-trim`） | `10ef673` | [52158233523](https://github.com/lingion/sleepy-desktop/actions/runs/52158233523) | 八项通过 |
+
+PR 46 合入后核查：已用 `git grep` 在汇总分支上确认 `crates/sleepy-jw/src/parsers/undergrad_legacy.rs` 中的 `parse_bjtu_legacy`（北交大旧版解析）、`crates/sleepy-jw/src/parsers/eams5.rs` 中对 `c::lenient_json` 的调用（eams5 宽松解码）、`crates/sleepy-jw/src/ecupl/script.rs` 中的 `ecupl-script:*` 诊断标签（华政脚本诊断标签）均确实出现在汇总分支上，三项全部确认。
+
+本轮未并入及原因：
+
+- PR 44、PR 47：另有线程还在改，本轮按要求不处理。
+
+本轮五个来源 PR 的 golden 作业均已各自通过，说明没有画面变化，基线总数本轮未变，仍为 174 张。
