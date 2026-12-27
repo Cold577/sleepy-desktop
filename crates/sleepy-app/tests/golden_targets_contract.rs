@@ -288,8 +288,8 @@ fn scene_source_groups_p1_disabled_and_p0_count_matches() {
     }
     let total = golden_targets().len();
     assert_eq!(
-        total, 172,
-        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 组件8 + 选择器8 + 课表头变体4 + 分段切换器4 + 下拉组件8"
+        total, 174,
+        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 组件8 + 选择器8 + 课表头变体4 + 分段切换器4 + 下拉组件8 + 小组件编辑页2"
     );
     // Cards / 导入预览 / 设置子页 P1 未接线, 不得出现在目标 id。
     for t in golden_targets() {
@@ -471,7 +471,13 @@ fn component_scenes_cover_accordion_and_shell_in_four_themes() {
     let all = golden_targets();
     let components: Vec<&targets::GoldenTarget> = all
         .iter()
-        .filter(|t| t.family == GoldenFamily::Component && t.component_family.is_some())
+        .filter(|t| {
+            t.family == GoldenFamily::Component
+                && matches!(
+                    t.component_family,
+                    Some(ComponentFamily::ExpandableCard | ComponentFamily::SubpageShell)
+                )
+        })
         .collect();
     let mut expected = BTreeSet::new();
     for component in [
@@ -504,4 +510,20 @@ fn component_scenes_cover_accordion_and_shell_in_four_themes() {
             assert!(t.component_family.is_none(), "{}", t.id);
         }
     }
+}
+
+#[test]
+fn widget_edit_has_light_and_dark_scenes() {
+    let scenes: BTreeSet<_> = golden_targets()
+        .into_iter()
+        .filter(|target| target.component_family == Some(targets::ComponentFamily::WidgetEdit))
+        .map(|target| (target.id, target.width, target.height))
+        .collect();
+    assert_eq!(
+        scenes,
+        BTreeSet::from([
+            ("component/widget_edit/classic_light.png", 480, 760),
+            ("component/widget_edit/classic_dark.png", 480, 760),
+        ])
+    );
 }

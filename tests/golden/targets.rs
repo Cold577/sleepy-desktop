@@ -82,6 +82,7 @@ impl ComponentForm {
 pub enum ComponentFamily {
     ExpandableCard,
     SubpageShell,
+    WidgetEdit,
 }
 
 impl ComponentFamily {
@@ -89,6 +90,7 @@ impl ComponentFamily {
         match self {
             ComponentFamily::ExpandableCard => "expandable_card",
             ComponentFamily::SubpageShell => "subpage_shell",
+            ComponentFamily::WidgetEdit => "widget_edit",
         }
     }
 }
@@ -674,6 +676,7 @@ fn component_family_from_id(id: &str) -> ComponentFamily {
     match id {
         "expandable_card" => ComponentFamily::ExpandableCard,
         "subpage_shell" => ComponentFamily::SubpageShell,
+        "widget_edit" => ComponentFamily::WidgetEdit,
         other => panic!("scenes.json 未知 component: {other}"),
     }
 }
@@ -1224,6 +1227,38 @@ fn paint_component_frame(
                     "mine_general",
                     &mut state,
                 );
+            }
+            ComponentFamily::WidgetEdit => {
+                use sleepy_app::screens::widgets::edit::{
+                    build_edit_sections, build_edit_state, EditReloadInputs,
+                };
+                use sleepy_core::prefs::store::{AppPrefs, JsonFilePrefs};
+                let state = build_edit_state(&EditReloadInputs {
+                    widget_id: 2,
+                    tables: vec![(7, "秋季课表".to_owned())],
+                    course_counts: [(7, 2)].into(),
+                    raw_binding: Some(7),
+                    prefs: AppPrefs::new(JsonFilePrefs::in_memory()),
+                    scroll_raw: Default::default(),
+                    compact_raw: Default::default(),
+                    wide_raw: Default::default(),
+                    appearance_raw: Default::default(),
+                    receiver_class_name: Some("WeekListSmallWidgetReceiver".to_owned()),
+                    configure_class_name: None,
+                });
+                let sections = build_edit_sections(state.receiver_simple_name.as_deref());
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let _ = ui.button("←");
+                    use sleepy_app::theme::type_scale::{text_format, TypeToken};
+                    let mut format = text_format(TypeToken::TitleLarge);
+                    format.color = scheme.on_background;
+                    ui.label(egui::text::LayoutJob::single_section(
+                        sleepy_app::render::strings::resolve_string("widget_edit_title"),
+                        format,
+                    ));
+                });
+                sleepy_app::screens::widgets::ui::show_edit_page(ui, scheme, &state, &sections);
             }
             ComponentFamily::SubpageShell => {
                 sleepy_app::render::subpage_shell::paint_subpage_shell(
