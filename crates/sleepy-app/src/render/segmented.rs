@@ -585,7 +585,7 @@ pub fn show_segmented_at<T: Clone + PartialEq>(
         SegmentMetrics::classic()
     };
 
-    let id = Id::new(("sleepy_segmented", id_salt.hash_u64()));
+    let id = Id::unique(("sleepy_segmented", id_salt.hash_u64()));
     let (seat, _bg_response) =
         ui.allocate_exact_size(Vec2::new(width, metrics.height), Sense::hover());
 
@@ -673,7 +673,7 @@ fn paint_segment_label(
     } else {
         colors.unselected_content
     };
-    label_job.append(&option.label, 0.0, label_format);
+    label_job.append(&option.label, 0.0, label_format.clone());
     let label_galley = ui.painter().layout_job(label_job);
 
     let badge_galley = option.badge.as_ref().map(|text| {
@@ -783,14 +783,14 @@ fn paint_char_colored_label(
 }
 
 /// 把任意 `Hash` 值收口成一个 `u64`,供 egui `Id` 复合构造使用
-/// (`Id::new` 本身也只要求 `Hash`,这里只是避免在调用方裸写哈希代码)。
+/// (`Id::unique` 本身也只要求 `Hash`,这里只是避免在调用方裸写哈希代码)。
 trait HashU64 {
     fn hash_u64(&self) -> u64;
 }
 
 impl<H: std::hash::Hash> HashU64 for H {
     fn hash_u64(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
+        use std::hash::Hasher;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.hash(&mut hasher);
         hasher.finish()
