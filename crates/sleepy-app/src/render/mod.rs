@@ -17,6 +17,7 @@ pub mod measure;
 pub mod nav;
 pub mod pages;
 pub mod peek;
+pub mod period_edit;
 pub mod return_scope;
 pub mod school_select;
 pub mod sdf_direction;
