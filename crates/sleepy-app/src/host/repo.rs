@@ -1142,14 +1142,14 @@ impl<S: PrefsStore, F: Fn() -> i64 + Clone> ScheduleImportStore for Repo<S, F> {
     where
         Self: Sized,
     {
-        self.tx_depth += 1;
-        let depth = self.tx_depth;
+        let depth = self.tx_depth + 1;
         let begin = if depth == 1 {
             "BEGIN IMMEDIATE".to_string()
         } else {
             format!("SAVEPOINT repo_sp_{depth}")
         };
         self.conn.execute_batch(&begin).map_err(|e| e.to_string())?;
+        self.tx_depth = depth;
         let result = block(self);
         let finish = match &result {
             Ok(_) if depth == 1 => "COMMIT".to_string(),

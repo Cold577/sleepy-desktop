@@ -331,6 +331,23 @@ fn import_new_table_second_table_not_default() {
 }
 
 #[test]
+fn failed_begin_keeps_retries_at_root_depth() {
+    let mut r = repo();
+    r.connection().execute_batch("BEGIN").unwrap();
+    for _ in 0..2 {
+        // A leaked depth would allow a SAVEPOINT inside this unrelated transaction.
+        assert!(r.atomic(|_| Ok(())).is_err());
+    }
+    r.connection().execute_batch("ROLLBACK").unwrap();
+    r.atomic(|outer| {
+        assert!(!outer.connection().is_autocommit());
+        outer.atomic(|_| Ok(()))
+    })
+    .unwrap();
+    assert!(r.connection().is_autocommit());
+}
+
+#[test]
 fn atomic_rollback_restores_db_rows() {
     let mut r = repo();
     let a = r.insert_table(table("甲", 100, false)).unwrap();
