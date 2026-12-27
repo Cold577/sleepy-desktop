@@ -547,6 +547,17 @@ pub fn data_source_line(state: DataSourceUiState) -> DataSourceLine {
     }
 }
 
+/// 调休说明卡内课表切换下拉回显 (:379 activeTableId!=null && tables.size>1 时显示;
+/// 选项文案即表名 `schedule_switch_table`)。按 id 匹配当前课表名, 供绘制层回显
+/// 当前选中项; 未匹配到(课表已被删除等边界)时回落 None, 绘制层不展示选中态。
+pub fn active_table_name(tables: &[(i64, String)], active_table_id: Option<i64>) -> Option<&str> {
+    let id = active_table_id?;
+    tables
+        .iter()
+        .find(|(table_id, _)| *table_id == id)
+        .map(|(_, name)| name.as_str())
+}
+
 #[cfg(test)]
 mod data_source_and_year_tests {
     use super::*;
@@ -595,5 +606,27 @@ mod data_source_and_year_tests {
             data_source_line(DataSourceUiState::Loaded),
             DataSourceLine::None
         );
+    }
+}
+
+#[cfg(test)]
+mod makeup_table_dropdown_tests {
+    use super::active_table_name;
+
+    #[test]
+    fn active_table_name_matches_by_id() {
+        let tables = vec![
+            (1_i64, "高一(上)".to_string()),
+            (2_i64, "高一(下)".to_string()),
+        ];
+        assert_eq!(active_table_name(&tables, Some(2)), Some("高一(下)"));
+    }
+
+    #[test]
+    fn active_table_name_none_when_no_active_or_unmatched() {
+        let tables = vec![(1_i64, "高一(上)".to_string())];
+        assert_eq!(active_table_name(&tables, None), None);
+        assert_eq!(active_table_name(&tables, Some(99)), None);
+        assert_eq!(active_table_name(&[], Some(1)), None);
     }
 }
