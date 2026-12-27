@@ -1677,6 +1677,7 @@ mod general_language_tests {
     use super::*;
     use crate::render::choice_menu::ChoiceSession;
     use crate::screens::mine::settings::layout::SettingsStyle;
+    use crate::theme::fonts::install_fonts;
     use egui::{Event, Modifiers, PointerButton, RawInput, Shape};
 
     fn scheme() -> WakeUpColorScheme {
@@ -1689,6 +1690,7 @@ mod general_language_tests {
     #[test]
     fn open_menu_pick_returns_selected_code_and_closes_session() {
         let ctx = egui::Context::default();
+        install_fonts(&ctx);
         let s = scheme();
         let style = SettingsStyle::resolve(false, false);
         let base = RawInput {
@@ -1768,6 +1770,7 @@ mod general_language_tests {
     #[test]
     fn closed_menu_click_opens_without_selecting() {
         let ctx = egui::Context::default();
+        install_fonts(&ctx);
         let s = scheme();
         let style = SettingsStyle::resolve(false, false);
         let base = RawInput {
