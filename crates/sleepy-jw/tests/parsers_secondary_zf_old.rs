@@ -453,9 +453,9 @@ fn f6_table6_three_field_property_aborts_both_registry_routes() {
         let exception = output
             .exception
             .unwrap_or_else(|| panic!("{ty} Table6 exception"));
-        assert!(
-            exception.starts_with("IndexOutOfBoundsException:"),
-            "{ty}: {exception}"
+        assert_eq!(
+            exception, "IndexOutOfBoundsException: Index 4 out of bounds for length 3",
+            "{ty}"
         );
         assert!(output.courses.is_empty(), "{ty} 异常终止须丢弃已积累课程");
     }

@@ -9,6 +9,19 @@ use indexmap::IndexMap;
 use crate::catalog::FACTORY_KEYS;
 use crate::course::Course;
 
+// JwParserRegistry.kt:297 的 take(60) 只计算消息正文。边界切断代理对时
+// 用替换字符表示 Rust String 无法保存的孤立代理单元。
+fn brief_message(message: &str) -> String {
+    String::from_utf16_lossy(&message.encode_utf16().take(60).collect::<Vec<_>>())
+}
+
+fn zf_exception(message: &str) -> String {
+    match message.split_once(": ") {
+        Some((class, body)) => format!("{class}: {}", brief_message(body)),
+        None => brief_message(message),
+    }
+}
+
 /// ParserAttempt(JwParserRegistry.kt:10-17)。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParserAttempt {
@@ -315,7 +328,7 @@ fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
                 exception: None,
             },
             Err(message) => {
-                let brief: String = message.chars().take(60).collect();
+                let brief = zf_exception(&message);
                 ParserOutput {
                     courses: Vec::new(),
                     confidence: crate::parsers::zf_class::confidence(html),
@@ -336,7 +349,7 @@ fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
                 exception: None,
             },
             Err(message) => {
-                let brief: String = message.chars().take(60).collect();
+                let brief = brief_message(&message);
                 ParserOutput {
                     courses: Vec::new(),
                     confidence: crate::parsers::qz_app::confidence(html),
@@ -398,7 +411,7 @@ fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
                 exception: None,
             },
             Err(message) => {
-                let brief: String = message.chars().take(60).collect();
+                let brief = brief_message(&message);
                 ParserOutput {
                     courses: Vec::new(),
                     confidence: crate::parsers::kingo::confidence(html),
@@ -490,19 +503,7 @@ fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
                     exception: None,
                 },
                 Err(message) => {
-                    // host-followup 修复轮 P3-7: 基线 JwImportViewModel:294
-                    // "${simpleName}: ${e.message?.take(60)}" — take(60) 只作用
-                    // message 本体, class 前缀不计入窗口。old_zf Err 消息形如
-                    // "IndexOutOfBoundsException: Index 4 out of bounds for
-                    // length 3"(61 字符), 对整串 take(60) 会丢尾; 先剥前缀,
-                    // message take(60) 后再拼回。
-                    let (class, body) = message.split_once(": ").unwrap_or(("", message.as_str()));
-                    let brief: String = body.chars().take(60).collect();
-                    let exception = if class.is_empty() {
-                        brief
-                    } else {
-                        format!("{class}: {brief}")
-                    };
+                    let exception = zf_exception(&message);
                     ParserOutput {
                         courses: Vec::new(),
                         confidence: crate::parsers::old_zf::confidence(html),
@@ -535,7 +536,7 @@ fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
                 exception: None,
             },
             Err(message) => {
-                let brief: String = message.chars().take(60).collect();
+                let brief = brief_message(&message);
                 ParserOutput {
                     courses: Vec::new(),
                     confidence: crate::parsers::cf_new::confidence(html),
@@ -621,7 +622,7 @@ fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
                 exception: None,
             },
             Err(message) => {
-                let brief: String = message.chars().take(60).collect();
+                let brief = brief_message(&message);
                 ParserOutput {
                     courses: Vec::new(),
                     confidence: crate::parsers::jz::confidence(html),
@@ -644,7 +645,7 @@ fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
                     exception: None,
                 },
                 Err(message) => {
-                    let brief: String = message.chars().take(60).collect();
+                    let brief = brief_message(&message);
                     let class = if ty == "swjtu_post" {
                         "IllegalStateException"
                     } else {
@@ -1748,6 +1749,19 @@ pub fn select_best(html: &str, declared_type: Option<&str>) -> (Vec<Course>, Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exception_body_uses_sixty_utf16_units() {
+        let prefix = "课".repeat(58);
+        assert_eq!(
+            brief_message(&format!("{prefix}𠮷末")),
+            format!("{prefix}𠮷")
+        );
+        assert_eq!(
+            zf_exception(&format!("Error: {prefix}甲𠮷末")),
+            format!("Error: {prefix}甲�")
+        );
+    }
 
     #[test]
     fn unknown_priority_defaults_to_999_and_exact_ties_keep_first() {
