@@ -67,6 +67,16 @@ pub(crate) fn paint_import_entry(
             app.create_table_and_edit();
         }
     }
+    // C05a: import_jw 行(:415-424) → 选校页(SchoolSelectScreen 对位),
+    // 选中学校后在 route_seam::school_select 回填 import_text/import_school
+    // 并自己 pop 回本页, 复用既有 ParseText 链路, 本处只负责开页。
+    if action
+        == Some(sleepy_app::render::import::EntryPaintAction::Row(
+            sleepy_app::screens::import::entry::EntryKind::JwDirect,
+        ))
+    {
+        app.push_subpage(crate::Subpage::SchoolSelect);
+    }
     show_draft_box(ui, scheme, &app.draft_box, |_| String::new());
     // u11r: 预览三路弹窗 + 勾选界面(基线 :598-764 分支序)。
     app.paint_import_dialogs(ui, scheme);
