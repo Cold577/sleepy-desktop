@@ -263,6 +263,7 @@ enum Subpage {
     ImportEntry,
     EditTable,
     WidgetManagement,
+    WidgetEdit(i32),
     WidgetGallery,
     /// course-edit 批: AddCourseScreen 整页(编辑既有课/新建课/单次课简版)。
     CourseEdit,
@@ -517,6 +518,7 @@ struct ShellApp {
     float_widgets: sleepy_app::host::float_runtime::FloatWidgetRuntime,
     /// D5: 桌面小窗设置三键(置顶/穿透/锁定位)宿主 raw 存储(settings 单点键式)。
     float_widget_settings: HashMap<String, bool>,
+    widget_edits: route_seam::widget_edit::WidgetEdits,
     gallery_interaction: GalleryInteraction,
     // P2-8: 浮卡归位动画宿主循环(screens-1 §7 F1)。真实长按/拖拽
     // 手势输入平台面归 host-runtime 批(修复报告记档); 本批接通
@@ -774,6 +776,7 @@ impl ShellApp {
             gallery_expanded: None,
             float_widgets: sleepy_app::host::float_runtime::FloatWidgetRuntime::new(),
             float_widget_settings: HashMap::new(),
+            widget_edits: Default::default(),
             gallery_interaction: GalleryInteraction::default(),
             float_state: CourseFloatState::default(),
             float_return: FloatReturnHost::new(),
@@ -2404,6 +2407,11 @@ impl ShellApp {
         if self.host.session().route() != sleepy_app::shell::tabs::ShellRoute::Subpage {
             return false;
         }
+        if matches!(self.subpages.last(), Some(Subpage::WidgetEdit(_)))
+            && self.widget_edits.cancel_confirmation()
+        {
+            return true;
+        }
         if self.subpages.last() == Some(&Subpage::EditTable) {
             self.handle_edit_table_back();
         } else {
@@ -3475,7 +3483,11 @@ impl ShellApp {
         scheme: &WakeUpColorScheme,
         settings_style: SettingsStyle,
     ) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        let scroll = match page {
+            Subpage::WidgetEdit(id) => egui::ScrollArea::vertical().id_salt(("widget_edit", id)),
+            _ => egui::ScrollArea::vertical(),
+        };
+        scroll.show(ui, |ui| {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 // app-closeout 义务 8d: 子页返回键 contentDescription=back
@@ -3497,17 +3509,27 @@ impl ShellApp {
                 }
                 styled_label(
                     ui,
-                    subpage_title(page),
+                    &sleepy_app::render::strings::resolve_string_locale(
+                        subpage_title(page),
+                        &self.repo.prefs().get_language(),
+                    ),
                     TypeToken::TitleLarge,
                     scheme.on_background,
                 );
+                if page == Subpage::WidgetManagement {
+                    let action = sleepy_app::screens::widgets::ui::management_add_button(ui);
+                    route_seam::widget_management::dispatch(self, action);
+                }
             });
-            ui.add_space(8.0);
+            if !matches!(page, Subpage::WidgetEdit(_)) {
+                ui.add_space(8.0);
+            }
             match page {
                 Subpage::Mine(route) => self.paint_mine_route(ui, route, scheme, settings_style),
                 Subpage::ImportEntry => self.paint_import_entry(ui, scheme),
                 Subpage::EditTable => route_seam::edit_table::paint(self, ui, scheme),
                 Subpage::WidgetManagement => route_seam::widget_management::paint(self, ui, scheme),
+                Subpage::WidgetEdit(id) => route_seam::widget_edit::paint(self, ui, scheme, id),
                 Subpage::WidgetGallery => self.paint_widget_gallery(ui, scheme),
                 Subpage::CourseEdit => self.paint_course_edit(ui, scheme),
                 Subpage::SchoolSelect => route_seam::school_select::paint(self, ui, scheme),
@@ -4821,8 +4843,9 @@ impl ShellApp {
             // 各族 loadDataSync): targetWeek 解析 / 调休投影 / 作息水合 /
             // NEAREST_BUSY_DAY 锚 targetDate / 取色(色感开关 + 持久 hue)。
             let tables = self.repo.get_all_tables();
-            let table = request
-                .binding_table_id
+            let table = self
+                .widget_edits
+                .binding(&instance)
                 .and_then(|tid| tables.iter().find(|t| t.id == tid).cloned())
                 .or_else(|| self.pipeline.current_table().cloned());
             let courses: Vec<sleepy_core::model::Course> = table
@@ -4864,7 +4887,13 @@ impl ShellApp {
                         sleepy_app::widgets::instance_data::assemble_widget_forms(&source, now_dt);
                     forms.today.is_dark = dark;
                     forms.week.is_dark = dark;
-                    forms.week.compact_window = forms.week.days.clone();
+                    self.widget_edits.apply_to_forms(
+                        &instance,
+                        &source,
+                        &mut forms,
+                        today,
+                        self.repo.prefs(),
+                    );
                     forms.two_day.is_dark = dark;
                     (forms.today, forms.two_day, forms.week, resolved)
                 }
@@ -4975,6 +5004,7 @@ impl ShellApp {
                 &mut self.float_widget_settings,
                 self.repo.prefs_mut(),
             );
+            self.widget_edits.remove(id);
             self.float_widgets.remove(id);
         }
     }
@@ -5185,7 +5215,8 @@ fn subpage_title(page: Subpage) -> &'static str {
         Subpage::Mine(MineRoute::About) => "关于",
         Subpage::ImportEntry => "导入课表/作息表",
         Subpage::EditTable => "编辑课表",
-        Subpage::WidgetManagement => "添加或管理桌面小组件",
+        Subpage::WidgetManagement => "widget_manage_title",
+        Subpage::WidgetEdit(_) => "widget_edit_title",
         Subpage::WidgetGallery => "添加小组件",
         // course-edit 批: 标题由编辑/新建态在页内决定, 栈标题取编辑课程口径。
         Subpage::CourseEdit => "编辑课程",

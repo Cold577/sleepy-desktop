@@ -1,6 +1,7 @@
-//! B00 路由接缝预埋: `Subpage::WidgetManagement` 分支体原样搬迁, 行为零变化。
+//! 管理页按实例编号打开编辑页，画廊仍走独立子页。
 use crate::{ShellApp, Subpage};
-use sleepy_app::screens::widgets::ui::show_management_page;
+use sleepy_app::screens::widgets::management::ManagementAction;
+use sleepy_app::screens::widgets::ui::show_management_rows;
 use sleepy_app::theme::palette::WakeUpColorScheme;
 
 pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
@@ -20,7 +21,7 @@ pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorS
                 .instances()
                 .iter()
                 .find(|i| i.widget_id == id)
-                .and_then(|i| i.request.binding_table_id)
+                .and_then(|i| app.widget_edits.binding(i))
         },
         |table_id| {
             app.pipeline
@@ -30,8 +31,13 @@ pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorS
                 .map(|t| t.name.clone())
         },
     );
-    let action = show_management_page(ui, scheme, items);
-    if action == sleepy_app::screens::widgets::management::ManagementAction::OpenGallery {
-        app.push_subpage(Subpage::WidgetGallery);
+    dispatch(app, show_management_rows(ui, scheme, items));
+}
+
+pub(crate) fn dispatch(app: &mut ShellApp, action: ManagementAction) {
+    match action {
+        ManagementAction::None => {}
+        ManagementAction::OpenGallery => app.push_subpage(Subpage::WidgetGallery),
+        ManagementAction::OpenEdit(id) => super::widget_edit::open(app, id),
     }
 }
