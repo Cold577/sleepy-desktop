@@ -246,6 +246,25 @@ PR 31（`fix/parity-v09-locale`）本轮核实时运行 [52117845415](https://gi
 
 本轮五个来源 PR 的 golden 作业均已各自通过，说明没有画面变化，基线总数本轮未变，仍为 174 张。
 
+### 2026 年 12 月 28 日本轮并入（int/wave9：PR 44、PR 47、PR 50、PR 51、PR 52、PR 53）
+
+本轮在新建的汇总分支 `int/wave9`（从 `origin/feat/desktop-port` 的 `d0eafe8` 切出）上，先用 `gh pr checks` 逐一核实各草稿 PR 当前的线上结论（均为八项通过），再按顺序合并，均为普通合并提交（`--no-ff`），保留原提交；合并过程均为自动合并，无冲突需要人工取舍。
+
+| 批次 | 来源 PR | 合并提交 | 该 PR 线上运行 | 结果 |
+| --- | --- | --- | --- | --- |
+| 教务直连选校页界面 | PR 44（`feat/parity-school-select-ui`） | `cd095dd` | [52156954715](https://github.com/lingion/sleepy-desktop/actions/runs/52156954715) | 八项通过 |
+| JwFetchSession 常驻桥三事件分流与脚本汇总 | PR 47（`feat/jw-bridge-c`） | `3ecaea7` | [52157022278](https://github.com/lingion/sleepy-desktop/actions/runs/52157022278) | 八项通过 |
+| 浮起态网格半透明遮罩绘制(G07-059) | PR 50（`feat/parity-float-scrim`） | `d7080de` | [52160885838](https://github.com/lingion/sleepy-desktop/actions/runs/52160885838) | 八项通过 |
+| 节假日设置页年份翻页卡与数据源卡 | PR 51（`feat/parity-holiday-settings`） | `efd4284` | [52164196856](https://github.com/lingion/sleepy-desktop/actions/runs/52164196856) | 八项通过 |
+| 时段卡与智慧作息首节起止接入 TimePickerField 24 小时表盘 | PR 52（`feat/parity-time-picker`） | `661dac9` | [52164656958](https://github.com/lingion/sleepy-desktop/actions/runs/52164656958) | 八项通过 |
+| 关于页顶应用名版本块与更新/作者卡按钮(G10-001/004/007) | PR 53（`feat/parity-about-page`） | `1eba4bc` | [52164687860](https://github.com/lingion/sleepy-desktop/actions/runs/52164687860) | 八项通过 |
+
+PR 50 随附在 `tests/golden/scenes.json` 新增一个场景 `float_lift_scrim`，但其 `enabled` 字段为 `false`（占位，尚未接线渲染循环），不产生新的截图，不计入基线张数。
+
+本轮未并入及原因：无，六个草稿 PR 全部并入。
+
+本轮六个来源 PR 的 golden 作业均已各自通过，说明没有画面变化，基线总数本轮未变，仍为 174 张。
+
 ### 2026 年 12 月 28 日本轮并入（int/wave8：PR 46、PR 45、PR 43、PR 41、PR 48）
 
 本轮在新建的汇总分支 `int/wave8`（从 `origin/feat/desktop-port` 的 `c6029dc` 切出）上，先用 `gh pr checks` 逐一核实各草稿 PR 当前的线上结论（PR 48 核实时仍在跑，已用 `--watch` 等到结束），再按顺序合并全绿的五个，均为普通合并提交（`--no-ff`），保留原提交；合并过程均为自动合并，无冲突需要人工取舍。
