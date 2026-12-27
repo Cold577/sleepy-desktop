@@ -108,6 +108,14 @@ fn decode_trims_and_drops_invalid_entries() {
     assert_eq!(decode_selected_weeks("abc,-3,0"), None, "无有效项 → null");
 }
 
+#[test]
+fn decode_preserves_first_occurrence_order_not_sorted() {
+    // CourseEntity.kt:199-204, Kotlin toSet() 是 LinkedHashSet: 保留迭代顺序而非排序。
+    // G14C-076: 桌面不得额外升序排序, 乱序重复输入的原始顺序必须保留。
+    let set = decode_selected_weeks("9,3,9,1,3").unwrap();
+    assert_eq!(set, vec![9, 3, 1], "应按首次出现顺序去重, 不排序");
+}
+
 // ---- inWeek: 钳制 + 显式周集优先 ----
 
 #[test]

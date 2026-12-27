@@ -216,18 +216,20 @@ pub fn encode_selected_weeks(weeks: &[i32]) -> String {
         .join(",")
 }
 
-/// 解码存储串为周集合(升序去重); 空或无有效项 → None(CourseEntity.kt:199-204)。
-/// 逐项 trim 后按 Kotlin toIntOrNull 严格解析, w>0 才收。
+/// 解码存储串为周集合(按首次出现顺序去重); 空或无有效项 → None(CourseEntity.kt:199-204)。
+/// 逐项 trim 后按 Kotlin toIntOrNull 严格解析, w>0 才收。Kotlin `toSet()` 是
+/// LinkedHashSet, 保留迭代顺序而非排序; 桌面不得额外升序排序(乱序重复输入的原始
+/// 顺序必须保留, G14C-076)。
 pub fn decode_selected_weeks(raw: &str) -> Option<Vec<i32>> {
     if raw.trim().is_empty() {
         return None;
     }
-    let mut set: Vec<i32> = raw
+    let mut seen = std::collections::HashSet::new();
+    let set: Vec<i32> = raw
         .split(',')
         .filter_map(|part| crate::format::kotlin_to_int(part.trim()).filter(|w| *w > 0))
+        .filter(|w| seen.insert(*w))
         .collect();
-    set.sort_unstable();
-    set.dedup();
     if set.is_empty() {
         None
     } else {
