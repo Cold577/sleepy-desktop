@@ -31,6 +31,9 @@ use std::time::Duration;
 
 use wry::{PageLoadEvent, WebContext, WebView, WebViewBuilder};
 
+use crate::jw_login::bridge_script::{
+    parse_bridge_ipc_message, BridgeIpcMessage, SLEEPY_BRIDGE_INIT_JS,
+};
 use crate::jw_login::config::{
     should_inject_viewport, DESKTOP_USER_AGENT, DESKTOP_VIEWPORT_JS, VIEWPORT_REINJECT_DELAY_MS,
 };
@@ -318,6 +321,16 @@ pub enum LoginShellEvent {
     DownloadCompleted(String, Option<PathBuf>, bool),
     /// 多帧捕获 JSON 回传 (evaluate_script_with_callback 原文)。
     FrameSnapshot(String),
+    /// `__sleepyBridge.onWiseduResult(json)` 常驻桥回传 (M-071 批次 A;
+    /// 对位安卓 `WiseduBridge.onWiseduResult`, 任意时刻可达, 宿主状态机消费
+    /// 留给批次 C/D)。
+    WiseduResult(String),
+    /// `__sleepyBridge.onSgInteraction(json)` 常驻桥回传 (对位安卓
+    /// `WiseduBridge.onSgInteraction`)。
+    SgInteraction(String),
+    /// `__sleepyBridge.onSgInteractionAcknowledged(json)` 常驻桥回传 (对位安卓
+    /// `WiseduBridge.onSgInteractionAcknowledged`)。
+    SgInteractionAcknowledged(String),
 }
 
 /// wry 登录窗装配 + 创建。**唯一窗口创建点; 测试禁调用** (本机固件 panic,
@@ -413,6 +426,33 @@ pub fn open_login_webview<W: wry::raw_window_handle::HasWindowHandle>(
             move |url, path, success| {
                 if let Ok(mut sink) = events.lock() {
                     sink.push(LoginShellEvent::DownloadCompleted(url, path, success));
+                }
+            }
+        })
+        // M-071 批次 A: __sleepyBridge 常驻桥 — 安卓 addJavascriptInterface 的对位。
+        // 初始化脚本在 document_start 挂 window.__sleepyBridge, 页面任意时刻调用
+        // 其三个方法时经 window.ipc.postMessage 回投, with_ipc_handler 接住后只做
+        // 纯解析 + push 事件, 不碰 JwFetchRuntime (留给批次 C/D)。
+        .with_initialization_script(SLEEPY_BRIDGE_INIT_JS)
+        .with_ipc_handler({
+            let events = events.clone();
+            move |request: wry::http::Request<String>| {
+                let raw = request.into_body();
+                if let Some(message) = parse_bridge_ipc_message(&raw) {
+                    if let Ok(mut sink) = events.lock() {
+                        let event = match message {
+                            BridgeIpcMessage::WiseduResult(json) => {
+                                LoginShellEvent::WiseduResult(json)
+                            }
+                            BridgeIpcMessage::SgInteraction(json) => {
+                                LoginShellEvent::SgInteraction(json)
+                            }
+                            BridgeIpcMessage::SgInteractionAcknowledged(json) => {
+                                LoginShellEvent::SgInteractionAcknowledged(json)
+                            }
+                        };
+                        sink.push(event);
+                    }
                 }
             }
         });
