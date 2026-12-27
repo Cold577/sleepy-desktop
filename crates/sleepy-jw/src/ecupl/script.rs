@@ -377,3 +377,26 @@ pub fn confidence(source: &str) -> i32 {
         _ => 0,
     }
 }
+
+/// matchedFeatures(:166-175): 逐标记命中顺序固定, 时段数标注计数,
+/// 全无命中退回占位守卫标签。
+pub fn matched_features(source: &str) -> Vec<String> {
+    let mut hits = Vec::new();
+    if regex(RE_COURSE_TABLE).is_match(source).unwrap_or(false) {
+        hits.push("ecupl-script:r5-newCourseTable".to_string());
+    }
+    let time_pairs = regex(RE_TIME_PAIR).captures_iter(source).count();
+    if time_pairs >= 1 {
+        hits.push(format!("ecupl-script:r6-timePairs({time_pairs})"));
+    }
+    if regex(RE_NEW_ACTIVITY).is_match(source).unwrap_or(false) {
+        hits.push("ecupl-script:r7-newActivity".to_string());
+    }
+    if source.contains("<script") && source.contains("language=\"JavaScript\"") {
+        hits.push("ecupl-script:script-language-javascript".to_string());
+    }
+    if hits.is_empty() {
+        hits.push("guard:no-ecupl-script-markers".to_string());
+    }
+    hits
+}
