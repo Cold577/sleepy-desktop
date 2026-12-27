@@ -17,13 +17,13 @@ use sleepy_app::screens::schedule::float_drag::{
     apply_float_snap, commit_float_drop, drag_dimmed, edge_dwell_step, float_blur_radius_dp,
     float_edge_direction, float_edge_peek_alpha, float_edge_peek_corner_dp,
     float_edge_peek_origin_x, float_edge_peek_shrink, float_edge_peek_width_dp,
-    float_lift_placement, float_menu_layout, float_scroll_decision, project_float_drop,
-    record_drag_direction, scrim_alpha_for, should_compose_float_drag_page, CourseFloatState,
-    EdgeDwell, FloatCommitDecision, FloatGridContext, FloatLift, FloatMenuLayout, FloatRect,
-    FloatScrollViewport, PendingResizeOutcome, FLOAT_DRAG_DIM_ALPHA, FLOAT_EDGE_DWELL_MS,
-    FLOAT_EDGE_DWELL_STEP_MS, FLOAT_EDGE_SLOP_DP, FLOAT_EDGE_ZONE_DP, FLOAT_MENU_POPUP_OFFSET_DP,
-    FLOAT_PAGE_ANIM_MS, FLOAT_PAGE_EASING, FLOAT_PEEK_ENTER_SCALE, FLOAT_PEEK_FADE_START,
-    FLOAT_SNAP_ANIM_MS,
+    float_lift_placement, float_menu_layout, float_scrim_visible, float_scroll_decision,
+    project_float_drop, record_drag_direction, scrim_alpha_for, should_compose_float_drag_page,
+    CourseFloatState, EdgeDwell, FloatCommitDecision, FloatGridContext, FloatLift, FloatMenuLayout,
+    FloatRect, FloatScrollViewport, PendingResizeOutcome, FLOAT_DRAG_DIM_ALPHA,
+    FLOAT_EDGE_DWELL_MS, FLOAT_EDGE_DWELL_STEP_MS, FLOAT_EDGE_SLOP_DP, FLOAT_EDGE_ZONE_DP,
+    FLOAT_MENU_POPUP_OFFSET_DP, FLOAT_PAGE_ANIM_MS, FLOAT_PAGE_EASING, FLOAT_PEEK_ENTER_SCALE,
+    FLOAT_PEEK_FADE_START, FLOAT_SNAP_ANIM_MS,
 };
 use sleepy_app::screens::schedule::grid::GridGeometry;
 use sleepy_core::model::Course;
@@ -1186,4 +1186,34 @@ fn no_launch_without_pending_return_or_active_course() {
     let launch = state.return_animation_launch().unwrap();
     assert_eq!(1, launch.return_tick);
     assert_eq!(7, launch.course_id);
+}
+
+// ===== G07-059 浮起遮罩接线: float_scrim_visible 显隐判据 =====
+
+#[test]
+fn scrim_visible_when_active_not_dragging_same_week() {
+    let state = lifted_state();
+    assert!(!state.dragging);
+    assert_eq!(state.week, 1);
+    assert!(float_scrim_visible(&state, 1));
+}
+
+#[test]
+fn scrim_hidden_while_dragging() {
+    let mut state = lifted_state();
+    state.dragging = true;
+    assert!(!float_scrim_visible(&state, state.week));
+}
+
+#[test]
+fn scrim_hidden_on_other_week_page() {
+    let state = lifted_state();
+    assert!(!float_scrim_visible(&state, state.week + 1));
+}
+
+#[test]
+fn scrim_hidden_when_not_active() {
+    let state = CourseFloatState::default();
+    assert!(!state.active());
+    assert!(!float_scrim_visible(&state, state.week));
 }

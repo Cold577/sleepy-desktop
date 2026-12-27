@@ -342,6 +342,23 @@
       "blocked_by": "D4 Cards 网格视图渲染入口 (修复批 B)"
     },
     {
+      "id": "float_lift_scrim",
+      "batch": "P1",
+      "enabled": false,
+      "kind": "shell_tab",
+      "layouts": [
+        "dual_pane",
+        "single_pane"
+      ],
+      "themes": "all",
+      "tabs": [
+        "schedule"
+      ],
+      "fixture": "golden",
+      "note": "浮起但未拖拽时截屏, 核对网格区域遮罩是否变暗(G07-059 批次 2); 高斯模糊不随遮罩移植, 见 float_host::paint_float_scrim 文档注记",
+      "blocked_by": "main.rs 浮卡绘制接线点(2970-3010 行)本批禁改, paint_float_scrim 尚未挂上渲染循环"
+    },
+    {
       "id": "settings",
       "batch": "P1",
       "enabled": false,
