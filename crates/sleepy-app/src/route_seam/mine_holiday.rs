@@ -25,12 +25,12 @@ use sleepy_app::screens::mine::settings::holiday::{
 use sleepy_app::screens::mine::settings::layout::{group_corner_dp, SettingsStyle, CARD_GAP_DP};
 use sleepy_app::theme::palette::WakeUpColorScheme;
 
-fn year_id() -> egui::Id {
-    egui::Id::new("holiday_settings_year")
+fn year_id(ui: &egui::Ui) -> egui::Id {
+    ui.scope_id().with("holiday_settings_year")
 }
 
-fn loading_id() -> egui::Id {
-    egui::Id::new("holiday_settings_data_source_loading")
+fn loading_id(ui: &egui::Ui) -> egui::Id {
+    ui.scope_id().with("holiday_settings_data_source_loading")
 }
 
 /// 卡片外框 (SettingsLayout.groupShape)。
@@ -59,8 +59,9 @@ fn paint_year_pager(
                         year_prev_enabled(*year),
                         egui::Button::new("‹").frame(false),
                     );
+                    let prev_clicked = prev.clicked();
                     prev.on_hover_text(string("holiday_year_prev"));
-                    if prev.clicked() {
+                    if prev_clicked {
                         *year -= 1;
                     }
                     ui.add_space(16.0);
@@ -74,8 +75,9 @@ fn paint_year_pager(
                         year_next_enabled(*year),
                         egui::Button::new("›").frame(false),
                     );
+                    let next_clicked = next.clicked();
                     next.on_hover_text(string("holiday_year_next"));
-                    if next.clicked() {
+                    if next_clicked {
                         *year += 1;
                     }
                 });
@@ -150,7 +152,7 @@ fn paint_data_source_card(
 /// 数据源瞬时态机(无宿主网络通道前的占位): Loading 恒在下一帧回落 Loaded;
 /// 点刷新重新进入一帧 Loading(:524-555 行为形态, 非真实请求)。
 fn holiday_data_state(ui: &egui::Ui, refresh_requested: bool) -> DataSourceUiState {
-    let id = loading_id();
+    let id = loading_id(ui);
     let mut loading = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
     if refresh_requested {
         loading = true;
@@ -173,7 +175,7 @@ pub(crate) fn paint(
     let locale = app.repo.prefs().get_language();
     let string = |key: &str| resolve_string_locale(key, &locale);
     let default_year = app.data_now().date().year();
-    let year_id = year_id();
+    let year_id = year_id(ui);
     let mut year = ui
         .ctx()
         .data(|d| d.get_temp::<i32>(year_id))
@@ -188,7 +190,7 @@ pub(crate) fn paint(
         refresh_clicked = paint_data_source_card(ui, scheme, settings_style, &string, state);
     });
     if refresh_clicked {
-        ui.ctx().data_mut(|d| d.insert_temp(loading_id(), true));
+        ui.ctx().data_mut(|d| d.insert_temp(loading_id(ui), true));
     }
 
     ui.ctx().data_mut(|d| d.insert_temp(year_id, year));
