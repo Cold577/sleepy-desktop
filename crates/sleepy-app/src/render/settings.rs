@@ -881,7 +881,7 @@ pub fn show_general_page(
                 // resolve_string 单点解析(与 show_settings_row 内部 formatted_label
                 // 的解析口径一致), 语言展示名本身已是人读文本不必再解析。
                 let title_text = crate::render::strings::resolve_string(row.key);
-                let screen = ui.ctx().screen_rect();
+                let screen = ui.ctx().viewport_rect();
                 let viewport = ChoiceViewport::new(screen.width(), screen.height());
                 let was_open = language_menu.is_open();
                 let (field_response, item_hits): (egui::Response, Vec<(egui::Rect, String)>) =
@@ -949,7 +949,7 @@ pub fn show_general_page(
                     for (rect, id) in &item_hits {
                         let resp = ui.interact(
                             *rect,
-                            ui.id().with(("general_language_item", id.as_str())),
+                            ui.scope_id().with(("general_language_item", id.as_str())),
                             egui::Sense::click(),
                         );
                         if resp.clicked() {
