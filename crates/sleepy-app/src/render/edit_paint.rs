@@ -451,7 +451,7 @@ pub fn show_course_editor(
                                 crate::render::time_picker_field::time_field_with_dialog(
                                     ui,
                                     scheme,
-                                    egui::Id::new(("block_start_time", id)),
+                                    egui::Id::unique(("block_start_time", id)),
                                     &mut block.start_time,
                                     &resolve_string("start_time"),
                                     60.0,
@@ -460,7 +460,7 @@ pub fn show_course_editor(
                                 crate::render::time_picker_field::time_field_with_dialog(
                                     ui,
                                     scheme,
-                                    egui::Id::new(("block_end_time", id)),
+                                    egui::Id::unique(("block_end_time", id)),
                                     &mut block.end_time,
                                     &resolve_string("end_time"),
                                     60.0,

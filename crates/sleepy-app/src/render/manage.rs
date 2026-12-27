@@ -885,7 +885,7 @@ fn show_smart_period_editor(
         if crate::render::time_picker_field::time_field_with_dialog(
             ui,
             scheme,
-            egui::Id::new("smart_period_first_start"),
+            egui::Id::unique("smart_period_first_start"),
             &mut start,
             &s("edit_period_first_start"),
             64.0,
