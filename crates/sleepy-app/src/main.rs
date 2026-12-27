@@ -2096,6 +2096,13 @@ impl ShellApp {
                     None,
                     today,
                 );
+                // 审批挂起或取消时也要同步新表，重试不再建表。
+                if tid.is_none()
+                    && !editor.saved
+                    && self.repo.prefs().get_current_table_id().is_some()
+                {
+                    self.reload_data();
+                }
             }
             A::AddSlot => editor.add_slot(),
             A::ToggleBlock(id) => editor.toggle_block(id),
@@ -2380,19 +2387,10 @@ impl ShellApp {
             return;
         }
         let prev_default = self.pipeline.current_table().map(|t| t.id);
-        let draft = sleepy_app::screens::manage::tables::new_table_draft(
-            self.pipeline.tables(),
-            self.data_now().date(),
-        );
-        let new_id = self
-            .repo
-            .insert_table(sleepy_core::model::TimeTable {
-                name: draft.name,
-                start_date: draft.start_date,
-                is_default: draft.is_default,
-                ..sleepy_core::model::TimeTable::default()
-            })
-            .expect("createEmptyTable insertTable");
+        let today = self.data_now().date();
+        let new_id =
+            sleepy_app::screens::edit::course_editor::insert_empty_table(&mut self.repo, today)
+                .expect("createEmptyTable insertTable");
         // notifyWidgets=false: 不发 widget 刷新; 装载链只更新表集合视野。
         self.reload_data();
         self.open_edit_table(new_id);
@@ -8080,6 +8078,31 @@ mod host_detail_wiring {
     }
 
     // ---- course-edit 批: main.rs 三处暂存点/落库/删表链 ----
+
+    #[test]
+    fn first_manual_course_creates_and_selects_table_only_after_validation() {
+        use sleepy_app::render::edit_paint::CourseEditAction;
+        let (mut app, first, _) = detail_app();
+        app.repo.delete_table(first.table_id);
+        app.reload_data();
+        app.repo.prefs_mut().set_language("en");
+        app.open_course_edit(None, None);
+        app.handle_course_edit_action(CourseEditAction::Save);
+        assert!(app.repo.get_all_tables().is_empty());
+        app.course_editor.as_mut().unwrap().course_name = "物理".into();
+        app.handle_course_edit_action(CourseEditAction::Save);
+        assert!(app.course_editor.is_none());
+        let table = app.pipeline.current_table().unwrap();
+        assert_eq!(table.name, "Default 1");
+        assert_eq!(table.start_date, "2026-09-14");
+        assert!(table.is_default);
+        assert_eq!(Some(table.id), app.repo.prefs().get_current_table_id());
+        assert_eq!(app.repo.get_all_tables().len(), 1);
+        let rows = app.repo.get_courses(table.id);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].course_name, "物理");
+        assert_eq!(app.pipeline.courses(), rows.as_slice());
+    }
 
     #[test]
     fn course_edit_save_persists_and_closes_subpage() {

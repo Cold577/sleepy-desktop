@@ -835,7 +835,21 @@ impl CourseEditor {
         );
         self.saving = true;
         self.save_error = None;
-        let table_id = tid.unwrap_or_else(|| new_table_id.unwrap_or(0));
+        // AddCourseScreen.kt:547 通过校验后才建表。
+        let table_id = match tid.or(new_table_id) {
+            Some(id) => id,
+            None => match insert_empty_table(repo, today) {
+                Ok(id) => {
+                    repo.prefs_mut().set_current_table_id(id);
+                    id
+                }
+                Err(error) => {
+                    self.save_error = Some(error);
+                    self.saving = false;
+                    return;
+                }
+            },
+        };
         let Some(base) = current_table.cloned().or_else(|| repo.get_table(table_id)) else {
             self.saving = false;
             return;
@@ -975,4 +989,29 @@ impl CourseEditor {
             other => self.phase = other,
         }
     }
+}
+
+/// ScheduleViewModel.kt:536–552。手动建表和首次保存共用命名规则，调用方决定是否切表。
+pub fn insert_empty_table<S: PrefsStore, F: Fn() -> i64 + Clone>(
+    repo: &mut Repo<S, F>,
+    today: NaiveDate,
+) -> Result<i64, String> {
+    let tables = repo.get_all_tables();
+    let draft = crate::screens::manage::tables::new_table_draft(&tables, today);
+    let template = crate::render::strings::resolve_string_locale(
+        "default_table_with_num",
+        &repo.prefs().get_language(),
+    );
+    let mut index = tables.len() + 1;
+    let mut name = template.replace("%1$d", &index.to_string());
+    while tables.iter().any(|table| table.name == name) {
+        index += 1;
+        name = template.replace("%1$d", &index.to_string());
+    }
+    repo.insert_table(TimeTable {
+        name,
+        start_date: draft.start_date,
+        is_default: draft.is_default,
+        ..TimeTable::default()
+    })
 }
