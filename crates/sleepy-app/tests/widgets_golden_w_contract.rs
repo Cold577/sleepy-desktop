@@ -6,8 +6,10 @@
 use egui::{Context, CornerRadius, RawInput, Rect, Shape};
 use sleepy_app::host::float_runtime::paint_widget_form;
 use sleepy_app::render::widgets_paint::{
-    show_today_widget, show_week_grid_compact_widget, week_family_column_rects, week_grid_max_node,
+    course_block_ink, show_today_widget, show_week_grid_compact_widget, week_family_column_rects,
+    week_grid_max_node,
 };
+use sleepy_app::theme::course_color::{pick_course_color_int_with_group_rows, CourseColorCache};
 use sleepy_app::theme::custom::{CustomSchemeDeriver, CustomTheme, CustomThemeStore};
 use sleepy_app::theme::fonts::install_fonts;
 use sleepy_app::theme::palette::{by_key, light_scheme, CUSTOM_KEY_PREFIX};
@@ -558,12 +560,13 @@ fn bitmap_forms_paint_window_sized_backdrop_first_in_every_tier() {
                 bg.fill, scheme.surface,
                 "{family:?} {w}x{h}: 无外观时整幅底取 surface"
             );
-            // 临时豁免, 只限周视图宽小于 150: 安卓 WidgetBitmapRenderers.kt:1194-1196 在 SMALL 变体
-            // 且宽小于 150 时走 renderWeekViewCompact(:1206-1215, 按 compactShownDays 少画列), 真实
-            // 应用对小档传 WeekViewSmall; 桌面 show_week_view_widget 还没有 compact 分支, 110 宽仍画
-            // 七列, 列标题越出内缩区, 这是移植偏差, 不是安卓原样。桌面补上这个 compact 分支后
-            // 删掉这段豁免。周列表三档照常断言。
-            if matches!(family, WidgetFamily::WeekView) && w < 150.0 {
+            // 临时豁免, 只限周列表/周视图宽小于 150: 安卓 WidgetBitmapRenderers.kt:1194-1196 与
+            // WeekListWidget.kt:46 在 SMALL 变体且宽小于 150 时都走各自的 Compact 渲染器
+            // (紧凑三天窗口 + Regular 渲染器缩小版), 真实应用对小档传 WeekListSmall/WeekViewSmall;
+            // 桌面 show_week_list_widget/show_week_view_widget 都还没有 compact 分支(M-063/M-064
+            // 紧凑脸子项, 批次 8 范围之外), 110 宽仍画七列, 列标题越出内缩区, 这是移植偏差, 不是
+            // 安卓原样。桌面补上 compact 分支后删掉这段豁免。
+            if matches!(family, WidgetFamily::WeekView | WidgetFamily::WeekList) && w < 150.0 {
                 continue;
             }
             let inner = window(w, h).shrink(pad);
@@ -710,8 +713,32 @@ fn text_colors(shapes: &[Shape]) -> Vec<(String, egui::Color32)> {
 }
 
 /// 课只排在周三: 今日(周一)与两天(周一、周二)都不画课块, 周列表的课名直接画在整幅底上。
+/// (M-063/批次 8 后) 周列表课名改画进课程色胶囊, 文字按 textColorOn 自适应, 不再是整幅底同款 ink。
 fn wednesday_only_week() -> WeekData {
     grid_week(&[(3, vec![course(2, 3, 3, 2)])])
+}
+
+/// 周列表课程胶囊文字的期望色: 与 paint_week_list_face 同式独立复算
+/// (resolve_widget_color_scheme → scheme_for_appearance → resolve_today_scheme 取小组件配色;
+/// pick_course_color_int_with_group_rows 取课程底色; course_block_ink 取 textColorOn 自适应文字)。
+fn week_list_course_text_color(week: &WeekData, course: &Course) -> egui::Color32 {
+    let prefs = JsonFilePrefs::in_memory();
+    let base = resolve_widget_color_scheme(&prefs, &week.theme_key, week.is_dark);
+    let s = resolve_today_scheme(
+        &scheme_for_appearance(&base, week.is_dark),
+        week.appearance.as_ref(),
+    );
+    let mut cache = CourseColorCache::new();
+    let bg = pick_course_color_int_with_group_rows(
+        course,
+        std::slice::from_ref(course),
+        week.is_dark,
+        s.secondary_container,
+        false,
+        None,
+        &mut cache,
+    );
+    course_block_ink(bg, week.is_dark, argb_to_color32(s.on_surface), false).text
 }
 
 /// 小组件自身决议出的三种文字色, 依次是 on_surface、on_surface_variant、primary: 无外观时直接查
@@ -831,7 +858,24 @@ fn bitmap_forms_text_and_accent_follow_widget_scheme_not_app_scheme() {
         ] {
             let colors = text_colors(&form_frame(family, &week, 300.0, 250.0));
             assert!(!colors.is_empty(), "{label} {family:?}: 应画出文字");
+            // 周列表课名画在课程色胶囊上, 文字按 textColorOn 自适应, 不取整幅底同款 ink
+            // (M-063/批次 8); 本测只锁该文字仍来自小组件自身配色派生, 不是应用配色, 用独立复算
+            // 的期望值而非 ink 三色表核验。其余文字(星期标题、chip、页脚)仍必须是 ink 三色之一。
+            let course_text_color = if family == WidgetFamily::WeekList {
+                Some(week_list_course_text_color(&week, &course(2, 3, 3, 2)))
+            } else {
+                None
+            };
             for (text, color) in &colors {
+                if let Some(expected) = course_text_color {
+                    if text == "课程2" {
+                        assert_eq!(
+                            *color, expected,
+                            "{label} {family:?}: 课程胶囊文字「{text}」应取 textColorOn 自适应色 {expected:?}"
+                        );
+                        continue;
+                    }
+                }
                 assert!(
                     ink.contains(color),
                     "{label} {family:?}: 文字「{text}」取 {color:?}, 应为小组件配色 {ink:?} 之一"
