@@ -9,9 +9,11 @@
 
 use crate::render::easing::evaluate_bezier;
 use crate::render::return_scope::ReturnAnimationScope;
+use crate::screens::schedule::float_drag::{float_scrim_visible, scrim_alpha_for};
 use crate::screens::schedule::float_drag::{
     CourseFloatState, ReturnAnimationLaunch, FLOAT_PAGE_EASING,
 };
+use crate::screens::schedule::grid::GRID_BG_CORNER_DP;
 
 /// 归位动画时长(秒)。桌面标定值: 基线 defaultSpatialSpec 弹簧无固定
 /// 时长, 取 0.35s 对位 M3 spatial 默认档; 列入 CI 标定清单。
@@ -87,6 +89,33 @@ impl FloatReturnHost {
             }
         }
     }
+}
+
+/// 浮起遮罩绘制(批次 2 G07-059 接线: 对位 CourseTableView.kt:1398-1416
+/// `Box(...).testTag("float-backdrop").clip(gridBgShape).background(colors.scrim
+/// .copy(alpha = scrimAlpha))`)。显隐判据见 float_drag::float_scrim_visible,
+/// 圆角复用网格外框圆角(GRID_BG_CORNER_DP, 与 pages.rs 网格底色同一口径)。
+/// 桌面无 Android SDK 版本概念, 取 scrim_alpha_for(31) 固定走 API 31+ 分支
+/// (0.12, 现代基线, CI 标定清单)。
+///
+/// 基线高斯模糊(`gridFloatBlur`, 20dp, 经 graphicsLayer.renderEffect 糊网格内容
+/// 层)不随遮罩一并移植: egui/epaint 的 Painter 是即时模式矩形/文字图元管线,
+/// 没有 Compose graphicsLayer 那样的"内容层后处理/渲染效果"通道, 无法对已画
+/// 内容做事后高斯模糊。记为平台限制, 遵循"桌面不做比安卓多的行为", 以上面的
+/// 半透明遮罩近似代替模糊观感, 不新增与基线无关的模糊实现。
+pub fn paint_float_scrim(
+    painter: &egui::Painter,
+    grid_rect: egui::Rect,
+    state: &CourseFloatState,
+    current_week: i32,
+    scheme: &crate::theme::palette::WakeUpColorScheme,
+) {
+    if !float_scrim_visible(state, current_week) {
+        return;
+    }
+    let alpha = scrim_alpha_for(31);
+    let color = crate::render::theme::with_alpha(scheme.scrim, alpha);
+    painter.rect_filled(grid_rect, GRID_BG_CORNER_DP, color);
 }
 
 /// 浮卡卡体绘制(N4 对位 CourseOverlayCard): 拖拽浮卡 = 课程卡复用,

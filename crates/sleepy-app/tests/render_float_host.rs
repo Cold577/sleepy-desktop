@@ -282,3 +282,80 @@ fn peek_corner_single_point_scale_slot_semantics_for_deferred_preview_bar() {
     assert_eq!(c.top_left, 0.0, "左 peek 外缘直角");
     assert_eq!(c.bottom_left, 0.0);
 }
+
+// ==================== 浮起遮罩绘制(G07-059 批次 2 接线) ====================
+
+/// 录制 paint_float_scrim 的输出图元(如有)。
+fn record_scrim(state: &CourseFloatState, current_week: i32) -> egui::FullOutput {
+    use egui::{Context, RawInput};
+    use sleepy_app::theme::fonts::install_fonts;
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let input = RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(800.0, 600.0),
+        )),
+        ..Default::default()
+    };
+    let scheme = sleepy_app::theme::palette::light_scheme();
+    let grid_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 200.0));
+    let mut output = ctx.run_ui(input, |ui| {
+        sleepy_app::render::float_host::paint_float_scrim(
+            ui.painter(),
+            grid_rect,
+            state,
+            current_week,
+            &scheme,
+        );
+    });
+    output.textures_delta.clear();
+    output
+}
+
+fn scrim_rect(out: &egui::FullOutput) -> Option<egui::epaint::RectShape> {
+    out.shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Rect(r) if (r.rect.width() - 300.0).abs() < 0.5 => Some(r.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn scrim_painted_when_active_idle_same_week() {
+    let state = lifted_state();
+    let out = record_scrim(&state, state.week);
+    let rect = scrim_rect(&out).expect("活跃且未拖拽同周应画遮罩矩形");
+    assert_eq!(rect.rect.width(), 300.0);
+    assert_eq!(rect.rect.height(), 200.0);
+    assert_eq!(rect.corner_radius.nw, 16, "圆角复用 GRID_BG_CORNER_DP=16");
+    // scrim_alpha_for(31) 固定 API31+ 分支 0.12 → 0.12*255 四舍五入 = 31。
+    assert_eq!(rect.fill.a(), 31);
+    let scheme = sleepy_app::theme::palette::light_scheme();
+    assert_eq!(
+        (rect.fill.r(), rect.fill.g(), rect.fill.b()),
+        (scheme.scrim.r(), scheme.scrim.g(), scheme.scrim.b()),
+        "遮罩色取 scheme.scrim"
+    );
+}
+
+#[test]
+fn scrim_not_painted_while_dragging() {
+    let mut state = lifted_state();
+    state.dragging = true;
+    let out = record_scrim(&state, state.week);
+    assert!(scrim_rect(&out).is_none(), "拖拽中不应画遮罩");
+}
+
+#[test]
+fn scrim_not_painted_on_other_week_page() {
+    let state = lifted_state();
+    let out = record_scrim(&state, state.week + 1);
+    assert!(scrim_rect(&out).is_none(), "非同周宿主页不应画遮罩");
+}
+
+#[test]
+fn scrim_not_painted_when_not_active() {
+    let state = CourseFloatState::default();
+    let out = record_scrim(&state, state.week);
+    assert!(scrim_rect(&out).is_none(), "未浮起不应画遮罩");
+}

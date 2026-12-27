@@ -104,6 +104,16 @@ pub fn float_blur_radius_dp(active: bool, dragging: bool) -> f32 {
     }
 }
 
+/// 浮起遮罩显隐判据(批次 2 G07-059 接线: 对位 CourseTableView.kt:1403-1416
+/// `AnimatedVisibility(visible = floatState.active && !floatState.dragging &&
+/// currentWeek == floatState.week)`)。淡入淡出(fadeIn/fadeOut floatFade)不随
+/// 本纯判据移植, 归渲染层按需补(与 float_blur_radius_dp 的动画取舍同口径,
+/// 见本文件头注"渲染接线不移植, 只移决策")。渲染层(float_host::paint_float_scrim)
+/// 据此决定是否画遮罩矩形。
+pub fn float_scrim_visible(state: &CourseFloatState, current_week: i32) -> bool {
+    state.active() && !state.dragging && state.week == current_week
+}
+
 // ---- EdgePeek.kt:78-103 peek 公式 ----
 
 /// alpha(:79-84): progress<=0 恒 0(#274); blocked 静止 0.35;
