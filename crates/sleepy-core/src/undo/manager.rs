@@ -18,7 +18,7 @@ pub struct UndoSnapshot {
 }
 
 /// 多步撤回双栈。末元素 = 栈顶 = 最近一步。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct UndoManager {
     undo_stack: Vec<UndoSnapshot>,
     redo_stack: Vec<UndoSnapshot>,
@@ -30,12 +30,25 @@ pub struct UndoManager {
     max_depth: i32,
 }
 
+/// GA04-56: 手写 Default 统一初值, 避免 `new()` 与派生 `Default::default()`
+/// 互调时裁出两份出厂深度 — 派生版本对 max_depth(i32)落到 0(禁用捕获),
+/// new() 落到 DEFAULT_MAX_DEPTH(5); 两条入口必须同值。
+impl Default for UndoManager {
+    fn default() -> Self {
+        Self {
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            batch_depth: 0,
+            batch_captured: false,
+            restoring: false,
+            max_depth: DEFAULT_MAX_DEPTH,
+        }
+    }
+}
+
 impl UndoManager {
     pub fn new() -> Self {
-        Self {
-            max_depth: DEFAULT_MAX_DEPTH,
-            ..Default::default()
-        }
+        Self::default()
     }
 
     pub fn max_depth(&self) -> i32 {
@@ -161,5 +174,47 @@ impl UndoManager {
             let excess = self.redo_stack.len() - self.max_depth as usize;
             self.redo_stack.drain(..excess);
         }
+    }
+}
+
+#[cfg(test)]
+mod ga04_56_default_depth_tests {
+    //! GA04-56: new() 与 Default::default() 出厂深度必须同值(=DEFAULT_MAX_DEPTH),
+    //! 且偏好覆盖(apply_max_depth, 对位 prefs undo_depth 消费链)立即生效并独立于构造方式。
+    use super::*;
+
+    #[test]
+    fn new_and_default_both_start_at_factory_depth() {
+        assert_eq!(UndoManager::new().max_depth(), DEFAULT_MAX_DEPTH);
+        assert_eq!(UndoManager::default().max_depth(), DEFAULT_MAX_DEPTH);
+        assert_eq!(
+            UndoManager::new().max_depth(),
+            UndoManager::default().max_depth()
+        );
+    }
+
+    #[test]
+    fn preference_override_replaces_factory_depth_and_trims_immediately() {
+        // 出厂 5 步下六次 capture 只留最近五步(台账建议验证之一)。
+        let mut undo = UndoManager::new();
+        for i in 0..6i64 {
+            undo.capture_tables(Vec::new(), Vec::new(), Some(i));
+        }
+        assert_eq!(undo.max_depth(), DEFAULT_MAX_DEPTH);
+        assert_eq!(undo.undo_stack.len(), DEFAULT_MAX_DEPTH as usize);
+        assert_eq!(undo.undo_stack.first().unwrap().default_table_id, Some(1));
+
+        // 偏好覆盖为 2(模拟 prefs undo_depth 注入, 对位 Repo::new 的 apply_max_depth 调用),
+        // 立即把既有五条裁剪到最近两条, 且后续捕获继续按新深度裁剪。
+        undo.apply_max_depth(2);
+        assert_eq!(undo.max_depth(), 2);
+        assert_eq!(undo.undo_stack.len(), 2);
+        assert_eq!(undo.undo_stack.last().unwrap().default_table_id, Some(5));
+
+        for i in 0..6i64 {
+            undo.capture_tables(Vec::new(), Vec::new(), Some(100 + i));
+        }
+        assert_eq!(undo.undo_stack.len(), 2);
+        assert_eq!(undo.undo_stack.last().unwrap().default_table_id, Some(105));
     }
 }
