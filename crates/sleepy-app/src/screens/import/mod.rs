@@ -10,4 +10,5 @@ pub mod entry;
 pub mod preview_chain;
 pub mod preview_ui;
 pub mod receiver;
+pub mod school_select;
 pub mod thu_warning;
