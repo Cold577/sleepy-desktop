@@ -16,6 +16,7 @@ pub mod pages;
 pub mod peek;
 pub mod return_scope;
 pub mod sdf_direction;
+pub mod segmented;
 pub mod settings;
 pub mod sheets;
 pub mod strings;
