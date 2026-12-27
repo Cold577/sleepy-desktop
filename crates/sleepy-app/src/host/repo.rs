@@ -1042,11 +1042,6 @@ impl<S: PrefsStore, F: Fn() -> i64 + Clone> Repo<S, F> {
         let expected_transfers = expected_transfers.to_vec();
         let result = ScheduleImportStore::atomic(self, |r| {
             let Some(table) = r.get_table(expected_table.id) else {
-                eprintln!(
-                    "DIAG3 get_table_miss expected_id={} all_ids={:?}",
-                    expected_table.id,
-                    r.get_all_tables().iter().map(|t| t.id).collect::<Vec<_>>()
-                );
                 return Ok(false);
             };
             let period = table.period_table_id.and_then(|id| r.get_period(id));
@@ -1057,18 +1052,6 @@ impl<S: PrefsStore, F: Fn() -> i64 + Clone> Repo<S, F> {
                 || actual_courses != expected_courses
                 || transfers != expected_transfers
             {
-                eprintln!(
-                    "DIAG2 table_eq={} courses_eq={} transfers_eq={}\nDIAG2 hydrated={:?}\nDIAG2 expected_table={:?}\nDIAG2 actual_courses={:?}\nDIAG2 expected_courses={:?}\nDIAG2 transfers={:?}\nDIAG2 expected_transfers={:?}",
-                    hydrated == expected_table,
-                    actual_courses == expected_courses,
-                    transfers == expected_transfers,
-                    hydrated,
-                    expected_table,
-                    actual_courses,
-                    expected_courses,
-                    transfers,
-                    expected_transfers,
-                );
                 return Ok(false);
             }
             r.capture_for_undo();

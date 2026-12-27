@@ -8137,16 +8137,6 @@ mod host_detail_wiring {
         assert!(app.repo.get_all_tables().is_empty());
         app.course_editor.as_mut().unwrap().course_name = "物理".into();
         app.handle_course_edit_action(CourseEditAction::Save);
-        if let Some(e) = app.course_editor.as_ref() {
-            eprintln!(
-                "DIAG saving={} saved={} save_error={:?} validation_issues={:?} tables={:?}",
-                e.saving,
-                e.saved,
-                e.save_error,
-                e.validation_issues,
-                app.repo.get_all_tables()
-            );
-        }
         assert!(app.course_editor.is_none());
         let table = app.pipeline.current_table().unwrap();
         assert_eq!(table.name, "Default 1");

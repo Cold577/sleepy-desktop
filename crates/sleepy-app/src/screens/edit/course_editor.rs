@@ -850,7 +850,12 @@ impl CourseEditor {
                 }
             },
         };
-        let Some(base) = current_table.cloned().or_else(|| repo.get_table(table_id)) else {
+        // pipeline.effective_current_table 可能是建表前的旧缓存(delete 后未必同步清空), 只在其 id 与本次落库表一致时复用, 否则必须回查刚建的新表, 避免乐观锁对比到已删旧表(:853)。
+        let Some(base) = current_table
+            .filter(|t| t.id == table_id)
+            .cloned()
+            .or_else(|| repo.get_table(table_id))
+        else {
             self.saving = false;
             return;
         };
