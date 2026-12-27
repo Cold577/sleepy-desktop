@@ -210,3 +210,20 @@ PR 31（`fix/parity-v09-locale`）本轮核实时运行 [52117845415](https://gi
 基线总数本轮未变，仍为 174 张（本轮四个批次均未新增或改动截图场景）。
 
 比较脚本漏洞修复：按既有「截图基线核查」记录的真实漏洞（`compare.py` 只正向枚举 `baselines` 目录，反向——`actual` 目录里有截图而基线目录没有对应文件的情形会被静默放过、不计入任何失败类别），本轮在 `main()` 里补充了对 `actual` 目录的反向枚举：凡是 `actual` 下存在、但在 `baselines` 下找不到同名文件的截图，单列为 `missing_baseline` 一类写入报告并计入退出码（非零），其余比较逻辑、区域规则与容差数值均未改动。提交 `e90fc2e`；`tests/golden/test_compare.py` 新增 `test_actual_without_baseline_fails_and_is_reported` 与 `test_actual_matches_baseline_set_exactly_still_passes` 两条用例锁定该行为，本机 `python3 -m unittest test_compare` 20 条全过；线上 `golden` 作业在基线齐全、无多余截图时行为不变，仍照常通过（以汇总 PR 和移植分支推送后的运行结果为准，见下）。
+
+### 2026 年 12 月 27 日本轮并入（int/wave6：PR 33、PR 36）
+
+本轮在新建的汇总分支 `int/wave6`（从 `origin/feat/desktop-port` 的 `b00d7f6` 切出）上，先用 `gh pr checks` 逐一核实各草稿 PR 当前的线上结论，再按顺序合并全绿的两个，均为普通合并提交（`--no-ff`），保留原提交；合并过程均为自动合并，无冲突需要人工取舍。
+
+| 批次 | 来源 PR | 合并提交 | 该 PR 线上运行 | 结果 |
+| --- | --- | --- | --- | --- |
+| 周视图日期标签接线 | PR 33（`feat/parity-tokens-wire`，HEAD `f0d9712`） | `6b230a1` | [52132606787](https://github.com/lingion/sleepy-desktop/actions/runs/52132606787) | 八项通过 |
+| 教务解析协议判型宿主写入 | PR 36（`fix/parity-jw-import-small`，HEAD `a3e0b43`） | `b34efd8` | [52134595230](https://github.com/lingion/sleepy-desktop/actions/runs/52134595230) | 八项通过 |
+
+本轮未并入及原因：
+
+- PR 34（`fix/parity-jw-parser-2`）：最初核实其早一次运行（HEAD `ce80341`）八项通过后尝试合并；补上其随后新推送的修复提交 `f970301` 并重新核实时，发现 PR 34 当前 HEAD 在其自身的线上运行 [52140652135](https://github.com/lingion/sleepy-desktop/actions/runs/52140652135) 里 `fmt-clippy-test (ubuntu-latest, ubuntu:22.04)` 与 `fmt-clippy-test (windows-latest)` 均失败（`crates/sleepy-jw/tests/gap_undergrad_legacy_bjtu.rs` 的 `undergrad_legacy_parses_bjtu_html_blocks` 用例 panic），不满足八项全绿，本轮已把先前合入的两个相关合并提交撤出 `int/wave6`，留待该 PR 自身线上重新全绿后再并入。
+- PR 35（`fix/parity-widget-edit-items`）：其最新运行 [52133952165](https://github.com/lingion/sleepy-desktop/actions/runs/52133952165) 的 `gui-smoke (ubuntu-latest, ubuntu:22.04)` 作业自 2026-12-27 15:59:14 UTC 起进入 `smoke gtk coexist (linux xvfb, G12)` 步骤后长时间挂起（核实时已超过一小时，远超该步骤正常的几秒到几分钟耗时），其余七项均已通过，判断为运行异常而非排队等待，本轮未等到其全绿，未合并。该 PR 改了小组件编辑页，涉及的 `component/widget_edit` 两张截图基线替换计划留待其恢复全绿并合并后再处理。
+- PR 31（`fix/parity-v09-locale`）：另有线程在改，本轮按要求不处理。
+
+基线总数本轮未变，仍为 174 张（本轮两个批次均未新增或改动截图场景）。
