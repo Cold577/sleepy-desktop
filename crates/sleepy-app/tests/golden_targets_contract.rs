@@ -313,7 +313,7 @@ fn component_segmented_covers_classic_glass_light_dark() {
     // B02: 分段切换器组件场景经典/玻璃 × 深浅四态齐全, 每个目标都真组装出图元。
     let targets: Vec<_> = golden_targets()
         .into_iter()
-        .filter(|t| t.family == GoldenFamily::Component)
+        .filter(|t| t.family == GoldenFamily::Component && t.component_family.is_none())
         .collect();
     let ids: BTreeSet<&str> = targets.iter().map(|t| t.id).collect();
     let expected: BTreeSet<&str> = [
@@ -429,7 +429,7 @@ fn component_scenes_cover_accordion_and_shell_in_four_themes() {
     let all = golden_targets();
     let components: Vec<&targets::GoldenTarget> = all
         .iter()
-        .filter(|t| t.family == GoldenFamily::Component)
+        .filter(|t| t.family == GoldenFamily::Component && t.component_family.is_some())
         .collect();
     let mut expected = BTreeSet::new();
     for component in [
@@ -453,7 +453,7 @@ fn component_scenes_cover_accordion_and_shell_in_four_themes() {
     assert_eq!(actual, expected, "B03 组件场景必须两组件 × 四主题齐全");
     for t in components {
         assert_eq!((t.width, t.height), (480, 320), "{}", t.id);
-        assert!(t.component_family.is_some(), "{}", t.id);
+        assert!(t.component_form.is_none(), "{}", t.id);
         assert!(t.tab.is_none(), "{}", t.id);
     }
     // 非 component 家族不得携带 component_family。
