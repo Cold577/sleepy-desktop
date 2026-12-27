@@ -236,7 +236,7 @@ def main() -> int:
                     help="基线标定首跑: 零基线时放行并打印待标定清单; 已有基线仍照常比对")
     args = ap.parse_args()
     policy = json.loads(args.policy.read_text())
-    results, failures, missing = [], [], []
+    results, failures, missing, missing_baseline = [], [], [], []
     baselines = sorted(args.baseline.rglob("*.png"))
     # verify-2 D2 零基线守卫: 基线目录为空时旧实现 total 0 → exit 0,
     # 撤 continue-on-error 后金像门在标定前恒绿。零基线一律判红,
@@ -274,13 +274,25 @@ def main() -> int:
             if diff_rows is not None:
                 write_png_rgba(Path(outcome["diff_png"]), w, h, diff_rows, 4)
         results.append(outcome)
+    # 反向枚举 actual 目录: CI 拍出截图但基线目录没有对应文件时,
+    # 旧实现只正向遍历 baselines, 这类截图完全不出现在报告里, 静默通过。
+    # 这里单列 missing_baseline 一类并计入失败, 使比较退出码非零。
+    baseline_ids = {str(p.relative_to(args.baseline)) for p in baselines}
+    actuals = sorted(args.actual.rglob("*.png")) if args.actual.is_dir() else []
+    for actual_png in actuals:
+        target_id = str(actual_png.relative_to(args.actual))
+        if target_id not in baseline_ids:
+            missing_baseline.append(target_id)
+            results.append({"id": target_id, "status": "missing_baseline"})
     report = {"status": "calibration" if args.calibrate else "compare",
               "total": len(results), "failures": failures,
-              "missing_actual": missing, "results": results}
+              "missing_actual": missing, "missing_baseline": missing_baseline,
+              "results": results}
     args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2))
     print(json.dumps({"total": len(results), "failed": len(failures),
-                      "missing": len(missing)}, ensure_ascii=False))
-    return 1 if failures or missing else 0
+                      "missing": len(missing),
+                      "missing_baseline": len(missing_baseline)}, ensure_ascii=False))
+    return 1 if failures or missing or missing_baseline else 0
 
 
 if __name__ == "__main__":

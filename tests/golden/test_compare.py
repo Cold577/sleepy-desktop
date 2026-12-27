@@ -422,6 +422,39 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(report["status"], "calibration")
         self.assertEqual(report["failures"], ["x.png"])
 
+    # ===== 本轮修复: actual 有截图但 baseline 无对应文件时必须判红 =====
+    # 根因: 旧实现只正向遍历 baselines/**/*.png, actual 目录里多出来的
+    # 截图完全不进报告、不影响退出码, CI 拍出基线目录没有的截图时静默通过。
+    # 锁: 反向枚举 actual 目录, 命中的多余截图单列 missing_baseline 并判红。
+
+    def test_actual_without_baseline_fails_and_is_reported(self):
+        b = self.root / "baselines" / "x.png"
+        a_known = self.root / "actual" / "x.png"
+        a_extra = self.root / "actual" / "widget" / "today" / "new_scene.png"
+        compare.write_png_rgba(b, 4, 4, solid_rows(4, 4, (100, 100, 100, 255)), 4)
+        compare.write_png_rgba(a_known, 4, 4, solid_rows(4, 4, (100, 100, 100, 255)), 4)
+        compare.write_png_rgba(a_extra, 4, 4, solid_rows(4, 4, (0, 0, 0, 255)), 4)
+        code = self.run_main()
+        self.assertEqual(code, 1, "actual 多出基线没有的截图必须判红")
+        report = json.loads(self.root.joinpath("report.json").read_text())
+        self.assertEqual(report["missing_baseline"], ["widget/today/new_scene.png"])
+        self.assertIn(
+            {"id": "widget/today/new_scene.png", "status": "missing_baseline"},
+            report["results"])
+        # 已有基线且一致的那张不受影响, 不出现在任何失败类别里。
+        self.assertNotIn("x.png", report["failures"])
+        self.assertNotIn("x.png", report["missing_baseline"])
+
+    def test_actual_matches_baseline_set_exactly_still_passes(self):
+        b = self.root / "baselines" / "x.png"
+        a = self.root / "actual" / "x.png"
+        compare.write_png_rgba(b, 4, 4, solid_rows(4, 4, (100, 100, 100, 255)), 4)
+        compare.write_png_rgba(a, 4, 4, solid_rows(4, 4, (100, 100, 100, 255)), 4)
+        code = self.run_main()
+        self.assertEqual(code, 0, "基线齐全且一致时不应因本轮改动而误判")
+        report = json.loads(self.root.joinpath("report.json").read_text())
+        self.assertEqual(report["missing_baseline"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
