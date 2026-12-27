@@ -29,7 +29,9 @@ pub(crate) fn paint(
     // (ImportEntryState::ParseText), 与 `self.import_school` 既有消费点
     // (export_diagnostic_dump 回落、start_jw_update 注入)同源。
     if let Some(SchoolSelectAction::SchoolSelected(school)) = action {
-        app.repo.prefs_mut().record_recent_jw_school(&school.stable_key());
+        app.repo
+            .prefs_mut()
+            .record_recent_jw_school(&school.stable_key());
         app.import_text = school.url.clone();
         app.import_school = Some(school);
         app.school_select_state = None;
