@@ -1048,7 +1048,10 @@ impl<S: PrefsStore, F: Fn() -> i64 + Clone> Repo<S, F> {
             let transfers = r.prefs_mut().get_holiday_transfers(table.id);
             let hydrated = table.hydrated_with(period.as_ref(), r.now_date());
             let actual_courses = r.get_courses(table.id);
-            if hydrated != expected_table || actual_courses != expected_courses || transfers != expected_transfers {
+            if hydrated != expected_table
+                || actual_courses != expected_courses
+                || transfers != expected_transfers
+            {
                 eprintln!(
                     "DIAG2 table_eq={} courses_eq={} transfers_eq={}\nDIAG2 hydrated={:?}\nDIAG2 expected_table={:?}\nDIAG2 actual_courses={:?}\nDIAG2 expected_courses={:?}\nDIAG2 transfers={:?}\nDIAG2 expected_transfers={:?}",
                     hydrated == expected_table,
