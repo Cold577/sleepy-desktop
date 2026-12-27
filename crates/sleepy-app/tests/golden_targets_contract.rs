@@ -147,7 +147,7 @@ fn widget_targets_carry_16dp_pane_outline_and_theme_growth_direction() {
                 assert_eq!(pane.height_dp, t.height as f32, "{}", t.id);
                 assert_eq!(pane.corners_dp, [16.0; 4], "{}", t.id);
             }
-            GoldenFamily::Shell | GoldenFamily::Nav => {
+            GoldenFamily::Shell | GoldenFamily::Nav | GoldenFamily::Picker => {
                 assert!(meta.pane_outline.is_none(), "{}", t.id)
             }
         }
@@ -288,8 +288,8 @@ fn scene_source_groups_p1_disabled_and_p0_count_matches() {
     }
     let total = golden_targets().len();
     assert_eq!(
-        total, 144,
-        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 课表头变体4"
+        total, 152,
+        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 组件8 + 课表头变体4"
     );
     // Cards / 导入预览 / 设置子页 P1 未接线, 不得出现在目标 id。
     for t in golden_targets() {
@@ -346,4 +346,44 @@ fn png_encoder_roundtrips_and_rejects_bad_dimensions() {
     assert_eq!(png[25], 6, "color type RGBA");
     assert!(targets::encode_png_rgba(2, 2, &rgba[..15]).is_err());
     assert!(targets::encode_png_rgba(0, 2, &[]).is_err());
+}
+
+#[test]
+fn picker_scenes_cover_date_and_time_in_four_themes() {
+    // B04: 日期/时间选择器组件场景 = 两组件 × 经典/玻璃 × 明/暗, 画布 480×760,
+    // 不接页面, 组件族由 picker_component 标明。
+    use targets::PickerComponent;
+    let all = golden_targets();
+    let pickers: Vec<&targets::GoldenTarget> = all
+        .iter()
+        .filter(|t| t.family == GoldenFamily::Picker)
+        .collect();
+    let mut expected = BTreeSet::new();
+    for component in [PickerComponent::DatePicker, PickerComponent::TimePicker] {
+        for theme in [
+            ThemeVariant::ClassicLight,
+            ThemeVariant::ClassicDark,
+            ThemeVariant::GlassLight,
+            ThemeVariant::GlassDark,
+        ] {
+            expected.insert(leak(format!(
+                "picker/{}/{}.png",
+                component.slug(),
+                theme.slug()
+            )));
+        }
+    }
+    let actual: BTreeSet<&str> = pickers.iter().map(|t| t.id).collect();
+    assert_eq!(actual, expected, "B04 组件场景必须两组件 × 四主题齐全");
+    for t in pickers {
+        assert_eq!((t.width, t.height), (480, 760), "{}", t.id);
+        assert!(t.picker_component.is_some(), "{}", t.id);
+        assert!(t.tab.is_none(), "{}", t.id);
+    }
+    // 非 picker 家族不得携带 picker_component。
+    for t in &all {
+        if t.family != GoldenFamily::Picker {
+            assert!(t.picker_component.is_none(), "{}", t.id);
+        }
+    }
 }
