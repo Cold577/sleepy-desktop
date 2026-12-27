@@ -821,6 +821,17 @@ impl ShellApp {
         } else {
             0
         };
+        self.begin_import_session(adding_courses, target);
+    }
+
+    fn begin_import_session(&mut self, adding_courses: bool, target: i64) {
+        self.import_text.clear();
+        self.confirmed_start_date.clear();
+        self.confirmed_table_name.clear();
+        self.confirmed_time_json.clear();
+        self.confirmed_bind_period_id = None;
+        self.confirm_rows.clear();
+        self.pure_period_name.clear();
         let has_target = target > 0 && self.repo.get_table(target).is_some();
         self.import_adding_courses = adding_courses;
         self.import_target_table_id = target;
@@ -847,7 +858,8 @@ impl ShellApp {
         // F1: 重开导入壳清协议判型语境(基线 lastAttempts 随新解析重置)。
         self.import_effective_type = None;
         self.import_parse_attempts.clear();
-        self.preview_dialog_state.reset_for_target(target);
+        self.preview_dialog_state =
+            sleepy_app::screens::import::preview_ui::PreviewDialogState::new(target);
         self.pending_selection_preview = None;
         self.selection_groups = Vec::new();
         self.selection_selected = Vec::new();
@@ -1110,27 +1122,9 @@ impl ShellApp {
         let Some(req) = self.jw_update_request(table_id) else {
             return;
         };
-        // 义务 4: 第二重置点(remember :207-208/:211 随新 Activity 重建);
-        // selectedSchool = 更新源学校(:826 parsedSchool ?: selectedSchool 兜底)。
-        self.last_capture_result = None;
-        self.last_diagnostic_snapshot = None;
-        self.diag_dump_busy = false;
-        self.diag_dump_progress = None;
-        // P2-4 (c): 在途作业随 Activity 重建取消。
-        self.pending_diag_dump = None;
-        self.import_school = Some(req.school.clone());
-        // P1-4: 教务更新路 = JwImportActivity 面, 预览诊断钩子恒挂(:825)。
+        self.begin_import_session(false, req.table_id);
+        self.import_school = Some(req.school);
         self.import_from_jw_activity = true;
-        self.import_toast = None;
-        self.import_adding_courses = false;
-        self.import_target_table_id = req.table_id;
-        self.import_state = Some(ImportEntryState::new(EntryContext {
-            adding_courses: false,
-            target_table_id: req.table_id,
-            has_target_table: true,
-        }));
-        self.subpages.push(Subpage::ImportEntry);
-        self.host.session_mut().open_subpage();
     }
 
     /// 复制确认(AllTablesScreen.kt:318-329): duplicateTable 单点,
@@ -4475,8 +4469,10 @@ impl ShellApp {
         self.confirm_rows =
             sleepy_core::time_table::parse_time_slot_rows(&self.confirmed_time_json);
         self.confirm_error = None;
-        self.preview_dialog_state
-            .reset_for_target(preview.target_table_id);
+        self.preview_dialog_state =
+            sleepy_app::screens::import::preview_ui::PreviewDialogState::new(
+                preview.target_table_id,
+            );
         self.import_preview = Some(preview);
     }
 
@@ -4522,8 +4518,10 @@ impl ShellApp {
             today,
         ) {
             Ok(preview) => {
-                self.preview_dialog_state
-                    .reset_for_target(preview.target_table_id);
+                self.preview_dialog_state =
+                    sleepy_app::screens::import::preview_ui::PreviewDialogState::new(
+                        preview.target_table_id,
+                    );
                 self.import_preview = Some(preview);
             }
             Err(msg) => {
@@ -12298,6 +12296,45 @@ mod app_closeout_diag_host {
         app.reload_data();
         app.start_jw_update(id);
         (app, id)
+    }
+
+    #[test]
+    fn reopening_preview_and_switching_import_sessions_reset_state() {
+        let (mut app, id) = jw_route_app();
+        app.close_subpage();
+        app.open_import_shell(false);
+        app.import_text = "旧输入".to_owned();
+        app.commit_preview(preview_for(&app, 0));
+        app.preview_dialog_state.set_backup_original(false);
+        app.preview_dialog_state.set_append_conflicts(true);
+        app.preview_dialog_state.toggle_diagnostics();
+        app.import_preview = None;
+        app.commit_preview(preview_for(&app, 0));
+        assert!(app.preview_dialog_state.backup_original());
+        assert!(!app.preview_dialog_state.append_conflicts());
+        assert!(!app.preview_dialog_state.diagnostics_expanded());
+        assert_eq!(app.import_text, "旧输入");
+        app.import_parsed = Some(preview_for(&app, 0).parse_result);
+        app.stage_selection(preview_for(&app, 0));
+        app.import_effective_type = Some("thu".to_owned());
+        app.close_subpage();
+        app.start_jw_update(id);
+        assert_eq!(app.import_target_table_id, id);
+        assert!(app.import_school.is_some());
+        assert!(app.import_text.is_empty());
+        assert!(app.import_preview.is_none());
+        assert!(app.pending_selection_preview.is_none());
+        assert!(app.selection_groups.is_empty());
+        assert!(app.selection_selected.is_empty());
+        assert!(app.import_parsed.is_none());
+        assert!(app.import_effective_type.is_none());
+        assert!(app.confirmed_table_name.is_empty());
+        app.import_text = "更新输入".to_owned();
+        app.close_subpage();
+        app.open_import_shell(true);
+        assert!(app.import_text.is_empty());
+        assert!(app.import_school.is_none());
+        assert!(!app.import_from_jw_activity);
     }
 
     /// 帧探针: 首帧暖字体, 返回次帧顶层文本(文本, 字色)。
