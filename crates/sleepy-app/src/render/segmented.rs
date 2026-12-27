@@ -393,11 +393,7 @@ pub fn lerp_color(start: Color32, stop: Color32, fraction: f32) -> Color32 {
     let (l0, a0, b0) = linear_to_oklab(sr, sg, sb);
     let (l1, a1, b1) = linear_to_oklab(er, eg, eb);
     let (r, g, b) = oklab_to_linear(l0 + (l1 - l0) * t, a0 + (a1 - a0) * t, b0 + (b1 - b0) * t);
-    let to_u8 = |c: f32| {
-        (linear_to_srgb(c.max(0.0).min(1.0)) * 255.0)
-            .round()
-            .clamp(0.0, 255.0) as u8
-    };
+    let to_u8 = |c: f32| (linear_to_srgb(c.clamp(0.0, 1.0)) * 255.0).round() as u8;
     let unpremul = |c: f32| c / alpha;
     Color32::from_rgba_unmultiplied(
         to_u8(unpremul(r)),
@@ -753,22 +749,20 @@ fn paint_char_colored_label(
     colors: &[Color32],
     base_format: &egui::TextFormat,
 ) {
-    let mut glyph_index = 0usize;
-    for (char_index, ch) in text.chars().enumerate() {
+    // 整行字形位置(逐行拼接), 与 text.chars() 一一对应。
+    let positions: Vec<Pos2> = galley
+        .rows
+        .iter()
+        .flat_map(|row| {
+            let row_x = row.pos.x;
+            let row_y = row.pos.y;
+            row.glyphs
+                .iter()
+                .map(move |glyph| Pos2::new(row_x + glyph.pos.x, row_y))
+        })
+        .collect();
+    for ((char_index, ch), rel) in text.chars().enumerate().zip(positions) {
         let color = colors.get(char_index).copied().unwrap_or(base_format.color);
-        let mut placed: Option<Pos2> = None;
-        let mut seen = 0usize;
-        'rows: for row in &galley.rows {
-            for glyph in &row.glyphs {
-                if seen == glyph_index {
-                    placed = Some(Pos2::new(row.pos.x + glyph.pos.x, row.pos.y));
-                    break 'rows;
-                }
-                seen += 1;
-            }
-        }
-        glyph_index += 1;
-        let Some(rel) = placed else { continue };
         let mut job = egui::text::LayoutJob::default();
         let mut fmt = base_format.clone();
         fmt.color = color;
