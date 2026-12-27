@@ -465,6 +465,16 @@
         "mine_update_dot"
       ],
       "blocked_by": "D6 更新红点通道裁决 + 修复批 B"
+    },
+    {
+      "id": "export_page",
+      "batch": "P1",
+      "enabled": false,
+      "kind": "settings_subpage",
+      "layouts": ["dual_pane", "single_pane"],
+      "themes": ["classic_light", "glass_dark", "custom_light"],
+      "states": ["schedule_target", "period_table_target", "picker_open", "empty"],
+      "blocked_by": "MineRoute 无 Export 变体 + 我的页菜单入口未接线(main.rs, 批9范围外)"
     }
   ]
 }
