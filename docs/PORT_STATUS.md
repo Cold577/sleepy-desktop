@@ -284,3 +284,22 @@ PR 46 合入后核查：已用 `git grep` 在汇总分支上确认 `crates/sleep
 - PR 44、PR 47：另有线程还在改，本轮按要求不处理。
 
 本轮五个来源 PR 的 golden 作业均已各自通过，说明没有画面变化，基线总数本轮未变，仍为 174 张。
+
+### 2026 年 12 月 28 日本轮并入（int/wave10：PR 57、PR 54、PR 56、PR 58）
+
+本轮在新建的汇总分支 `int/wave10`（从 `origin/feat/desktop-port` 的 `853fe7e` 切出）上，先用 `gh pr checks` 逐一核实各草稿 PR 当前的线上结论，再按顺序合并全绿的四个，均为普通合并提交（`--no-ff`），保留原提交；合并过程均为自动合并，无冲突需要人工取舍（PR 58 合并时 `tests/golden/scenes.json` 有自动合并，无冲突标记）。
+
+| 批次 | 来源 PR | 合并提交 | 该 PR 线上运行 | 结果 |
+| --- | --- | --- | --- | --- |
+| 教务直连登录壳宿主接线(批次3+4, 含并取代 PR 47) | PR 57（`feat/jw-bridge-d`） | `b54614b` | [52172186165](https://github.com/lingion/sleepy-desktop/actions/runs/52172186165) | 八项通过 |
+| 日头与周视图取色排版收尾 | PR 54（`feat/parity-day-header`） | `27aefb0` | [52168018932](https://github.com/lingion/sleepy-desktop/actions/runs/52168018932) | 八项通过 |
+| 外观页深浅切换接通持久化回调与课程色重算判定 | PR 56（`feat/parity-appearance-persist`） | `7e78e68` | [52171296826](https://github.com/lingion/sleepy-desktop/actions/runs/52171296826) | 八项通过 |
+| 导出页顶部目标卡与课表七项集合落地 | PR 58（`feat/parity-export-target`） | `4568032` | [52173346774](https://github.com/lingion/sleepy-desktop/actions/runs/52173346774) | 八项通过 |
+
+PR 54 合入后核查：其提交 `c2e02cf` 把日头无日期分支（`crates/sleepy-app/src/render/pages.rs` 中 `show_schedule_page_dated` 的单行 `else` 分支）星期字号从 12 改为 14，但经核查，所有 golden 场景都经 `schedule_fixture_env()` 构造页面环境，该函数读 `AppPrefs::is_show_date()` 出厂值 `true`，且无任何截图场景把 `show_date` 改为 `false` 或把 `start_date` 置空；`has_date = show_date && !start_date.is_empty()` 因此在全部截图场景中恒为 `true`，画面恒走两行（有日期）分支。结论：c2e02cf 改动的单行（无日期）分支完全没有被任何截图场景覆盖，该 PR 的 golden 作业通过不代表这处改动被验证过，只是因为没有场景触达这段代码。
+
+本轮未并入及原因：
+
+- PR 59（`feat/parity-widget-weeklist`）：核实时用 `--watch` 等到结束，其 `fmt-clippy-test (ubuntu-latest, ubuntu:22.04)` 与 `golden` 两项均失败，不满足八项全绿，本轮不并入，留待该 PR 自身线上重新全绿后再并入。
+
+本轮四个来源 PR 的 golden 作业均已各自通过，说明没有画面变化，基线总数本轮未变，仍为 174 张。
