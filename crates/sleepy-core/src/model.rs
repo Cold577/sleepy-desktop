@@ -7,9 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::time_table::DEFAULT_TIME_JSON;
 
-/// 解析器在类型列缺失/不明时默认填 3 而非 0(CourseEntity.kt:70-74),
-/// 防"周次=6 单次实验"误标成"每周都上"。DB 列默认仍是 0(见 19.json type 无 defaultValue)。
-pub const DEFAULT_TYPE: i32 = 3;
+/// CourseEntity.kt:74，缺省时按每周上课处理。
+pub const DEFAULT_TYPE: i32 = 0;
 
 fn default_type() -> i32 {
     DEFAULT_TYPE
@@ -69,7 +68,7 @@ pub struct Course {
     pub step: i32,
     pub start_week: i32,
     pub end_week: i32,
-    /// 0=每周 1=单 2=双 3=显式周集; 缺失默认 3(CourseEntity.kt:70-74)。
+    /// 0=每周 1=单 2=双 3=显式周集; 缺失默认 0(CourseEntity.kt:70-74)。
     /// 存 i32 而非枚举: 旧数据可能存非法 type, inWeek 防御性兜底不丢课。
     #[serde(rename = "type", default = "default_type")]
     pub week_type: i32,

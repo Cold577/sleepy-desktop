@@ -60,17 +60,32 @@ fn default_flags_are_false_and_alias_empty() {
     assert_eq!(c.alias, "");
 }
 
-// ---- type 缺省 3 ----
-
 #[test]
-fn missing_type_deserializes_to_explicit_3_not_weekly_0() {
-    // CourseEntity.kt:70-74: 解析器缺类型默认 3, 防"周次=6 单次实验"误标每周
-    let json = r##"{"groupId":"g","tableId":1,"courseName":"实验","day":1,"startNode":1,"step":1,"startWeek":6,"endWeek":6,"color":"#FF6750A4"}"##;
-    let c: Course = serde_json::from_str(json).unwrap();
-    assert_eq!(c.week_type, 3);
-    assert_eq!(DEFAULT_TYPE, 3);
-    assert!(c.in_week(6));
-    assert!(!c.in_week(5));
+fn missing_type_is_weekly_and_explicit_weeks_require_type_three() {
+    use sleepy_core::db;
+
+    assert_eq!(DEFAULT_TYPE, 0);
+    assert_eq!(Course::default().week_type, 0);
+    let conn = db::open_memory().unwrap();
+    let table_id = db::insert_time_table(&conn, &TimeTable::default()).unwrap();
+    let mut json = serde_json::json!({
+        "groupId":"g", "tableId":table_id, "courseName":"实验", "day":1,
+        "startNode":1, "step":1, "startWeek":5, "endWeek":7,
+        "color":"#FF6750A4", "selectedWeeks":"6"
+    });
+    for expected in [0, 3] {
+        if expected == 3 {
+            json["type"] = 3.into();
+        }
+        let c: Course = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(c.week_type, expected);
+        let id = db::insert_course(&conn, &c).unwrap();
+        let stored = db::get_course(&conn, id).unwrap();
+        assert_eq!(stored.week_type, expected);
+        assert_eq!(stored.in_week(5), expected == 0);
+        assert!(stored.in_week(6));
+        assert!(!stored.in_week(8));
+    }
 }
 
 // ---- selectedWeeks 编码/解码 ----
