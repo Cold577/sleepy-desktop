@@ -550,10 +550,7 @@ pub fn data_source_line(state: DataSourceUiState) -> DataSourceLine {
 /// 调休说明卡内课表切换下拉回显 (:379 activeTableId!=null && tables.size>1 时显示;
 /// 选项文案即表名 `schedule_switch_table`)。按 id 匹配当前课表名, 供绘制层回显
 /// 当前选中项; 未匹配到(课表已被删除等边界)时回落 None, 绘制层不展示选中态。
-pub fn active_table_name<'a>(
-    tables: &'a [(i64, String)],
-    active_table_id: Option<i64>,
-) -> Option<&'a str> {
+pub fn active_table_name(tables: &[(i64, String)], active_table_id: Option<i64>) -> Option<&str> {
     let id = active_table_id?;
     tables
         .iter()
