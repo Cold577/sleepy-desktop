@@ -2,6 +2,7 @@
 //! 本层只做像素折算、曲线求值、动画作用域宿主状态机与绘制;
 //! 禁重写任何决策/几何/文案逻辑, 禁发明基线没有的视觉行为。
 
+pub mod date_time_pickers;
 pub mod easing;
 pub mod edit_paint;
 pub mod float_host;
@@ -21,6 +22,7 @@ pub mod sheets;
 pub mod strings;
 mod strings_locales;
 pub mod theme;
+pub mod time_picker;
 pub mod units;
 pub mod wide_shell;
 pub mod widgets_paint;
