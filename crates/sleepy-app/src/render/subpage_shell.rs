@@ -5,9 +5,13 @@
 //!   + nestedScroll 接线、以及跨主题 44/48dp 返回键人体工学;
 //! - :62-87 navigationIcon: glasmioChromeEnabled() 为真走
 //!   GlasmioIsolatedIconButton(Rounded.ArrowBack), 否则走
-//!   GlassIconButton(Outlined.ArrowBack); 本文件口径下 glasmio 分支=44dp 触控靶,
-//!   其余(classic / LiquidGlass 非 glasmio)=48dp(GlassIconButton 默认触控靶,
-//!   与 AccordionControls.kt:117 GlassIconButton.size(48.dp) 同一控件族);
+//!   GlassIconButton(Outlined.ArrowBack)。glasmioChromeEnabled() 判据
+//!   (GlasmioChromeBridge.kt:93-94) = API>=31 && LocalUiStyle==LiquidGlass,
+//!   不要求 glass host 存在(与 SettingsStyle.is_glasmio 的 "LiquidGlass && host"
+//!   不同); 桌面把 API 门槛折算为 "只要 LiquidGlass 即进 glasmio chrome 分支",
+//!   与 week_nav_form(G10 控制器裁决 6) 同一口径。glasmio 分支=44dp 触控靶,
+//!   其余(classic)=48dp(GlassIconButton 默认触控靶 GlassControlLayout.touchTarget,
+//!   GlassButtons.kt:62, 与 AccordionControls.kt:117 GlassIconButton.size(48.dp) 同族);
 //! - :95-101 TopAppBarDefaults.topAppBarColors: containerColor=background,
 //!   scrolledContainerColor=surfaceContainer, title/nav/action 均 onBackground;
 //! - M-130(MASTER_LEDGER.md:159, MAB-15/MBK-02 合并): 现状偏差三点
@@ -19,8 +23,11 @@
 //! 内容内边距、标题文案解析), 本批(B03)不接入 paint_subpage、不碰 main.rs、
 //! 不碰 golden(FIX_PLAN B03: "新增测试: 组件单测; 不碰 golden")。
 
+use crate::render::icons::{paint_icon, ARROW_BACK_OUTLINED, ARROW_BACK_ROUNDED};
 use crate::render::strings::resolve_string;
 use crate::screens::mine::settings::layout::SettingsStyle;
+use crate::theme::palette::WakeUpColorScheme;
+use crate::theme::type_scale::{text_format, TypeToken};
 
 /// 返回键铬样式。Glasmio 走 GlasmioIsolatedIconButton(iOS 44pt 人体工学),
 /// 其余走 GlassIconButton(Material 48dp 触控靶)(SleepySubpageScaffold.kt:72-86)。
@@ -41,11 +48,12 @@ impl BackButtonChrome {
     }
 }
 
-/// glasmioChromeEnabled() 判据(:72)近似: 复用 SettingsStyle.is_glasmio,
-/// 两者同源于 LiquidGlass + glass host 是否存在(SettingsLayout.kt:75-76 与
-/// SleepySubpageScaffold 的 glasmio 分支共享同一启用条件口径)。
+/// glasmioChromeEnabled() 判据(GlasmioChromeBridge.kt:93-94): API>=31 &&
+/// LocalUiStyle.current == UiStyle.LiquidGlass, 不要求 glass host 存在。
+/// 桌面以 LiquidGlass 为唯一开关(API 门槛折算掉, 与 week_nav_form 同口径);
+/// SettingsStyle.is_glasmio() 的 "LiquidGlass && host" 是设置页行口径, 不用于此处。
 pub fn resolve_back_button_chrome(style: SettingsStyle) -> BackButtonChrome {
-    if style.is_glasmio() {
+    if style.liquid_glass {
         BackButtonChrome::GlasmioIsolated
     } else {
         BackButtonChrome::GlassIconButton
@@ -103,6 +111,82 @@ fn single_line(text: &str) -> String {
     text.lines().next().unwrap_or("").to_string()
 }
 
+/// Material3 TopAppBar 默认展开高 64dp(TopAppBarDefaults.TopAppBarExpandedHeight)。
+const TOP_APP_BAR_HEIGHT_DP: f32 = 64.0;
+/// 导航图标与内容区之间的水平留白: 顶部栏导航图标槽 16 左右(M3 规范)。
+const NAV_ICON_LEADING_PAD_DP: f32 = 4.0;
+/// 导航图标到标题的间距(M3 规范 16)。
+const NAV_TITLE_GAP_DP: f32 = 16.0;
+
+/// 子页外壳的真实绘制入口(SleepySubpageScaffold.kt:32-105)。
+/// 布局要点(逐条对安卓):
+/// - Scaffold 容器色 background(:61-64);
+/// - TopAppBar 64dp 高、容器色 background、标题/导航/操作 onBackground(:95-101);
+/// - navigationIcon: glasmioChromeEnabled() 为真走 GlasmioIsolatedIconButton(44dp 热区),
+///   否则走 GlassIconButton(48dp 热区); 本函数画 ARROW_BACK_ROUNDED / ARROW_BACK_OUTLINED;
+/// - 标题: 单行、TitleLarge, onBackground(:65-69 maxLines=1 + Ellipsis);
+/// - 内容区: 左右 16 内边距(SettingsLayout.pageInset)。
+///
+/// 本函数只做外壳的组件级绘制(不接页面), 供 golden 组件场景消费。
+pub fn paint_subpage_shell(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    title: &str,
+) {
+    let bar_h = TOP_APP_BAR_HEIGHT_DP;
+    let bar_rect =
+        egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), bar_h));
+    // 顶部栏容器色 background(:95)。
+    ui.painter()
+        .rect_filled(bar_rect, egui::CornerRadius::ZERO, scheme.background);
+    let chrome = resolve_back_button_chrome(style);
+    let chrome_dp = chrome.touch_target_dp();
+    let back_center = egui::pos2(
+        bar_rect.min.x + NAV_ICON_LEADING_PAD_DP + chrome_dp * 0.5,
+        bar_rect.center().y,
+    );
+    let back_icon_dp = 24.0;
+    let back_rect =
+        egui::Rect::from_center_size(back_center, egui::vec2(back_icon_dp, back_icon_dp));
+    let back_tint = scheme.on_background;
+    let back_icon: &'static crate::render::icons::Icon =
+        if matches!(chrome, BackButtonChrome::GlasmioIsolated) {
+            // GlasmioIsolatedIconButton(Rounded.ArrowBack)。
+            &crate::render::icons::ARROW_BACK_ROUNDED
+        } else {
+            // GlassIconButton(Outlined.ArrowBack)。
+            &crate::render::icons::ARROW_BACK_OUTLINED
+        };
+    paint_icon(ui.painter(), back_icon, back_rect, back_tint);
+    // 标题: 单行, TitleLarge, onBackground(:65-69)。
+    let title_text = subpage_title(title);
+    let title_galley = ui.painter().layout_job({
+        let mut fmt = text_format(TypeToken::TitleLarge);
+        fmt.color = scheme.on_background;
+        egui::text::LayoutJob::single_section(title_text, fmt)
+    });
+    let title_x = back_center.x + chrome_dp * 0.5 + NAV_TITLE_GAP_DP;
+    let title_y = bar_rect.center().y - title_galley.size().y * 0.5;
+    ui.painter().galley(
+        egui::pos2(title_x, title_y),
+        title_galley,
+        scheme.on_background,
+    );
+    // 内容区: 左右 16 内边距(pageInset), 由调用方在顶部栏下方排内容。
+    let content_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            bar_rect.min.x + content_horizontal_inset_dp(),
+            bar_rect.max.y,
+        ),
+        egui::vec2(
+            (bar_rect.width() - 2.0 * content_horizontal_inset_dp()).max(0.0),
+            ui.available_height() - bar_h,
+        ),
+    );
+    ui.allocate_rect(content_rect, egui::Sense::hover());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,9 +205,10 @@ mod tests {
             resolve_back_button_chrome(style(false, true)),
             BackButtonChrome::GlassIconButton
         );
+        // glasmioChromeEnabled() 只看 UiStyle==LiquidGlass, 不看 host 是否存在。
         assert_eq!(
             resolve_back_button_chrome(style(true, false)),
-            BackButtonChrome::GlassIconButton
+            BackButtonChrome::GlasmioIsolated
         );
         assert_eq!(
             resolve_back_button_chrome(style(true, true)),

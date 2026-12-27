@@ -6,11 +6,12 @@
 //!   LiquidGlass(含 glasmio) spring(dampingRatio=1, stiffness=380) + tween(180);
 //!   classic 走 MaterialTheme.motionScheme 默认档(未固定数值, 记 None);
 //! - :74-90 AccordionChevron: Icon size 24dp, rotate 0↔180;
-//! - :92-127 AccordionIconButton: 非 LiquidGlass 走 GlassIconButton size 48dp
-//!   内嵌 24dp chevron 旋转; LiquidGlass(非 glasmio 由 UiStyle 判定, 本文件口径
-//!   用 SettingsStyle.is_glasmio 近似 Glasmio 分支, LiquidGlass 非 glasmio 仍走
-//!   同一 GlassIconButton 48dp 分支, 只有 glasmio chrome 走
-//!   GlasmioPlainDisclosureButton, 无固定像素尺寸, 记未钉死);
+//! - :92-127 AccordionIconButton: 判据是 `LocalUiStyle.current == UiStyle.LiquidGlass`
+//!   (AccordionControls.kt:107), 不是 SettingsStyle.is_glasmio 的 "LiquidGlass && host"。
+//!   LiquidGlass 分支走 GlasmioPlainDisclosureButton (GlasmioChromeBridge.kt:315-336:
+//!   Box.size(48.dp) 内嵌 SfIcon("chevron.up"/"chevron.down", size 20.dp), 按展开态
+//!   换符号、不旋转); 其余 (classic) 走 GlassIconButton.size(48.dp) 内嵌 24dp
+//!   AccordionChevron 旋转 (AccordionControls.kt:74-90 + :112-126)。
 //! - :174-207 AccordionHeader: Row heightIn(min=48dp),
 //!   contentPadding 默认 horizontal=16/vertical=8;
 //! - SettingsCards.kt:82-152 SettingsCard: glasmio 分支委托
@@ -26,10 +27,15 @@
 //! 本批(B03)只落组件几何与状态机纯函数, 不接入任何页面、不碰 main.rs、不碰 golden
 //! (FIX_PLAN B03: "新增测试: 组件单测; 不碰 golden")。接入由后续批次(C07f/C09b 等)完成。
 
+use crate::render::icons::{
+    paint_icon, EXPAND_MORE_OUTLINED, KEYBOARD_ARROW_DOWN_ROUNDED, KEYBOARD_ARROW_UP_ROUNDED,
+};
 use crate::screens::mine::settings::layout::{
     SettingsStyle, GLASMIO_MEDIUM_CORNER_DP, LIQUID_GLASS_CARD_CORNER_DP, MIN_ROW_HEIGHT_DP,
 };
+use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
+use crate::theme::type_scale::{text_format, TypeToken};
 
 /// 可展开分组卡的三种容器形态(FIX_PLAN B03 验收①)。
 /// Classic 与 LiquidGlass(非 glasmio)在安卓源码里走同一段 Compose 分支,
@@ -129,32 +135,43 @@ pub const fn header_vertical_padding_dp() -> f32 {
 }
 
 /// 展开/收起切换的视觉呈现方式。
-/// classic/LiquidGlass: 单一 chevron 图标旋转 0↔180(AccordionChevron)。
-/// Glasmio: 两枚不同符号(chevron.up/chevron.down)按展开态二选一, 不旋转
-/// (SettingsCards.kt:102-109)。
+/// classic: 单一 chevron 图标旋转 0↔180(AccordionChevron, AccordionControls.kt:74-90)。
+/// LiquidGlass(含 glasmio): 两枚不同符号(chevron.up/chevron.down)按展开态二选一,
+/// 不旋转(GlasmioPlainDisclosureButton, GlasmioChromeBridge.kt:329-334)。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ToggleAffordance {
     RotatingChevron { button_dp: f32, icon_dp: f32 },
     SwappedGlyph { box_dp: f32, icon_dp: f32 },
 }
 
-/// 头部展开指示控件几何(AccordionControls.kt:92-127 button 48/chevron 24;
-/// SettingsCards.kt:102-109 glasmio box 22/icon 17)。
+/// 头部展开指示控件几何:
+/// - classic: AccordionIconButton 非 LiquidGlass 支 → GlassIconButton.size(48.dp)
+///   内嵌 AccordionChevron.size(24.dp)(AccordionControls.kt:112-126, :83);
+/// - LiquidGlass: AccordionIconButton LiquidGlass 支 → GlasmioPlainDisclosureButton
+///   Box.size(48.dp) 内嵌 SfIcon size 20.dp(GlasmioChromeBridge.kt:325, :333);
+/// - Glasmio(SettingsCards.kt 的 SettingsGroupedList 委托): 不走 AccordionIconButton,
+///   而是 SettingsPreferenceEntry 的 trailing SfIcon(Modifier.size(22.dp), size 17.dp,
+///   SettingsCards.kt:102-109)。
 pub fn toggle_affordance(style: CardStyle) -> ToggleAffordance {
     match style {
         CardStyle::Glasmio => ToggleAffordance::SwappedGlyph {
             box_dp: 22.0,
             icon_dp: 17.0,
         },
-        CardStyle::Classic | CardStyle::LiquidGlass => ToggleAffordance::RotatingChevron {
+        CardStyle::LiquidGlass => ToggleAffordance::SwappedGlyph {
+            box_dp: 48.0,
+            icon_dp: 20.0,
+        },
+        CardStyle::Classic => ToggleAffordance::RotatingChevron {
             button_dp: 48.0,
             icon_dp: 24.0,
         },
     }
 }
 
-/// chevron 目标旋转角度(AccordionChevron, AccordionControls.kt:79-83):
-/// 展开 180°, 收起 0°。只对 RotatingChevron 形态有意义。
+/// chevron 目标旋转角度(AccordionChevron, AccordionControls.kt:74-83):
+/// 展开 180°, 收起 0°。只对 RotatingChevron 形态(classic)有意义;
+/// LiquidGlass/Glasmio 换符号不旋转。
 pub fn chevron_rotation_deg(expanded: bool) -> f32 {
     if expanded {
         180.0
@@ -163,9 +180,9 @@ pub fn chevron_rotation_deg(expanded: bool) -> f32 {
     }
 }
 
-/// 效果动效时长(ms)。LiquidGlass 族(含 glasmio) tween(180)
-/// (accordionEffectsSpec, AccordionControls.kt:69-71); classic 走宿主
-/// motionScheme 默认档, 未钉死具体数值, 记 None。
+/// 效果动效时长(ms)。判据是 `LocalUiStyle.current == UiStyle.LiquidGlass`
+/// (AccordionControls.kt:70), 与 host 无关; LiquidGlass 与 Glasmio 都 tween(180)。
+/// classic 走 MaterialTheme.motionScheme.fastEffectsSpec() 默认档, 未钉死具体数值, 记 None。
 pub fn accordion_effects_duration_ms(style: CardStyle) -> Option<u32> {
     if style.is_liquid_glass_family() {
         Some(180)
@@ -174,9 +191,9 @@ pub fn accordion_effects_duration_ms(style: CardStyle) -> Option<u32> {
     }
 }
 
-/// 空间动效弹簧参数(critically damped)。LiquidGlass 族
-/// spring(dampingRatio=1, stiffness=380)(accordionSpatialSpec,
-/// AccordionControls.kt:60-66); classic 走宿主默认档, 记 None。
+/// 空间动效弹簧参数(critically damped)。判据 `LocalUiStyle.current == UiStyle::LiquidGlass`
+/// (AccordionControls.kt:60-63): LiquidGlass 与 Glasmio 都 spring(dampingRatio=1, stiffness=380);
+/// classic 走 MaterialTheme.motionScheme.fastSpatialSpec() 默认档, 记 None。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpringParams {
     pub damping_ratio: f32,
@@ -217,6 +234,121 @@ impl ExpandableCardState {
     pub fn set_expanded(&mut self, expanded: bool) {
         self.expanded = expanded;
     }
+}
+
+/// 可展开分组卡的真实绘制入口(SettingsCards.kt:82-152 SettingsCard)。
+/// 布局要点(逐条对安卓):
+/// - 卡片容器: fillMaxWidth, clip(cardShape) + glassSurfaceBackground(colors.surfaceContainer),
+///   圆角 classic=SleepyTheme.shapes.large(16) / LiquidGlass=FlClashGlassShape(26);
+/// - 头部 AccordionHeader(AccordionControls.kt:174-207): Row fillMaxWidth,
+///   padding(horizontal=16, vertical=8), heightIn(min=48), spacedBy(8), CenterVertically;
+///   标题列 weight(1f) Text(title, headingStyle, onSurface), headingStyle 非 glasmio =
+///   titleSmall SemiBold(SettingsLayout.kt:79-88); 尾部 AccordionIconButton;
+/// - 展开内容: 经典/LiquidGlass 分支 padding(start=16, end=16, top=8, bottom=16)
+///   (SettingsCards.kt:140-145), glasmio 分支无额外 padding(:115-117)。
+///
+/// 本函数只做整卡的组件级绘制(不接页面), 供 golden 组件场景消费。
+pub fn paint_expandable_card(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: CardStyle,
+    title: &str,
+    state: &mut ExpandableCardState,
+) {
+    let corner = card_corner_dp(style);
+    let header_min = header_min_height_dp(style);
+    let pad_x = header_horizontal_padding_dp();
+    let pad_y = header_vertical_padding_dp();
+    let content_pad = card_content_padding_dp(style);
+    // 展开内容占位块高度(真实内容由接入页面提供, 组件场景固定 24dp 便于比对)。
+    const CONTENT_PLACEHOLDER_DP: f32 = 24.0;
+
+    // 卡片底: surfaceContainer, 圆角按形态; 内容在卡内排。
+    egui::Frame::new()
+        .fill(scheme.surface_container)
+        .corner_radius(egui::CornerRadius::same(corner as u8))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            // 头部行: 固定高度至少 header_min, 横向 16 / 纵向 8 内边距, 标题与箭头水平居中。
+            let header_rect = egui::Rect::from_min_size(
+                ui.cursor().min,
+                egui::vec2(
+                    ui.available_width(),
+                    (header_min + 2.0 * pad_y).max(header_min),
+                ),
+            );
+            let resp = ui.allocate_rect(header_rect, egui::Sense::click());
+            if resp.clicked() {
+                state.toggle();
+            }
+            // 标题: headingStyle 非 glasmio = titleSmall SemiBold(SettingsLayout.kt:79-88)。
+            let title_token = TypeToken::TitleSmall;
+            let title_color = scheme.on_surface;
+            let galley = ui.painter().layout_job({
+                let mut fmt = text_format(title_token);
+                fmt.color = title_color;
+                egui::text::LayoutJob::single_section(
+                    crate::render::strings::resolve_string(title),
+                    fmt,
+                )
+            });
+            let text_x = header_rect.min.x + pad_x;
+            let text_y = header_rect.center().y - galley.size().y * 0.5;
+            ui.painter()
+                .galley(egui::pos2(text_x, text_y), galley, title_color);
+            // 尾部展开指示控件: 几何按 toggle_affordance; 只画图形, 不画旋转动画。
+            let (box_dp, icon_dp) = match toggle_affordance(style) {
+                ToggleAffordance::RotatingChevron { button_dp, icon_dp } => (button_dp, icon_dp),
+                ToggleAffordance::SwappedGlyph { box_dp, icon_dp } => (box_dp, icon_dp),
+            };
+            let box_rect = egui::Rect::from_center_size(
+                egui::pos2(
+                    header_rect.max.x - pad_x - box_dp * 0.5,
+                    header_rect.center().y,
+                ),
+                egui::vec2(box_dp, box_dp),
+            );
+            let icon_rect =
+                egui::Rect::from_center_size(box_rect.center(), egui::vec2(icon_dp, icon_dp));
+            let icon: &'static crate::render::icons::Icon = match style {
+                CardStyle::Classic => {
+                    // AccordionChevron: Icons.Outlined.ExpandMore, rotate 0↔180。
+                    &EXPAND_MORE_OUTLINED
+                }
+                CardStyle::LiquidGlass | CardStyle::Glasmio => {
+                    if state.expanded() {
+                        &KEYBOARD_ARROW_UP_ROUNDED
+                    } else {
+                        &KEYBOARD_ARROW_DOWN_ROUNDED
+                    }
+                }
+            };
+            let tint = scheme.on_surface_variant;
+            paint_icon(ui.painter(), icon, icon_rect, tint);
+            // 展开内容: 仅当 expanded, 按 content_pad 内缩(glasmio 为 0),
+            // 真实占用纵向空间, 让卡片高度 = 头部 + 内容 padding + 占位块。
+            if state.expanded() {
+                let top = header_rect.max.y;
+                let content_height = content_pad.top + CONTENT_PLACEHOLDER_DP + content_pad.bottom;
+                let content_rect = egui::Rect::from_min_size(
+                    egui::pos2(header_rect.min.x, top),
+                    egui::vec2(header_rect.width(), content_height),
+                );
+                ui.allocate_rect(content_rect, egui::Sense::hover());
+                let placeholder_rect = egui::Rect::from_min_size(
+                    egui::pos2(header_rect.min.x + content_pad.left, top + content_pad.top),
+                    egui::vec2(
+                        (header_rect.width() - content_pad.left - content_pad.right).max(0.0),
+                        CONTENT_PLACEHOLDER_DP,
+                    ),
+                );
+                ui.painter().rect_filled(
+                    placeholder_rect,
+                    egui::CornerRadius::same(corner_radius(ShapeToken::Small) as u8),
+                    scheme.surface_container_high,
+                );
+            }
+        });
 }
 
 #[cfg(test)]
@@ -281,11 +413,13 @@ mod tests {
                 icon_dp: 24.0
             }
         );
+        // LiquidGlass 走 AccordionIconButton 的 LiquidGlass 分支:
+        // GlasmioPlainDisclosureButton 48dp 盒 + 20dp 静态双箭头, 不旋转。
         assert_eq!(
             toggle_affordance(CardStyle::LiquidGlass),
-            ToggleAffordance::RotatingChevron {
-                button_dp: 48.0,
-                icon_dp: 24.0
+            ToggleAffordance::SwappedGlyph {
+                box_dp: 48.0,
+                icon_dp: 20.0
             }
         );
         assert_eq!(
