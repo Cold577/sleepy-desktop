@@ -151,7 +151,9 @@ fn widget_targets_carry_16dp_pane_outline_and_theme_growth_direction() {
             | GoldenFamily::Nav
             | GoldenFamily::Dropdown
             | GoldenFamily::Picker
-            | GoldenFamily::Component => assert!(meta.pane_outline.is_none(), "{}", t.id),
+            | GoldenFamily::Component
+            | GoldenFamily::SettingsPage
+            | GoldenFamily::WeekPage => assert!(meta.pane_outline.is_none(), "{}", t.id),
         }
         let expected = match t.theme {
             ThemeVariant::GlassLight => Some(-1),
