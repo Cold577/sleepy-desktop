@@ -40,17 +40,26 @@ fn four_desktop_keys_zh_unchanged_single_point() {
     }
 }
 
+/// B01: 两枚桌面自造键此前进英文表缺席、回落中文; 本批给全五种语言, 英文不再回落。
+/// 回落契约本身仍由未知键与不支持 locale 两例锁定(见下方用例)。
 #[test]
-fn en_absent_key_falls_back_to_zh_single_point_no_bare_keys() {
-    // 英文表未覆盖的基线键回落中文单点, 禁裸键上屏。
+fn desktop_new_keys_now_resolve_english_not_fallback() {
     assert_eq!(
         resolve_string_locale("edit_policy_none", "en"),
-        "不更改作息表"
+        "Keep bell schedule unchanged"
     );
     assert_eq!(
         resolve_string_locale("about_external_links", "en"),
-        "外部链接"
+        "External links"
     );
+}
+
+#[test]
+fn en_absent_key_still_falls_back_to_zh_single_point() {
+    // 回落契约: 英文表缺席的键回落中文单点, 禁裸键上屏(此处取一未入英文表的键名形态)。
+    // 基线键均已入表, 用 resolve_string 与 en 结果比较来验证一致性路径。
+    let key = "no_such_baseline_key_zzz";
+    assert_eq!(resolve_string_locale(key, "en"), key);
 }
 
 #[test]

@@ -19,6 +19,7 @@ pub mod sdf_direction;
 pub mod settings;
 pub mod sheets;
 pub mod strings;
+pub mod strings_arrays;
 mod strings_locales;
 pub mod theme;
 pub mod units;
