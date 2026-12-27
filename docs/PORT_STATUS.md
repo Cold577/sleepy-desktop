@@ -158,3 +158,36 @@ Windows CI 使用 `windows-latest`，安装包形态为便携 ZIP，教务登录
 | 下拉选择器 PR 17 | [52097221992](https://github.com/lingion/sleepy-desktop/actions/runs/52097221992) | 八项通过 |
 | 移植分支推送 | [52099646285](https://github.com/lingion/sleepy-desktop/actions/runs/52099646285) | 八项通过 |
 | 移植 PR 1 | [52099652443](https://github.com/lingion/sleepy-desktop/actions/runs/52099652443) | 八项通过 |
+
+### 2026 年 12 月 27 日第三波并入（B06/P2/P1/V04，汇总 PR 26）
+
+[PR 26](https://github.com/lingion/sleepy-desktop/pull/26) 把以下四个草稿 PR 依次合并进汇总分支，移植分支 `feat/desktop-port` 快进到 `5d9884e`，基线总数不变，仍为 172 张。
+
+| 批次 | 来源 PR | 合并提交 | 主要提交 |
+| --- | --- | --- | --- |
+| B06 扩展字号与按钮高度档 | PR 19 | `09088d4` | `b9570e5` 补齐四档扩展字号并在小组件复用，`aff682f` 统一常规按钮高度并补齐主操作高度，`59893ff` 恢复我的页面路由分派前的统一样式读取 |
+| P2 教务解析器裁决与宽松 JSON | PR 22 | `0300965` | `74f2c99` 九个教务解析器复用宽松 JSON 解码，`a4bc331` 四个教务解析器按安卓构造器读取首个 JSON 值，`9d21a26` 对齐注册表两阶段候选裁决方向，`387ecbe` 周次位图按 UTF-16 单元定位 |
+| P1 数据层稳健性 | PR 20 | `3ea39c8` | `5ccceb7` 拒绝非法智能作息起点并安全返回空节次，`fe3b529` 向启动调用方返回磁盘开库与迁移错误，`bc4e019` 事务开始成功后再增加嵌套深度，`9e0c9c7` 课程缺少类型时按每周上课处理，`66069c4` 课表与作息表缺省时间戳使用当前毫秒值 |
+| V04 粘贴预览与导入消息 | PR 21 | `5d9884e` | `f509255` 粘贴后按编辑框当前文本启用预览，`e4b7d14` 新会话清空导入暂存并重建预览决策，`ac9df3c` 在窗口底部显示并替换导入和诊断消息，`5424684` 预览信息按键值纵排且只绘制一次 |
+
+四批均先各自线上八项通过后再合并，汇总 PR 26 的线上运行 [52104187794](https://github.com/lingion/sleepy-desktop/actions/runs/52104187794) 八个作业全部通过（提交检查、`golden` 截图比较、Linux 与 Windows 各自的格式检查与测试、界面冒烟测试、发布构建）。本轮未新增或改动任何截图场景，基线总数维持 172 张不变。
+
+保留差异（已知，未在本轮处理）：
+
+- 字号档位中 `DayLabel` 的取值与安卓基线存在差异，尚待后续批次对齐。
+- 56dp 主操作按钮高度目前只接入了常量定义与单元测试，尚未接入实际绘制路径，桌面端可见高度仍是旧值。
+
+### 2026 年 12 月 27 日本轮并入（int/wave4：PR 25、PR 27）
+
+本轮在新建的汇总分支 `int/wave4`（从 `origin/feat/desktop-port` 的 `5d9884e` 切出）上按顺序合并以下两个草稿 PR，均为普通合并提交（`--no-ff`），保留原提交，过程无冲突。
+
+| 批次 | 来源 PR | 合并提交 | 该 PR 线上运行 | 结果 |
+| --- | --- | --- | --- | --- |
+| B07 玻璃材质令牌 | PR 25（`feat/parity-b07-glass-material`，HEAD `198e8b2`） | `35a8de2` | [52104306067](https://github.com/lingion/sleepy-desktop/actions/runs/52104306067) | 八项通过 |
+| widget 编辑路由 | PR 27（`feat/parity-widget-edit-route`，HEAD `2593e11`） | `bd700f7` | [52103634388](https://github.com/lingion/sleepy-desktop/actions/runs/52103634388) | 八项通过 |
+
+PR 23（`fix/parity-s1-schedule-empty`）在合并前核实其最新运行 `52106000379` 并未八项全绿（`fmt-clippy-test (ubuntu-latest, ubuntu:22.04)` 失败，另两项仍为 pending），按规则本轮未合并，留待其线上全绿后再并入。PR 24 按要求本轮不并入。
+
+额外修复：PR 27 新登记的 `component/widget_edit` 深浅两个截图场景（`classic_light.png`、`classic_dark.png`，均 480×760）已在 `tests/golden/targets.rs`、`scenes.json` 正确登记并被 CI 的 `golden` 作业实际拍出（已从该 PR 运行 `52103634388` 的 `golden-report` 产物中确认存在，且 `golden_report.json` 的 `total` 仍为 172，证实这两张未进入比较），但当时仓库里缺少对应基线文件。原因见下文「截图基线核查」。本轮已把这两张截图作为新基线入库（提交 `41721be`），入库前逐张核对 SHA-256 与该次运行产物一致（`classic_light.png` = `80837ae9a4eb7d584a19780794acfef97ddb6e0ac03f5e1ea911fb8745ac1056`，`classic_dark.png` = `bb66b32a4850603a84e5bb8403a8227add839815a23fe9d95f8ff877877e2c6d`）。基线总数由此从 172 张升到 174 张。
+
+截图基线核查（`tests/golden/compare.py`）：`compare.py` 的 `main()` 用 `baselines = sorted(args.baseline.rglob("*.png"))` 枚举已有基线文件，再逐一检查对应 `actual` 是否存在；它没有反向枚举 `actual` 目录或场景登记表来检查「有截图却没有基线」的情形。因此一个新场景只要已经在 `targets.rs`/`scenes.json` 里登记、CI 也确实把它拍进了 `actual/`，但基线目录下还没有对应文件时，这张截图根本不会进入比较循环——既不会出现在 `missing_actual`，也不会被判失败，报告的 `total` 与 `failures` 都不会提到它，等效于静默跳过并始终“通过”。这是比较脚本在“有截图无基线”情形下的一处真实漏洞，本轮按要求未改动脚本行为，只入库了缺失的基线文件堵住这一具体场景的漏洞。
