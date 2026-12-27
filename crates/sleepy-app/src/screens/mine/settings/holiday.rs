@@ -520,3 +520,80 @@ pub fn data_source_action(is_loading: bool) -> DataSourceAction {
         clickable: !is_loading,
     }
 }
+
+/// 数据源卡状态机 (:100-104, :218-226): Loading/Failed/Empty/Loaded 四态,
+/// 与安卓 `HolidayUiState` 枚举逐一对应。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataSourceUiState {
+    Loading,
+    Failed,
+    Empty,
+    Loaded,
+}
+
+/// 数据源卡失败/空行二选一 (:333-347): Failed 优先于 Empty 判定, 其余态不出行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataSourceLine {
+    None,
+    Failed,
+    Empty,
+}
+
+pub fn data_source_line(state: DataSourceUiState) -> DataSourceLine {
+    match state {
+        DataSourceUiState::Failed => DataSourceLine::Failed,
+        DataSourceUiState::Empty => DataSourceLine::Empty,
+        DataSourceUiState::Loading | DataSourceUiState::Loaded => DataSourceLine::None,
+    }
+}
+
+#[cfg(test)]
+mod data_source_and_year_tests {
+    use super::*;
+
+    #[test]
+    fn year_pager_boundary_matches_min_max() {
+        assert!(!year_prev_enabled(MIN_YEAR));
+        assert!(year_prev_enabled(MIN_YEAR + 1));
+        assert!(year_next_enabled(MAX_YEAR - 1));
+        assert!(!year_next_enabled(MAX_YEAR));
+    }
+
+    #[test]
+    fn data_source_action_clickable_iff_not_loading() {
+        assert_eq!(
+            data_source_action(false),
+            DataSourceAction {
+                is_loading: false,
+                clickable: true,
+            }
+        );
+        assert_eq!(
+            data_source_action(true),
+            DataSourceAction {
+                is_loading: true,
+                clickable: false,
+            }
+        );
+    }
+
+    #[test]
+    fn data_source_line_failed_takes_priority_over_empty() {
+        assert_eq!(
+            data_source_line(DataSourceUiState::Failed),
+            DataSourceLine::Failed
+        );
+        assert_eq!(
+            data_source_line(DataSourceUiState::Empty),
+            DataSourceLine::Empty
+        );
+        assert_eq!(
+            data_source_line(DataSourceUiState::Loading),
+            DataSourceLine::None
+        );
+        assert_eq!(
+            data_source_line(DataSourceUiState::Loaded),
+            DataSourceLine::None
+        );
+    }
+}
