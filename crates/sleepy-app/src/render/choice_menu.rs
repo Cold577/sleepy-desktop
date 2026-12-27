@@ -413,8 +413,8 @@ pub fn material_menu_width(anchor_width: f32) -> f32 {
     anchor_width.clamp(MENU_MIN_WIDTH_DP, MENU_MAX_WIDTH_DP)
 }
 
-/// 经典态菜单估算高：`DropdownMenuVerticalPadding` 8 × 2 + 分组纵向内边距 2 × 2
-/// + 选项数 × 最小项高 44（`Menu.kt:2384`、`MenuDefaults.DropdownMenuGroupContentPadding`、
+/// 经典态菜单估算高：`DropdownMenuVerticalPadding` 8 × 2 加上分组纵向内边距 2 × 2，
+/// 再加上选项数 × 最小项高 44（`Menu.kt:2384`、`MenuDefaults.DropdownMenuGroupContentPadding`、
 /// `SegmentedMenuTokens.Item`）。
 pub fn material_menu_estimated_height(option_count: usize) -> f32 {
     MENU_VERTICAL_PADDING_DP * 2.0
@@ -2524,86 +2524,87 @@ mod tests {
         assert!(!glass_source_ready_for_handoff(anchor, menu, &open, 1.0));
         let closed = ChoiceMotion::settled(false);
         assert!(glass_source_ready_for_handoff(anchor, menu, &closed, 1.0));
-        #[test]
-        fn glass_dropdown_static_paints_menu_at_estimated_height() {
-            let ctx = egui::Context::default();
-            let s = scheme();
-            let opts = options();
-            let mut captured = None;
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::pos2(0.0, 0.0),
-                    egui::vec2(480.0, 760.0),
-                )),
-                ..Default::default()
-            };
-            let _ = ctx.run_ui(input, |ui| {
-                ui.add_space(64.0);
-                let result = paint_glass_dropdown(
-                    ui,
-                    &s,
-                    ChoiceViewport::new(480.0, 760.0),
-                    "选择课表",
-                    "第二张课表",
-                    &opts,
-                    "b",
-                    true,
-                    None,
-                );
-                captured = Some((
-                    result.card_rect,
-                    result.card_response.rect,
-                    result.menu.map(|m| (m.rect, m.rows)),
-                ));
-            });
-            let (card_rect, response_rect, menu) = captured.expect("glass dropdown ran");
-            assert_eq!(card_rect, response_rect);
-            assert!((card_rect.height() - 76.0).abs() < 1e-3);
-            let (menu_rect, rows) = menu.expect("static glass dropdown draws its menu");
-            assert_eq!(menu_rect.width(), 250.0);
-            assert_eq!(rows.len(), 3);
-            assert_eq!(menu_rect.min.y, card_rect.min.y);
-        }
+    }
 
-        #[test]
-        fn material_dropdown_expanded_places_menu_below_field() {
-            let ctx = egui::Context::default();
-            let s = scheme();
-            let opts = options();
-            let mut captured = None;
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::pos2(0.0, 0.0),
-                    egui::vec2(412.0, 800.0),
-                )),
-                ..Default::default()
-            };
-            let _ = ctx.run_ui(input, |ui| {
-                let result = ui.scope(|ui| {
-                    ui.allocate_ui(egui::vec2(300.0, 0.0), |ui| {
-                        paint_material_dropdown(
-                            ui,
-                            &s,
-                            ChoiceViewport::new(412.0, 800.0),
-                            "选择课表",
-                            "第一张课表",
-                            &opts,
-                            "a",
-                            true,
-                            true,
-                        )
-                    })
-                });
-                captured = Some(result.inner.inner);
+    #[test]
+    fn glass_dropdown_static_paints_menu_at_estimated_height() {
+        let ctx = egui::Context::default();
+        let s = scheme();
+        let opts = options();
+        let mut captured = None;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(480.0, 760.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| {
+            ui.add_space(64.0);
+            let result = paint_glass_dropdown(
+                ui,
+                &s,
+                ChoiceViewport::new(480.0, 760.0),
+                "选择课表",
+                "第二张课表",
+                &opts,
+                "b",
+                true,
+                None,
+            );
+            captured = Some((
+                result.card_rect,
+                result.card_response.rect,
+                result.menu.map(|m| (m.rect, m.rows)),
+            ));
+        });
+        let (card_rect, response_rect, menu) = captured.expect("glass dropdown ran");
+        assert_eq!(card_rect, response_rect);
+        assert!((card_rect.height() - 76.0).abs() < 1e-3);
+        let (menu_rect, rows) = menu.expect("static glass dropdown draws its menu");
+        assert_eq!(menu_rect.width(), 250.0);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(menu_rect.min.y, card_rect.min.y);
+    }
+
+    #[test]
+    fn material_dropdown_expanded_places_menu_below_field() {
+        let ctx = egui::Context::default();
+        let s = scheme();
+        let opts = options();
+        let mut captured = None;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(412.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| {
+            let result = ui.scope(|ui| {
+                ui.allocate_ui(egui::vec2(300.0, 0.0), |ui| {
+                    paint_material_dropdown(
+                        ui,
+                        &s,
+                        ChoiceViewport::new(412.0, 800.0),
+                        "选择课表",
+                        "第一张课表",
+                        &opts,
+                        "a",
+                        true,
+                        true,
+                    )
+                })
             });
-            let result = captured.expect("material dropdown ran");
-            let menu = result
-                .menu
-                .expect("expanded material dropdown draws its menu");
-            assert_eq!(menu.items.len(), 3);
-            assert_eq!(menu.rect.width(), 300.0);
-            assert_eq!(menu.rect.min.y, result.field_rect.max.y);
-            assert_eq!(menu.origin, (0.0, 0.0));
-        }
+            captured = Some(result.inner.inner);
+        });
+        let result = captured.expect("material dropdown ran");
+        let menu = result
+            .menu
+            .expect("expanded material dropdown draws its menu");
+        assert_eq!(menu.items.len(), 3);
+        assert_eq!(menu.rect.width(), 300.0);
+        assert_eq!(menu.rect.min.y, result.field_rect.max.y);
+        assert_eq!(menu.origin, (0.0, 0.0));
     }
 }
