@@ -25,7 +25,7 @@ pub enum GoldenFamily {
     Nav,
     /// B04: 独立组件场景 (日期选择器/时间选择器), 画面为组件本身, 非整页。
     Picker,
-    /// B03: 独立组件场景 (可展开分组卡/子页通用外壳), 画面为组件本身, 非整页。
+    /// 独立组件场景 (可展开分组卡/子页通用外壳 B03, 分段切换器 B02), 画面为组件本身, 非整页。
     Component,
 }
 
@@ -45,6 +45,20 @@ impl PickerComponent {
     }
 }
 
+/// 组件族 (B02 分段切换器), 与 ThemeVariant 的材质分叉配对出经典/玻璃两态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ComponentForm {
+    Segmented,
+}
+
+impl ComponentForm {
+    pub fn slug(self) -> &'static str {
+        match self {
+            ComponentForm::Segmented => "segmented",
+        }
+    }
+}
+
 /// B03 组件场景组件族(可展开分组卡 / 子页通用外壳)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ComponentFamily {
@@ -58,6 +72,13 @@ impl ComponentFamily {
             ComponentFamily::ExpandableCard => "expandable_card",
             ComponentFamily::SubpageShell => "subpage_shell",
         }
+    }
+}
+
+fn component_form_from_id(id: &str) -> ComponentForm {
+    match id {
+        "segmented" => ComponentForm::Segmented,
+        other => panic!("scenes.json 未知 component form: {other}"),
     }
 }
 
@@ -131,6 +152,8 @@ pub struct GoldenTarget {
     pub picker_component: Option<PickerComponent>,
     /// B03 组件场景的组件族; 其余家族为 None。
     pub component_family: Option<ComponentFamily>,
+    /// B02: 组件族形态; 非组件目标一律 None。
+    pub component_form: Option<ComponentForm>,
 }
 
 impl GoldenTarget {
@@ -326,6 +349,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 header_variant: "default",
                                 picker_component: None,
                                 component_family: None,
+                                component_form: None,
                             });
                         }
                     }
@@ -363,6 +387,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 header_variant: "default",
                                 picker_component: None,
                                 component_family: None,
+                                component_form: None,
                             });
                         }
                     }
@@ -398,6 +423,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 header_variant: "default",
                                 picker_component: None,
                                 component_family: None,
+                                component_form: None,
                             });
                         }
                     }
@@ -427,6 +453,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 header_variant: leak_id(variant.to_string()),
                                 picker_component: None,
                                 component_family: None,
+                                component_form: None,
                             });
                         }
                     }
@@ -459,6 +486,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                     header_variant: leak_id(variant.to_string()),
                                     picker_component: None,
                                     component_family: None,
+                                    component_form: None,
                                 });
                             }
                         }
@@ -492,11 +520,12 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                             header_variant: "default",
                             picker_component: Some(component),
                             component_family: None,
+                            component_form: None,
                         });
                     }
                 }
             }
-            "component" => {
+            "component" if g.get("components").is_some() => {
                 // B03 组件场景: 组级 width/height 为组件外框逻辑尺寸,
                 // components × themes 展开; 基线图不入库, 新场景只拍 actual。
                 let width = g["width"].as_u64().expect("component width") as u32;
@@ -523,6 +552,32 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                             header_variant: "default",
                             picker_component: None,
                             component_family: Some(component),
+                            component_form: None,
+                        });
+                    }
+                }
+            }
+            "component" => {
+                // B02: 组件族 (分段切换器) × 形态 × 主题 (经典/玻璃 × 深浅)。
+                let (width, height) = layout_size(&doc, "component");
+                for form in g["forms"].as_array().expect("forms") {
+                    let form = component_form_from_id(form.as_str().expect("form id"));
+                    for theme in &themes {
+                        out.push(GoldenTarget {
+                            id: leak_id(format!("component/{}/{}.png", form.slug(), theme.slug())),
+                            family: GoldenFamily::Component,
+                            theme: *theme,
+                            widget_form: None,
+                            width,
+                            height,
+                            seed: GOLDEN_SEED,
+                            tab: None,
+                            nav_dock: false,
+                            long_names: false,
+                            header_variant: "default",
+                            picker_component: None,
+                            component_family: None,
+                            component_form: Some(form),
                         });
                     }
                 }
@@ -786,11 +841,19 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
             w,
             h,
         ),
-        GoldenFamily::Component => paint_component_frame(
+        GoldenFamily::Component if target.component_family.is_some() => paint_component_frame(
             ui,
             &scheme2,
             ui_style,
             target.component_family.expect("component family"),
+            w,
+            h,
+        ),
+        GoldenFamily::Component => paint_segmented_component_frame(
+            ui,
+            &scheme2,
+            ui_style,
+            target.component_form.expect("component target form"),
             w,
             h,
         ),
@@ -1445,6 +1508,50 @@ fn paint_widget_frame(
             egui::epaint::StrokeKind::Middle,
         );
     }
+}
+
+/// B02 组件帧: 分段切换器 SegmentedSwitcher 真绘制面 (`render::segmented::show_segmented_at`)。
+/// 画布按组件设计宽 320、高 120 (占位高经典 44、玻璃 48, 上下留观察余量), 背景取
+/// scheme.background (组件自身不自铺底)。画一条三选项、带徽标的经典/玻璃分段,
+/// 选中第一段, 露出滑块色块、文字、徽标胶囊三要素; `glass` 由主题的 UiStyle 决定
+/// (玻璃主题 true, 经典/自定义 false), 深浅由 scheme 决定。
+fn paint_segmented_component_frame(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    ui_style: UiStyle,
+    form: ComponentForm,
+    w: f32,
+    _h: f32,
+) {
+    ui.painter()
+        .rect_filled(ui.max_rect(), 0.0, scheme.background);
+    assert_eq!(
+        form,
+        ComponentForm::Segmented,
+        "组件族目前只有分段切换器一种形态"
+    );
+    let glass = ui_style == UiStyle::LiquidGlass;
+    let options = vec![
+        sleepy_app::render::segmented::SegmentOption::with_badge("week", "周视图", "实验"),
+        sleepy_app::render::segmented::SegmentOption::new("day", "日视图"),
+        sleepy_app::render::segmented::SegmentOption::new("list", "列表"),
+    ];
+    let pad = 16.0;
+    let width = (w - pad * 2.0).max(0.0);
+    let rect = egui::Rect::from_min_size(egui::pos2(pad, pad), egui::vec2(width, 48.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        sleepy_app::render::segmented::show_segmented_at(
+            ui,
+            scheme,
+            glass,
+            "golden_segmented",
+            &options,
+            &"week",
+            width,
+            None,
+            None,
+        );
+    });
 }
 
 /// 手写 PNG 编码 (8bit RGBA 非交错, filter 0): IHDR/IDAT/IEND,
