@@ -3,6 +3,7 @@ use crate::{styled_label, ShellApp};
 use sleepy_app::render::pages::{show_schedule_page_dated, ScheduleDateContext};
 use sleepy_app::render::strings::resolve_string;
 use sleepy_app::theme::course_color::pick_course_color_int;
+use sleepy_app::theme::metrics::CTA_BUTTON_HEIGHT_DP;
 use sleepy_app::theme::palette::WakeUpColorScheme;
 use sleepy_app::theme::type_scale::{text_format, TypeToken};
 use sleepy_core::prefs::store::UiStyle;
@@ -72,8 +73,10 @@ fn paint_empty_schedule(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpCo
         job.wrap.max_width = width;
         ui.painter().layout_job(job)
     });
-    let height =
-        48.0 + 3.0 * 12.0 + 2.0 * 56.0 + labels.iter().map(|label| label.size().y).sum::<f32>();
+    let height = 48.0
+        + 3.0 * 12.0
+        + 2.0 * CTA_BUTTON_HEIGHT_DP
+        + labels.iter().map(|label| label.size().y).sum::<f32>();
     let offset = if has_table {
         0.0
     } else {
@@ -94,8 +97,10 @@ fn paint_empty_schedule(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpCo
     let mut button = |text, fill, color| {
         let mut format = text_format(TypeToken::LabelLarge);
         format.color = color;
-        let rect =
-            egui::Rect::from_min_size(egui::pos2(card.left() + 24.0, y), egui::vec2(width, 56.0));
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(card.left() + 24.0, y),
+            egui::vec2(width, CTA_BUTTON_HEIGHT_DP),
+        );
         y += 68.0;
         ui.place(
             rect,
@@ -1236,6 +1241,17 @@ mod empty_schedule_golden {
             } else {
                 assert_eq!(card.center().y, 400.0, "{scene}");
             }
+            // 对齐 Theme.kt SleepyTheme.Buttons.ctaHeight=56dp: 空课表态两个主按钮
+            // 的高度必须取自 CTA_BUTTON_HEIGHT_DP, 不再写死字面量。
+            let primary_button = out
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.fill == scheme.primary => Some(rect.rect),
+                    _ => None,
+                })
+                .expect(scene);
+            assert_eq!(primary_button.height(), CTA_BUTTON_HEIGHT_DP, "{scene}");
         }
     }
 }
