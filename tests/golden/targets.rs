@@ -23,6 +23,29 @@ pub enum GoldenFamily {
     Widget,
     /// verify-2 单元7: 单栏导航四形态 (贴底经典/贴底玻璃/悬浮药丸/玻璃 Dock)。
     Nav,
+    /// B02: 共享组件 (分段切换器 SegmentedSwitcher) 组件场景。
+    Component,
+}
+
+/// 组件族 (B02 分段切换器), 与 ThemeVariant 的材质分叉配对出经典/玻璃两态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ComponentForm {
+    Segmented,
+}
+
+impl ComponentForm {
+    pub fn slug(self) -> &'static str {
+        match self {
+            ComponentForm::Segmented => "segmented",
+        }
+    }
+}
+
+fn component_form_from_id(id: &str) -> ComponentForm {
+    match id {
+        "segmented" => ComponentForm::Segmented,
+        other => panic!("scenes.json 未知 component form: {other}"),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -91,6 +114,8 @@ pub struct GoldenTarget {
     /// 网格 SchedulePageEnv; "three_line"/"center" 覆盖小窗节次头 prefs)。
     /// 其余场景一律 "default", 行为与改动前逐像素一致。
     pub header_variant: &'static str,
+    /// B02: 组件族形态; 非组件目标一律 None。
+    pub component_form: Option<ComponentForm>,
 }
 
 impl GoldenTarget {
@@ -119,7 +144,7 @@ pub fn target_meta(target: &GoldenTarget) -> TargetMeta {
             target.width as f32,
             target.height as f32,
         )),
-        GoldenFamily::Shell | GoldenFamily::Nav => None,
+        GoldenFamily::Shell | GoldenFamily::Nav | GoldenFamily::Component => None,
     };
     let border_rgb8 = match target.theme {
         ThemeVariant::GlassLight => Some(glass_border_rgb8(false)),
@@ -281,6 +306,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 nav_dock: false,
                                 long_names: false,
                                 header_variant: "default",
+                                component_form: None,
                             });
                         }
                     }
@@ -316,6 +342,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 nav_dock,
                                 long_names: false,
                                 header_variant: "default",
+                                component_form: None,
                             });
                         }
                     }
@@ -349,6 +376,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 nav_dock: false,
                                 long_names,
                                 header_variant: "default",
+                                component_form: None,
                             });
                         }
                     }
@@ -376,6 +404,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 nav_dock: false,
                                 long_names: false,
                                 header_variant: leak_id(variant.to_string()),
+                                component_form: None,
                             });
                         }
                     }
@@ -406,9 +435,33 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                     nav_dock: false,
                                     long_names: false,
                                     header_variant: leak_id(variant.to_string()),
+                                    component_form: None,
                                 });
                             }
                         }
+                    }
+                }
+            }
+            "component" => {
+                // B02: 组件族 (分段切换器) × 形态 × 主题 (经典/玻璃 × 深浅)。
+                let (width, height) = layout_size(&doc, "component");
+                for form in g["forms"].as_array().expect("forms") {
+                    let form = component_form_from_id(form.as_str().expect("form id"));
+                    for theme in &themes {
+                        out.push(GoldenTarget {
+                            id: leak_id(format!("component/{}/{}.png", form.slug(), theme.slug())),
+                            family: GoldenFamily::Component,
+                            theme: *theme,
+                            widget_form: None,
+                            width,
+                            height,
+                            seed: GOLDEN_SEED,
+                            tab: None,
+                            nav_dock: false,
+                            long_names: false,
+                            header_variant: "default",
+                            component_form: Some(form),
+                        });
                     }
                 }
             }
@@ -644,6 +697,14 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
             w,
             h,
             target.header_variant,
+        ),
+        GoldenFamily::Component => paint_component_frame(
+            ui,
+            &scheme2,
+            ui_style,
+            target.component_form.expect("component target form"),
+            w,
+            h,
         ),
     });
     let primitives = ctx.tessellate(output.shapes, 1.0);
@@ -1208,6 +1269,50 @@ fn paint_widget_frame(
             egui::epaint::StrokeKind::Middle,
         );
     }
+}
+
+/// B02 组件帧: 分段切换器 SegmentedSwitcher 真绘制面 (`render::segmented::show_segmented_at`)。
+/// 画布按组件设计宽 320、高 120 (占位高经典 44、玻璃 48, 上下留观察余量), 背景取
+/// scheme.background (组件自身不自铺底)。画一条三选项、带徽标的经典/玻璃分段,
+/// 选中第一段, 露出滑块色块、文字、徽标胶囊三要素; `glass` 由主题的 UiStyle 决定
+/// (玻璃主题 true, 经典/自定义 false), 深浅由 scheme 决定。
+fn paint_component_frame(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    ui_style: UiStyle,
+    form: ComponentForm,
+    w: f32,
+    _h: f32,
+) {
+    ui.painter()
+        .rect_filled(ui.max_rect(), 0.0, scheme.background);
+    assert_eq!(
+        form,
+        ComponentForm::Segmented,
+        "组件族目前只有分段切换器一种形态"
+    );
+    let glass = ui_style == UiStyle::LiquidGlass;
+    let options = vec![
+        sleepy_app::render::segmented::SegmentOption::with_badge("week", "周视图", "实验"),
+        sleepy_app::render::segmented::SegmentOption::new("day", "日视图"),
+        sleepy_app::render::segmented::SegmentOption::new("list", "列表"),
+    ];
+    let pad = 16.0;
+    let width = (w - pad * 2.0).max(0.0);
+    let rect = egui::Rect::from_min_size(egui::pos2(pad, pad), egui::vec2(width, 48.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        sleepy_app::render::segmented::show_segmented_at(
+            ui,
+            scheme,
+            glass,
+            "golden_segmented",
+            &options,
+            &"week",
+            width,
+            None,
+            None,
+        );
+    });
 }
 
 /// 手写 PNG 编码 (8bit RGBA 非交错, filter 0): IHDR/IDAT/IEND,

@@ -147,7 +147,7 @@ fn widget_targets_carry_16dp_pane_outline_and_theme_growth_direction() {
                 assert_eq!(pane.height_dp, t.height as f32, "{}", t.id);
                 assert_eq!(pane.corners_dp, [16.0; 4], "{}", t.id);
             }
-            GoldenFamily::Shell | GoldenFamily::Nav => {
+            GoldenFamily::Shell | GoldenFamily::Nav | GoldenFamily::Component => {
                 assert!(meta.pane_outline.is_none(), "{}", t.id)
             }
         }
@@ -288,8 +288,8 @@ fn scene_source_groups_p1_disabled_and_p0_count_matches() {
     }
     let total = golden_targets().len();
     assert_eq!(
-        total, 144,
-        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 课表头变体4"
+        total, 148,
+        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 课表头变体4 + 组件4"
     );
     // Cards / 导入预览 / 设置子页 P1 未接线, 不得出现在目标 id。
     for t in golden_targets() {
@@ -304,6 +304,38 @@ fn scene_source_groups_p1_disabled_and_p0_count_matches() {
             "设置子页 P1 未接线: {}",
             t.id
         );
+    }
+}
+
+#[test]
+fn component_segmented_covers_classic_glass_light_dark() {
+    // B02: 分段切换器组件场景经典/玻璃 × 深浅四态齐全, 每个目标都真组装出图元。
+    let targets: Vec<_> = golden_targets()
+        .into_iter()
+        .filter(|t| t.family == GoldenFamily::Component)
+        .collect();
+    let ids: BTreeSet<&str> = targets.iter().map(|t| t.id).collect();
+    let expected: BTreeSet<&str> = [
+        "component/segmented/classic_light.png",
+        "component/segmented/classic_dark.png",
+        "component/segmented/glass_light.png",
+        "component/segmented/glass_dark.png",
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(ids, expected, "组件场景四态必须齐全");
+    for target in targets {
+        assert_eq!(
+            target.component_form,
+            Some(targets::ComponentForm::Segmented)
+        );
+        let mut frame = targets::compose_target_frame(&target);
+        assert!(
+            !frame.primitives.is_empty(),
+            "{}: 组件帧必须非空",
+            target.id
+        );
+        frame.textures_delta.clear();
     }
 }
 
