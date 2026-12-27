@@ -221,6 +221,15 @@ fn glass_frames_differ_from_classic_frames() {
         if glass.family == GoldenFamily::SettingsPage {
             continue;
         }
+        // 周视图整页 (week_page) 只画 WeekStrip+DetailPanel 内容区, 不过
+        // Shell/Widget 的玻璃容器链路; CourseTableView.kt:1487-1488 的
+        // LocalUiStyle 分叉只在课程菜单弹出态生效 (glassCourseMenu), 本帧
+        // 组装是静态首帧 (无指针输入, 菜单未开), 安卓侧该分叉本就不触发,
+        // 同 id 经典对位逐图元相同是正确基线, 与 Shell 双栏/Nav/SettingsPage
+        // 同口径排除。
+        if glass.family == GoldenFamily::WeekPage {
+            continue;
+        }
         let classic_slug = if glass.theme == ThemeVariant::GlassLight {
             "classic_light"
         } else {
