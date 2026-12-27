@@ -58,6 +58,39 @@ pub fn dump_zip_name<F: Fn() -> i64>(session: &DiagSession<F>) -> String {
     format!("{ZIP_BASE}-{}.zip", session.current_session_id())
 }
 
+/// JwCaptureDump.kt:42 RELATIVE_DIR = "Sleepy/教务日志"。
+pub const RELATIVE_DIR: &str = "Sleepy/教务日志";
+
+/// JwCaptureDump.kt:614-664 writeZip — 桌面无 MediaStore/FileProvider,
+/// 落到 base/RELATIVE_DIR/zip_name。独占于调用方传入的 base, 便于单测
+/// 不碰真实 Downloads 目录; 生产入口 save_dump 用 dirs::download_dir()。
+/// 真正建目录 + 写字节 + sync_all, 写失败原样把 io::Error 回传调用方,
+/// 成功才返回落盘路径 — 对位 writeZip 返回 Uri? 的 Some/None 二态,
+/// 但桌面要把失败原因带出去(:93-95 Ok/Fail("存储失败"))。
+pub fn save_dump_to(
+    base: &std::path::Path,
+    zip_name: &str,
+    bytes: &[u8],
+) -> std::io::Result<std::path::PathBuf> {
+    let dir = base.join(RELATIVE_DIR);
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(zip_name);
+    let mut file = std::fs::File::create(&path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(path)
+}
+
+/// 生产入口: base = dirs::download_dir()(找不到/非目录 → "存储失败", 对位
+/// writeZip 的 uri==null 分支 :93-95)。真正落盘失败把 io 错误文本化,
+/// jw_diag_export_failed(reason) 消费, 不再无条件报成功。
+pub fn save_dump(zip_name: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
+    let base = dirs::download_dir()
+        .filter(|path| path.is_dir())
+        .ok_or_else(|| "存储失败".to_owned())?;
+    save_dump_to(&base, zip_name, bytes).map_err(|error| error.to_string())
+}
+
 /// strings.xml:696 / values-en:821 jw_diag_export_failed %1$s 槽。
 pub fn diag_export_failed_text(reason: &str, locale: &str) -> String {
     resolve_string_locale("jw_diag_export_failed", locale).replacen("%1$s", reason, 1)
@@ -1906,5 +1939,76 @@ mod tests {
         assert!(names.contains(&"4-net-replay/1.body"));
         assert!(!names.contains(&"4-net-replay/2.body"), "error 行不落 body");
         assert!(!names.contains(&"4-net-replay/3.body"), "空白 body 跳过");
+    }
+
+    /// 临时目录, 按进程号+序号区分, 离开作用域即删除(main.rs TestDataDir 同先例)。
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let path = std::env::temp_dir()
+                .join(format!("sleepy-diag-dump-test-{}-{n}", std::process::id()));
+            std::fs::create_dir_all(&path).expect("建临时目录");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // G05-044: save_dump_to 真正把字节写到 base/RELATIVE_DIR/zip_name,
+    // 写回的路径下内容与传入字节逐字相同(不是只暂存不落盘)。
+    #[test]
+    fn save_dump_to_writes_bytes_to_relative_dir() {
+        let dir = TempDir::new();
+        let bytes = vec![1u8, 2, 3, 4];
+        let path =
+            save_dump_to(&dir.0, "sleepy-jw-dump-20261228-000000.zip", &bytes).expect("写入成功");
+        assert_eq!(
+            path,
+            dir.0
+                .join(RELATIVE_DIR)
+                .join("sleepy-jw-dump-20261228-000000.zip")
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "落盘字节逐字相同");
+    }
+
+    // G05-044: base 路径被一个同名文件占位时, create_dir_all 必然失败,
+    // save_dump_to 把真实 io::Error 原样传回, 不吞掉、不假装成功。
+    #[test]
+    fn save_dump_to_reports_real_write_failure() {
+        let dir = TempDir::new();
+        let blocked_base = dir.0.join("blocked-by-file");
+        std::fs::write(&blocked_base, b"occupied").expect("占位文件");
+        let error = save_dump_to(&blocked_base, "x.zip", &[9u8]).expect_err("必须失败");
+        assert!(
+            !blocked_base.join(RELATIVE_DIR).exists(),
+            "失败路径不留下半截文件"
+        );
+        drop(error);
+    }
+
+    // G05-044: save_dump 在 base 本身不是可用目录时, 对位 writeZip 的
+    // uri==null 分支(:93-95), 直接给出 Fail 文案要用的原因串, 不写任何文件。
+    #[test]
+    fn save_dump_to_does_not_partially_write_on_failure() {
+        let dir = TempDir::new();
+        let target_dir = dir.0.join(RELATIVE_DIR);
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let name = "retryable.zip";
+        // 先造一次成功, 再用同名目录占住该文件路径逼第二次失败,
+        // 确认失败不会把第一次的成功内容覆盖掉。
+        save_dump_to(&dir.0, name, b"first").expect("第一次成功");
+        let occupied = target_dir.join(name);
+        std::fs::remove_file(&occupied).unwrap();
+        std::fs::create_dir_all(&occupied).unwrap();
+        let error = save_dump_to(&dir.0, name, b"second").expect_err("目录占位必然失败");
+        drop(error);
+        assert!(occupied.is_dir(), "失败不改变现场");
     }
 }

@@ -411,6 +411,10 @@ struct ShellApp {
     diag_dump_progress: Option<sleepy_app::screens::import::diag_progress::DiagDumpProgress>,
     /// P2-4 (c): 在途组装作业(宣布帧与执行帧分离)。
     pending_diag_dump: Option<PendingDiagDump>,
+    /// G05-044 契约测试固定落盘根(生产 None → save_dump 走
+    /// dirs::download_dir(); 测试注入临时目录, 不碰真实 Downloads)。
+    #[cfg(test)]
+    test_diag_download_dir: Option<std::path::PathBuf>,
     /// JwDiagnosticSession 单例对位(进程级)。resetSession 挂
     /// JwWebViewLoginScreen.kt:1063(WebView 登录起点), 桌面 WebView 面
     /// 未接真前仅在构造时定戳, 壳重建不重置(单例语义)。
@@ -710,6 +714,8 @@ impl ShellApp {
             diag_dump_busy: false,
             diag_dump_progress: None,
             pending_diag_dump: None,
+            #[cfg(test)]
+            test_diag_download_dir: None,
             diag_session: sleepy_app::screens::import::diag_dump::DiagSession::new(
                 sleepy_app::screens::import::diag_dump::session_stamp(
                     ProductionClock::new().now_local(),
@@ -4265,8 +4271,8 @@ impl ShellApp {
         school: Option<sleepy_jw::catalog::School>,
     ) {
         use sleepy_app::screens::import::diag_dump::{
-            build_zip, diag_export_failed_text, diag_export_saved_text, dump_zip_name, DumpContext,
-            EnvInfo,
+            build_zip, diag_export_failed_text, diag_export_saved_text, dump_zip_name,
+            save_dump_to, DumpContext, EnvInfo, RELATIVE_DIR,
         };
         let locale = self.repo.prefs().get_language();
         let dump_result: Result<String, String> = match school {
@@ -4287,8 +4293,26 @@ impl ShellApp {
                     &self.diag_session,
                 );
                 let zip_name = dump_zip_name(&self.diag_session);
-                self.pending_diag_zip = Some((zip_name.clone(), bytes));
-                Ok(zip_name)
+                // G05-044: JwCaptureDump.kt:93-95 Ok(uri)/Fail("存储失败") —
+                // 真正落盘, 只有写入成功才报 saved, 失败把原因带出去,
+                // 不再无条件暂存后提示成功(writeZip :614-664 对位)。
+                #[cfg(test)]
+                let base = self
+                    .test_diag_download_dir
+                    .clone()
+                    .or_else(dirs::download_dir);
+                #[cfg(not(test))]
+                let base = dirs::download_dir();
+                match base.filter(|path| path.is_dir()) {
+                    None => Err("存储失败".to_owned()),
+                    Some(base) => match save_dump_to(&base, &zip_name, &bytes) {
+                        Ok(_path) => {
+                            self.pending_diag_zip = Some((zip_name.clone(), bytes));
+                            Ok(zip_name)
+                        }
+                        Err(error) => Err(error.to_string()),
+                    },
+                }
             }
         };
         self.diag_dump_busy = false;
@@ -4297,6 +4321,9 @@ impl ShellApp {
             Ok(zip_name) => diag_export_saved_text(&zip_name, &locale),
             Err(reason) => diag_export_failed_text(&reason, &locale),
         });
+        // RELATIVE_DIR 仅经 save_dump_to 使用, 这里引名字避免未使用告警
+        // (两条 cfg 分支各自已消费 RELATIVE_DIR 的间接引用, 显式占位留痕)。
+        let _ = RELATIVE_DIR;
     }
 
     /// 义务 4: lastCaptureResult 宿主注入缝(:1133/:1170/:1192/:1270 四落点)。
@@ -12298,6 +12325,14 @@ mod app_closeout_diag_host {
                 .and_hms_opt(10, 0, 0)
                 .unwrap(),
         );
+        // G05-044: CI 容器未必有真实 Downloads 目录, 落盘路注入独立临时目录,
+        // 不碰 dirs::download_dir() 的生产分支, 也不与其它用例的落盘互相干扰。
+        static NEXT_DL_DIR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT_DL_DIR.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dl_dir =
+            std::env::temp_dir().join(format!("sleepy-diag-dl-test-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dl_dir).expect("建临时下载目录");
+        app.test_diag_download_dir = Some(dl_dir);
         let id = TimeTableDao::insert(
             &mut SqliteDaos::new(app.repo.connection()),
             TimeTable {
