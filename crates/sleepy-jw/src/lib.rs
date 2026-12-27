@@ -18,6 +18,7 @@ pub mod orgjson;
 pub mod parity;
 pub mod parsers;
 pub mod periods;
+pub mod pinyin;
 pub mod pipeline;
 pub mod registry;
 pub mod script;
