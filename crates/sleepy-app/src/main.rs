@@ -395,6 +395,7 @@ struct ShellApp {
     /// app-closeout 义务 4: statusMsg remember(JwImportActivity.kt:205)
     /// 同折算此槽(LaunchedEffect(statusMsg) Snackbar :1559-1564)。
     import_toast: Option<String>,
+    import_toast_until: Option<f64>,
     /// app-closeout 义务 4: lastCaptureResult remember(JwImportActivity.kt:207)。
     /// 宿主注入缝 = note_capture_result(WebView 面接真时一行接上)。
     last_capture_result: Option<sleepy_app::jw_login::frames::FrameCaptureResult>,
@@ -698,6 +699,7 @@ impl ShellApp {
             selection_groups: Vec::new(),
             selection_selected: Vec::new(),
             import_toast: None,
+            import_toast_until: None,
             // app-closeout 义务 4: remember :207-211 初值 null; 会话单例
             // 构造定戳(JwDiagnosticSession.kt:69 Date() 本地钟)。
             last_capture_result: None,
@@ -820,6 +822,17 @@ impl ShellApp {
         } else {
             0
         };
+        self.begin_import_session(adding_courses, target);
+    }
+
+    fn begin_import_session(&mut self, adding_courses: bool, target: i64) {
+        self.import_text.clear();
+        self.confirmed_start_date.clear();
+        self.confirmed_table_name.clear();
+        self.confirmed_time_json.clear();
+        self.confirmed_bind_period_id = None;
+        self.confirm_rows.clear();
+        self.pure_period_name.clear();
         let has_target = target > 0 && self.repo.get_table(target).is_some();
         self.import_adding_courses = adding_courses;
         self.import_target_table_id = target;
@@ -843,10 +856,12 @@ impl ShellApp {
         // P1-4: 普通导入壳 = ImportSheet 路, 预览无诊断钩子(:719/:1394)。
         self.import_from_jw_activity = false;
         self.import_toast = None;
+        self.import_toast_until = None;
         // F1: 重开导入壳清协议判型语境(基线 lastAttempts 随新解析重置)。
         self.import_effective_type = None;
         self.import_parse_attempts.clear();
-        self.preview_dialog_state.reset_for_target(target);
+        self.preview_dialog_state =
+            sleepy_app::screens::import::preview_ui::PreviewDialogState::new(target);
         self.pending_selection_preview = None;
         self.selection_groups = Vec::new();
         self.selection_selected = Vec::new();
@@ -1109,27 +1124,9 @@ impl ShellApp {
         let Some(req) = self.jw_update_request(table_id) else {
             return;
         };
-        // 义务 4: 第二重置点(remember :207-208/:211 随新 Activity 重建);
-        // selectedSchool = 更新源学校(:826 parsedSchool ?: selectedSchool 兜底)。
-        self.last_capture_result = None;
-        self.last_diagnostic_snapshot = None;
-        self.diag_dump_busy = false;
-        self.diag_dump_progress = None;
-        // P2-4 (c): 在途作业随 Activity 重建取消。
-        self.pending_diag_dump = None;
-        self.import_school = Some(req.school.clone());
-        // P1-4: 教务更新路 = JwImportActivity 面, 预览诊断钩子恒挂(:825)。
+        self.begin_import_session(false, req.table_id);
+        self.import_school = Some(req.school);
         self.import_from_jw_activity = true;
-        self.import_toast = None;
-        self.import_adding_courses = false;
-        self.import_target_table_id = req.table_id;
-        self.import_state = Some(ImportEntryState::new(EntryContext {
-            adding_courses: false,
-            target_table_id: req.table_id,
-            has_target_table: true,
-        }));
-        self.subpages.push(Subpage::ImportEntry);
-        self.host.session_mut().open_subpage();
     }
 
     /// 复制确认(AllTablesScreen.kt:318-329): duplicateTable 单点,
@@ -3078,6 +3075,7 @@ impl eframe::App for ShellApp {
                 sleepy_app::render::peek::paint_edge_peek(ui, container, &right, env.scale, scheme);
             }
         }
+        self.paint_import_message(ui, scheme);
     }
 }
 
@@ -4113,7 +4111,7 @@ impl ShellApp {
             ExportDumpDecision::Busy => {}
             ExportDumpDecision::NoRecord => {
                 // :373 statusMsg = jw_diag_export_failed("无抓取记录")。
-                self.import_toast = Some(diag_export_failed_text(
+                self.show_import_message(diag_export_failed_text(
                     "无抓取记录",
                     &self.repo.prefs().get_language(),
                 ));
@@ -4209,7 +4207,7 @@ impl ShellApp {
         };
         self.diag_dump_busy = false;
         self.diag_dump_progress = None;
-        self.import_toast = Some(match dump_result {
+        self.show_import_message(match dump_result {
             Ok(zip_name) => diag_export_saved_text(&zip_name, &locale),
             Err(reason) => diag_export_failed_text(&reason, &locale),
         });
@@ -4479,8 +4477,10 @@ impl ShellApp {
         self.confirm_rows =
             sleepy_core::time_table::parse_time_slot_rows(&self.confirmed_time_json);
         self.confirm_error = None;
-        self.preview_dialog_state
-            .reset_for_target(preview.target_table_id);
+        self.preview_dialog_state =
+            sleepy_app::screens::import::preview_ui::PreviewDialogState::new(
+                preview.target_table_id,
+            );
         self.import_preview = Some(preview);
     }
 
@@ -4526,8 +4526,10 @@ impl ShellApp {
             today,
         ) {
             Ok(preview) => {
-                self.preview_dialog_state
-                    .reset_for_target(preview.target_table_id);
+                self.preview_dialog_state =
+                    sleepy_app::screens::import::preview_ui::PreviewDialogState::new(
+                        preview.target_table_id,
+                    );
                 self.import_preview = Some(preview);
             }
             Err(msg) => {
@@ -4750,9 +4752,31 @@ impl ShellApp {
         self.import_preview = None;
         self.import_parsed = None;
         self.pending_selection_preview = None;
-        self.import_toast = Some(resolve_string("import_success"));
+        self.show_import_message(resolve_string("import_success"));
         self.reload_data();
         self.close_subpage();
+    }
+
+    fn show_import_message(&mut self, message: String) {
+        self.import_toast = Some(message);
+        self.import_toast_until = None;
+    }
+
+    fn paint_import_message(&mut self, ui: &egui::Ui, scheme: &WakeUpColorScheme) {
+        let Some(message) = self.import_toast.as_deref() else {
+            return;
+        };
+        let now = ui.input(|input| input.time);
+        // Material 3 SnackbarDuration.Short，从首次绘制开始计时。
+        let until = *self.import_toast_until.get_or_insert(now + 4.0);
+        if now >= until {
+            self.import_toast = None;
+            self.import_toast_until = None;
+            return;
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+        sleepy_app::render::import::show_import_message(ui.ctx(), scheme, message);
     }
 
     /// D5: 悬浮小窗逐帧绘制 — 每实例 show_viewport_immediate(独立原生子视口),
@@ -9130,6 +9154,78 @@ mod host_import_preview_wiring {
     const NEW_TABLE_JSON: &str = r#"{"name":"","courses":[{"name":"高数","day":1,"startNode":1,"step":2,"startWeek":1,"endWeek":16,"type":0}],"tableInfo":{"timeList":[{"node":1,"startTime":"08:00","endTime":"08:45"},{"node":2,"startTime":"08:55","endTime":"09:40"}],"nodesPerDay":2}}"#;
 
     #[test]
+    fn paste_then_click_once_opens_preview() {
+        let mut app = import_app();
+        app.push_import_entry(false);
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let frame = |app: &mut ShellApp, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 1200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.paint_import_entry(ui, &scheme));
+            out.textures_delta.clear();
+            out
+        };
+        let button = |out: &egui::FullOutput, key| {
+            let label = resolve_string(key);
+            out.shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .expect("入口按钮已绘制")
+        };
+        let click = |app: &mut ShellApp, pos| {
+            for pressed in [true, false] {
+                let _ = frame(
+                    app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+        };
+        let initial = frame(&mut app, vec![]);
+        let paste = button(&initial, "import_paste");
+        click(&mut app, paste);
+        let expanded = frame(&mut app, vec![]);
+        let parse = button(&expanded, "import_parse");
+        click(&mut app, parse);
+        assert!(app.import_state.as_ref().unwrap().error_message().is_none());
+        click(&mut app, egui::pos2(paste.x, (paste.y + parse.y) * 0.5));
+        let _ = frame(
+            &mut app,
+            vec![egui::Event::Paste(NEW_TABLE_JSON.to_owned())],
+        );
+        assert_eq!(app.import_text, NEW_TABLE_JSON);
+        let filled = frame(&mut app, vec![]);
+        click(&mut app, button(&filled, "import_parse"));
+        assert!(app.import_preview.is_some());
+        app.import_text.clear();
+        assert!(!app
+            .import_state
+            .as_ref()
+            .unwrap()
+            .parse_enabled_for(&app.import_text));
+    }
+
+    #[test]
     fn new_table_parse_commits_preview_with_baseline_defaults() {
         let mut app = import_app();
         app.push_import_entry(false);
@@ -12264,6 +12360,45 @@ mod app_closeout_diag_host {
         (app, id)
     }
 
+    #[test]
+    fn reopening_preview_and_switching_import_sessions_reset_state() {
+        let (mut app, id) = jw_route_app();
+        app.close_subpage();
+        app.open_import_shell(false);
+        app.import_text = "旧输入".to_owned();
+        app.commit_preview(preview_for(&app, 0));
+        app.preview_dialog_state.set_backup_original(false);
+        app.preview_dialog_state.set_append_conflicts(true);
+        app.preview_dialog_state.toggle_diagnostics();
+        app.import_preview = None;
+        app.commit_preview(preview_for(&app, 0));
+        assert!(app.preview_dialog_state.backup_original());
+        assert!(!app.preview_dialog_state.append_conflicts());
+        assert!(!app.preview_dialog_state.diagnostics_expanded());
+        assert_eq!(app.import_text, "旧输入");
+        app.import_parsed = Some(preview_for(&app, 0).parse_result);
+        app.stage_selection(preview_for(&app, 0));
+        app.import_effective_type = Some("thu".to_owned());
+        app.close_subpage();
+        app.start_jw_update(id);
+        assert_eq!(app.import_target_table_id, id);
+        assert!(app.import_school.is_some());
+        assert!(app.import_text.is_empty());
+        assert!(app.import_preview.is_none());
+        assert!(app.pending_selection_preview.is_none());
+        assert!(app.selection_groups.is_empty());
+        assert!(app.selection_selected.is_empty());
+        assert!(app.import_parsed.is_none());
+        assert!(app.import_effective_type.is_none());
+        assert!(app.confirmed_table_name.is_empty());
+        app.import_text = "更新输入".to_owned();
+        app.close_subpage();
+        app.open_import_shell(true);
+        assert!(app.import_text.is_empty());
+        assert!(app.import_school.is_none());
+        assert!(!app.import_from_jw_activity);
+    }
+
     /// 帧探针: 首帧暖字体, 返回次帧顶层文本(文本, 字色)。
     fn frame_texts(mut paint: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Color32)> {
         let ctx = egui::Context::default();
@@ -12289,6 +12424,58 @@ mod app_closeout_diag_host {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn success_survives_pop_and_diagnostic_replaces_it_until_timeout() {
+        let (mut app, _) = jw_route_app();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        app.finish_import_success();
+        assert!(app.subpages.is_empty());
+        let shown = frame_texts(|ui| app.paint_import_message(ui, &scheme));
+        assert!(shown.iter().any(|(text, _)| text == "导入成功"));
+        app.export_diagnostic_dump();
+        assert!(app.import_toast_until.is_none());
+        let replaced = frame_texts(|ui| app.paint_import_message(ui, &scheme));
+        assert!(replaced
+            .iter()
+            .any(|(text, _)| text == "排查包生成失败：无抓取记录"));
+        assert!(!replaced.iter().any(|(text, _)| text == "导入成功"));
+        app.import_toast_until = Some(0.0);
+        let expired = frame_texts(|ui| app.paint_import_message(ui, &scheme));
+        assert!(expired.is_empty());
+        assert!(app.import_toast.is_none());
+    }
+
+    #[test]
+    fn preview_info_is_painted_once_without_serialized_rows() {
+        let (mut app, id) = jw_route_app();
+        let mut preview = preview_for(&app, id);
+        preview.parse_result.table_name = "预览课表".to_owned();
+        preview.parse_result.start_date = "2026-09-01".to_owned();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        // 直接给滚动正文完整的测试视口，避免居中弹窗裁掉下半部分信息。
+        let texts = frame_texts(|ui| {
+            sleepy_app::render::import::show_import_preview(
+                ui,
+                &scheme,
+                &preview,
+                &mut app.preview_dialog_state,
+                "甲",
+                None,
+                true,
+            );
+        });
+        assert!(texts.iter().all(|(text, _)| !text.contains(char::from(1))));
+        for row in sleepy_app::screens::import::preview_ui::preview_info_rows(&preview) {
+            for expected in [row.label, row.value.as_str()] {
+                assert_eq!(
+                    texts.iter().filter(|(text, _)| text == expected).count(),
+                    1,
+                    "{expected}: {texts:?}"
+                );
+            }
+        }
     }
 
     // P2-4 (b): 基线 ImportPreviewDialog(ImportSheet.kt:1388)无 dumpProgress

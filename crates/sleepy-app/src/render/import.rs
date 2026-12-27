@@ -29,6 +29,24 @@ use crate::theme::shape::{corner_radius, ShapeToken};
 use crate::theme::type_scale::{text_format, TypeToken};
 use sleepy_jw::pipeline::preview::ImportPreview;
 
+/// JwImportActivity.kt:1559-1573，窗口底部居中，四周留 16 dp。
+pub fn show_import_message(ctx: &egui::Context, scheme: &WakeUpColorScheme, message: &str) {
+    egui::Area::new(egui::Id::unique("import_status"))
+        .order(egui::Order::Foreground)
+        .interactable(false)
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -16.0))
+        .show(ctx, |ui| {
+            ui.set_max_width((ctx.viewport_rect().width() - 32.0).max(1.0));
+            egui::Frame::new()
+                .fill(scheme.on_surface)
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::symmetric(16, 12))
+                .show(ui, |ui| {
+                    styled_label(ui, message, TypeToken::BodyMedium, scheme.surface)
+                });
+        });
+}
+
 /// 容器 token → 色板角色色。未知 token 回退 surfaceContainer(防御, 模型只发已知 token)。
 pub fn preview_container_color(scheme: &WakeUpColorScheme, token: &str) -> Color32 {
     match token {
@@ -174,11 +192,15 @@ pub fn show_import_preview(
                             {
                                 // Info 区键值行(preview_info_rows 单点)。
                                 for row in preview_info_rows(preview) {
-                                    ui.horizontal(|ui| {
-                                        styled_label(ui, row.label, TypeToken::BodySmall, scheme.on_surface_variant);
-                                        styled_label(ui, &row.value, TypeToken::BodySmall, fg);
+                                    ui.vertical(|ui| {
+                                        // ImportSheet.kt:1796-1803 PreviewInfoRow
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        styled_label(ui, row.label, TypeToken::LabelSmall, scheme.on_surface_variant);
+                                        styled_label(ui, &row.value, TypeToken::BodyMedium, fg);
                                     });
                                 }
+                                // Info 的 items 是同一批键值的序列化表示。
+                                return;
                             }
                             for item in &section.items {
                                 if section.monospace {
@@ -402,7 +424,7 @@ pub fn show_import_entry(
             ui.add(egui::TextEdit::multiline(input_text));
             if ui
                 .add_enabled(
-                    state.parse_enabled(),
+                    state.parse_enabled_for(input_text),
                     egui::Button::new(crate::render::strings::resolve_string("import_parse")),
                 )
                 .clicked()

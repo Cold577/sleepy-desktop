@@ -229,12 +229,17 @@ impl ImportEntryState {
 
     /// 解析按钮启用 (:474/:913): canImport && inputText.isNotBlank()。
     pub fn parse_enabled(&self) -> bool {
+        self.parse_enabled_for(&self.input_text)
+    }
+
+    /// 宿主持有编辑缓冲时，直接检查本帧文本。
+    pub fn parse_enabled_for(&self, text: &str) -> bool {
         can_import(
             self.is_loading,
             self.ctx.adding_courses,
             self.ctx.target_table_id,
             self.ctx.has_target_table,
-        ) && !kotlin_is_blank(&self.input_text)
+        ) && !kotlin_is_blank(text)
     }
 
     pub fn set_loading(&mut self, loading: bool) {
