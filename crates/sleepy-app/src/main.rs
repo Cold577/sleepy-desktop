@@ -268,8 +268,7 @@ enum Subpage {
     WidgetGallery,
     /// course-edit 批: AddCourseScreen 整页(编辑既有课/新建课/单次课简版)。
     CourseEdit,
-    /// B00 预埋位: 学校选择整页, 真实实现与接线归 C05a, 当前无入口可达。
-    #[allow(dead_code)]
+    /// C05a: 教务直连选校页, 从导入入口页「教务直连」行进入。
     SchoolSelect,
     /// B00 预埋位: 导出整页, 真实实现与接线归 C06b, 当前无入口可达。
     #[allow(dead_code)]
@@ -425,6 +424,10 @@ struct ShellApp {
     /// selectedSchool 对位: 教务更新路注入(start_jw_update);
     /// parsedSchool 由 import_parsed.jw_school_source_json 现解(:826 优先)。
     import_school: Option<sleepy_jw::catalog::School>,
+    /// C05a: 选校页会话态(搜索词), 仅在 `Subpage::SchoolSelect` 在栈时存在;
+    /// 关页(选中学校或返回)即清空, 不跨会话保留(与安卓 rememberSaveable
+    /// 不同——安卓靠 Activity 返回栈保留滚动位置, 桌面本批先不做跨会话恢复)。
+    school_select_state: Option<sleepy_app::screens::import::school_select::SchoolSelectState>,
     /// P1-4: 预览来源标记 — true = 教务 WebView Activity 路(start_jw_update,
     /// JwImportActivity.kt:819/:825 恒挂 onExportDiagnostics); false =
     /// ImportSheet 路(:719 不传, :1394 默认 null, diagnostics_row 恒 None)。
@@ -727,6 +730,7 @@ impl ShellApp {
                 repo_now_ms,
             ),
             import_school: None,
+            school_select_state: None,
             import_from_jw_activity: false,
             pending_diag_zip: None,
             schedule_toast: None,
@@ -3606,7 +3610,9 @@ impl ShellApp {
                 Subpage::WidgetEdit(id) => route_seam::widget_edit::paint(self, ui, scheme, id),
                 Subpage::WidgetGallery => self.paint_widget_gallery(ui, scheme),
                 Subpage::CourseEdit => self.paint_course_edit(ui, scheme),
-                Subpage::SchoolSelect => route_seam::school_select::paint(self, ui, scheme),
+                Subpage::SchoolSelect => {
+                    route_seam::school_select::paint(self, ui, scheme, settings_style)
+                }
                 Subpage::Export => route_seam::export::paint(self, ui, scheme),
                 Subpage::TableReminder => route_seam::table_reminder::paint(self, ui, scheme),
                 Subpage::Holiday => route_seam::holiday_page::paint(self, ui, scheme),

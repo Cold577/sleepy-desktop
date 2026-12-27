@@ -18,6 +18,7 @@ pub mod nav;
 pub mod pages;
 pub mod peek;
 pub mod return_scope;
+pub mod school_select;
 pub mod sdf_direction;
 pub mod segmented;
 pub mod settings;
