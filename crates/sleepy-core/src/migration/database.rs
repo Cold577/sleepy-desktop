@@ -420,6 +420,14 @@ pub trait CourseDao {
     fn get_all_rows(&self) -> Vec<CourseRow> {
         self.get_all().iter().map(course_to_row).collect()
     }
+
+    /// 备份恢复面 (applyOverwrite 路径, 对位安卓 applySnapshot): 按 CourseRow 原样写回,
+    /// 保留包内原始主键 id, 且 isIrregularTime 取 row 自带的独立列值, 不从 ownTime 重新派生。
+    /// 两列漂移的异常旧课撤销/恢复时, 独立列的原始取值必须原样落库, 不被 insert_keep_id
+    /// 的同值双写契约覆盖。默认实现回退到旧路径 (经 Course 派生, 正常不变量下等价)。
+    fn insert_keep_id_row(&mut self, row: &CourseRow) -> i64 {
+        self.insert_keep_id(course_from_row(row))
+    }
 }
 
 pub trait TimeTableDao {
@@ -567,6 +575,47 @@ fn write_course(conn: &Connection, c: &Course) -> rusqlite::Result<i64> {
         )?;
         Ok(c.id)
     }
+}
+
+/// 恢复专用写入: 始终保留包内原始主键 id, isIrregularTime 取 `row` 自带独立列值,
+/// 不从 ownTime 重新派生, 容许两列漂移的异常旧课原样往返 (G14C-186/G14C-061)。
+fn write_course_row(conn: &Connection, row: &CourseRow) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT OR REPLACE INTO courses (
+            id, groupId, tableId, courseName, teacher, room, note, alias, day, startNode,
+            step, startWeek, endWeek, type, color, colorMode, ownTime, isIrregularNode,
+            isIrregularTime, startTime, endTime, credit, level, fixedDate, selectedWeeks
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+            ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+        rusqlite::params![
+            row.id,
+            row.group_id,
+            row.table_id,
+            row.course_name,
+            row.teacher,
+            row.room,
+            row.note,
+            row.alias,
+            row.day,
+            row.start_node,
+            row.step,
+            row.start_week,
+            row.end_week,
+            row.week_type,
+            row.color,
+            row.color_mode,
+            row.own_time,
+            row.is_irregular_node,
+            row.is_irregular_time,
+            row.start_time,
+            row.end_time,
+            row.credit,
+            row.level,
+            row.fixed_date,
+            row.selected_weeks,
+        ],
+    )?;
+    Ok(row.id)
 }
 
 fn write_time_table(conn: &Connection, t: &TimeTable) -> rusqlite::Result<i64> {
@@ -794,6 +843,11 @@ impl CourseDao for SqliteDaos<'_> {
         )
         .expect("courses getAll rows failed")
     }
+
+    /// 覆写恢复面: 原样写回 CourseRow, 保留原始主键且 isIrregularTime 取 row 独立列值。
+    fn insert_keep_id_row(&mut self, row: &CourseRow) -> i64 {
+        write_course_row(self.conn, row).expect("courses insertKeepIdRow failed")
+    }
 }
 
 impl TimeTableDao for SqliteDaos<'_> {
@@ -952,7 +1006,7 @@ pub fn apply_overwrite(
             .collect(),
     );
     for course in &snapshot.courses {
-        course_dao.insert_keep_id(course_from_row(course));
+        course_dao.insert_keep_id_row(course);
     }
     for draft in &snapshot.import_drafts {
         import_draft_dao.upsert(draft_from_row(draft));

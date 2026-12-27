@@ -372,6 +372,49 @@ fn collect_preserves_drifted_irregular_time_column_from_real_schema() {
 }
 
 #[test]
+fn apply_overwrite_round_trips_drifted_irregular_time_and_keeps_original_id() {
+    // G14C-186/G14C-061: applyOverwrite(对位安卓 applySnapshot) 恢复两列漂移的异常旧课时,
+    // isIrregularTime 独立列必须原样落库(不得被 ownTime 重新派生覆盖), 且保留包内原始主键。
+    let conn = open();
+    let backup = DatabaseSnapshot {
+        period_tables: Vec::new(),
+        time_tables: vec![database::time_table_to_row(&TimeTable {
+            id: 2,
+            name: "备份表".into(),
+            start_date: "2026-09-07".into(),
+            max_week: 20,
+            nodes_per_day: 12,
+            time_json: "[]".into(),
+            ..Default::default()
+        })],
+        courses: vec![CourseRow {
+            own_time: false,
+            is_irregular_time: true, // 与 ownTime 漂移的异常旧课
+            ..CourseRow {
+                id: 77,
+                table_id: 2,
+                ..database::course_to_row(&course(77, 2, 10))
+            }
+        }],
+        import_drafts: Vec::new(),
+    };
+
+    let mut course = SqliteDaos::new(&conn);
+    let mut table = SqliteDaos::new(&conn);
+    let mut period = SqliteDaos::new(&conn);
+    let mut draft = SqliteDaos::new(&conn);
+    database::apply_overwrite(&backup, &mut course, &mut table, &mut period, &mut draft);
+
+    let rows = CourseDao::get_all_rows(&SqliteDaos::new(&conn));
+    let restored = rows.iter().find(|c| c.id == 77).expect("保留原始主键 77");
+    assert!(!restored.own_time);
+    assert!(
+        restored.is_irregular_time,
+        "isIrregularTime 独立列的漂移值必须原样恢复, 不被 ownTime 重新派生"
+    );
+}
+
+#[test]
 fn merge_skips_orphan_course_on_real_schema() {
     let conn = open();
     let backup = DatabaseSnapshot {
