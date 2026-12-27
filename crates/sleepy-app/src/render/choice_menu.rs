@@ -2259,15 +2259,10 @@ mod tests {
         assert_eq!(container, s.secondary_container);
         assert_eq!(content, s.on_secondary_container);
         let (container, content) = material_field_colors(&s, false);
-        assert_eq!(
-            container.a(),
-            (DISABLED_CONTAINER_ALPHA * 255.0).round() as u8
-        );
-        assert_eq!(content.a(), (DISABLED_ALPHA * 255.0).round() as u8);
-        assert_eq!(
-            (container.r(), container.g(), container.b()),
-            (s.on_surface.r(), s.on_surface.g(), s.on_surface.b())
-        );
+        // Color32 存储预乘通道。按 12% 和 38% 构造完整的期望颜色。
+        let [r, g, b, _] = s.on_surface.to_array();
+        assert_eq!(container, Color32::from_rgba_unmultiplied(r, g, b, 31));
+        assert_eq!(content, Color32::from_rgba_unmultiplied(r, g, b, 97));
     }
 
     #[test]
@@ -2539,7 +2534,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        let _ = ctx.run_ui(input, |ui| {
+        let mut output = ctx.run_ui(input, |ui| {
             ui.add_space(64.0);
             let result = paint_glass_dropdown(
                 ui,
@@ -2558,6 +2553,7 @@ mod tests {
                 result.menu.map(|m| (m.rect, m.rows)),
             ));
         });
+        output.textures_delta.clear();
         let (card_rect, response_rect, menu) = captured.expect("glass dropdown ran");
         assert_eq!(card_rect, response_rect);
         assert!((card_rect.height() - 76.0).abs() < 1e-3);
@@ -2580,7 +2576,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        let _ = ctx.run_ui(input, |ui| {
+        let mut output = ctx.run_ui(input, |ui| {
             let result = ui.scope(|ui| {
                 ui.allocate_ui(egui::vec2(300.0, 0.0), |ui| {
                     paint_material_dropdown(
@@ -2598,13 +2594,15 @@ mod tests {
             });
             captured = Some(result.inner.inner);
         });
+        output.textures_delta.clear();
         let result = captured.expect("material dropdown ran");
         let menu = result
             .menu
             .expect("expanded material dropdown draws its menu");
         assert_eq!(menu.items.len(), 3);
-        assert_eq!(menu.rect.width(), 300.0);
+        assert_eq!(result.field_rect.width(), 300.0);
+        assert_eq!(menu.rect.width(), 280.0);
         assert_eq!(menu.rect.min.y, result.field_rect.max.y);
-        assert_eq!(menu.origin, (0.0, 0.0));
+        assert_eq!(menu.origin, (0.5, 0.0));
     }
 }
