@@ -1,0 +1,354 @@
+//! M-071 批次 3 — jw_login 目录下的宿主登录接线壳 `LoginHost`(断点 C)。
+//!
+//! 归集登录网页窗口句柄(wry `WebView`/`WebContext`)、事件队列(`shell.rs`
+//! 的 `LoginShellEvent` sink)、命令通道(`LoginShellCommand`)、会话对象
+//! (`host::jw_fetch_session::JwFetchSession`, 批次 C 产物)到一个结构里,
+//! 对外只暴露三个驱动入口(`open`/`pump`/`close`)与一个结果查询
+//! (`result`)。`main.rs` 只新增 `Option<LoginHost<...>>` 一个字段, 每帧
+//! 调用一次 `pump`, 在已有教务登录入口处调用 `open`——入口本身的接线
+//! (选校页 → 本结构) 留给后续批次(断点 A/B 尚未落地), `open` 先以公开
+//! 方法形式存在, 本批不新增任何调用点。
+//!
+//! 测试策略: `open`(真实窗口创建)与 `shell.rs::open_login_webview` 同样
+//! "测试禁调用"(本机 GUI 固件 panic, 真机/CI desktop-2 矩阵冒烟); 其余全部
+//! 编排(事件分流 → 会话 → 断点 D 胶水 → 结果落位 → 关闭收口)经
+//! `new_without_window` + 假事件 + 假时钟单测, 不依赖任何真实 WebView。
+//!
+//! 各结束分支对位安卓 `JwImportActivity`:
+//! - 成功(`WiseduOutcome::Captured` 经批次 4 `capture_bridge` 判定+解析
+//!   均通过): 对位 :1152 `parseHtml` 成功 → 产物挂 `Parsed`, 落库尾段
+//!   (断点 E) 未接线, 调用方从 `result()` 读取即可, 本结构不再往下走。
+//! - 抓取失败(`WiseduOutcome::Error`, 含超时/页面错误/`ok=false`): 对位
+//!   :1121 `onHtmlCaptured` 之前或之内已失败的路径与 :291-295 `catch` 分支——
+//!   停在原地给用户重试, 本结构同样不关闭窗口, 落 `FetchError` 但
+//!   `webview` 原样保留(由调用方决定是否允许用户在同一窗口重试)。
+//! - 抓取成功但协议判定/解析失败(批次 4 新增的 `CaptureBridgeError`):
+//!   同样对位 :291-295 `catch` 分支(安卓侧 `parseHtml` 本身可抛同一个
+//!   异常类), 落 `ParseError`, 同样不关闭窗口。
+//! - 用户关闭登录窗口(对位 `requestExit`/用户划走 Activity): `close()`
+//!   在会话仍 `Pending` 时落 `Closed`; 若此刻已经拿到终态结果(`Parsed`/
+//!   `FetchError`/`ParseError`), 保留不覆盖——用户在看到结果后关闭窗口
+//!   不应丢弃刚产出的数据, 这是安卓侧不存在的桌面特有收尾, 但不产生
+//!   "比安卓多的行为": 安卓侧结果产出后由状态机驱动的后续 UI 本来就不再
+//!   依赖 Activity 是否关闭。
+
+use std::sync::atomic::AtomicU32;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use wry::raw_window_handle::HasWindowHandle;
+use wry::{WebContext, WebView};
+
+use crate::host::jw_fetch_runtime::JwFetchRuntime;
+use crate::host::jw_fetch_session::{JwFetchSession, JwFetchSessionAction};
+use crate::jw_login::capture_bridge::{bridge_capture, CaptureBridgeError, ParsedCapture};
+use crate::jw_login::runtime::{NavigationUrlState, ViewportTimer};
+use crate::jw_login::shell::{
+    drain_login_shell_commands, open_login_webview, LoginCaptureState, LoginShellCommand,
+    LoginShellConfig, LoginShellEvent,
+};
+use sleepy_jw::catalog::School;
+
+/// 生产时钟: 系统时间毫秒 (测试一律传假时钟, 本函数只服务 `open` 生产路径)。
+pub fn system_now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 结果查询槽位 (对位安卓 `onHtmlCaptured` 之后"已取得结果"这一步——断点
+/// E 落库尾段未接线前, 调用方从这里读结果, 回复里写明差哪一环)。
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoginHostResult {
+    /// 会话仍在进行 (未登录完成/未超时/未关闭)。
+    Pending,
+    /// 抓取 + 协议判定 + 解析均成功 (断点 D 落地产物)。
+    Parsed(ParsedCapture),
+    /// 抓取失败 (超时/页面错误/桥回传 `ok=false`, 对位安卓 :291-295 `catch`
+    /// 的抓取子因)。
+    FetchError(String),
+    /// 抓取成功但协议判定或解析失败 (同上 `catch` 分支, 解析子因)。
+    ParseError(CaptureBridgeError),
+    /// 用户关闭登录窗口 (断点 F 用户返回对位), 且会话尚未产出任何终态结果。
+    Closed,
+}
+
+/// jw_login 宿主登录接线壳。`F` = `JwFetchSession` 时钟, 生产固定传
+/// `system_now_millis`(函数指针, 使 `LoginHost<fn() -> i64>` 可作为
+/// `main.rs` 字段的具体类型), 测试传假时钟闭包。
+pub struct LoginHost<F: Fn() -> i64 + Clone> {
+    events: Arc<Mutex<Vec<LoginShellEvent>>>,
+    commands_tx: Sender<LoginShellCommand>,
+    commands_rx: Receiver<LoginShellCommand>,
+    navigation: Arc<Mutex<NavigationUrlState>>,
+    generation: Arc<AtomicU32>,
+    /// `cancelCapture` 取消脚本的发射口 (同一命令通道); 当前批次未暴露
+    /// 调用点 (入口/超时取消的触发留给后续批次), 字段先占位, 避免
+    /// `LoginCaptureState` 创建逻辑与命令通道分散到两处。
+    _capture: LoginCaptureState,
+    session: JwFetchSession<F>,
+    webview: Option<WebView>,
+    context: Option<WebContext>,
+    result: LoginHostResult,
+}
+
+impl<F: Fn() -> i64 + Clone> LoginHost<F> {
+    /// 装配会话对象 + 事件/命令通道 + capture 状态, 不创建任何真实窗口。
+    /// 测试与 `open` 共用本构造, `open` 在此基础上再接真实 WebView。
+    pub fn new_without_window(school: School, now: F) -> Self {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let (commands_tx, commands_rx) = channel();
+        Self {
+            events,
+            _capture: LoginCaptureState::new(commands_tx.clone()),
+            commands_tx,
+            commands_rx,
+            navigation: Arc::new(Mutex::new(NavigationUrlState::new(""))),
+            generation: Arc::new(AtomicU32::new(0)),
+            session: JwFetchSession::new(JwFetchRuntime::new(now, school)),
+            webview: None,
+            context: None,
+            result: LoginHostResult::Pending,
+        }
+    }
+
+    /// 断点 C 落地的生产入口: 装配(同 `new_without_window`)之后立即创建
+    /// 真实登录网页窗口 (`shell::open_login_webview`)。**测试禁调用**
+    /// (本机 GUI 固件 panic, 与 `open_login_webview` 自身同一限制)。
+    pub fn open<W: HasWindowHandle>(
+        parent: &W,
+        mut context: WebContext,
+        config: LoginShellConfig,
+        school: School,
+        now: F,
+        timer: Arc<dyn ViewportTimer + Send + Sync>,
+        sep_jar: Arc<Mutex<dyn crate::jw_login::cookies::CookieJar + Send>>,
+    ) -> wry::Result<Self> {
+        let mut host = Self::new_without_window(school, now);
+        let webview = open_login_webview(
+            parent,
+            &mut context,
+            &config,
+            host.events.clone(),
+            host.commands_tx.clone(),
+            timer,
+            sep_jar,
+            host.navigation.clone(),
+            host.generation.clone(),
+        )?;
+        host.context = Some(context);
+        host.webview = Some(webview);
+        Ok(host)
+    }
+
+    /// 每帧调用一次: 取事件交给会话层(`JwFetchSession::on_shell_event`),
+    /// 推进计时(`tick`), 把待注入脚本经命令通道回灌(真实 WebView 场景经
+    /// `drain_login_shell_commands` 消化), 会话产出终态动作时落
+    /// `result` 并停止继续消费(会话层自身在终态后 `tick`/`on_shell_event`
+    /// 天然不再产出脚本, 见 `JwFetchSession` 文档)。
+    pub fn pump(&mut self) {
+        if !matches!(self.result, LoginHostResult::Pending) {
+            return;
+        }
+        let drained: Vec<LoginShellEvent> = {
+            let mut sink = self.events.lock().unwrap();
+            sink.drain(..).collect()
+        };
+        let mut scripts = Vec::new();
+        for event in &drained {
+            if let LoginShellEvent::UrlChanged(url) | LoginShellEvent::PageFinished(url) = event {
+                if let Ok(mut nav) = self.navigation.lock() {
+                    nav.on_page_finished(Some(url.as_str()));
+                }
+            }
+            let effect = self.session.on_shell_event(event);
+            scripts.extend(effect.scripts);
+            self.apply_action(effect.action);
+        }
+        let tick_effect = self.session.tick();
+        scripts.extend(tick_effect.scripts);
+        self.apply_action(tick_effect.action);
+        for js in &scripts {
+            let _ = self
+                .commands_tx
+                .send(LoginShellCommand::EvaluateScript(js.clone()));
+        }
+        if let Some(webview) = &self.webview {
+            let _ = drain_login_shell_commands(&self.commands_rx, webview);
+        }
+    }
+
+    fn apply_action(&mut self, action: JwFetchSessionAction) {
+        match action {
+            JwFetchSessionAction::None => {}
+            JwFetchSessionAction::Captured(capture) => {
+                let current_url = self
+                    .navigation
+                    .lock()
+                    .map(|n| n.last_url().to_string())
+                    .unwrap_or_default();
+                self.result = match bridge_capture(&capture, &current_url) {
+                    Ok(parsed) => LoginHostResult::Parsed(parsed),
+                    Err(err) => LoginHostResult::ParseError(err),
+                };
+            }
+            JwFetchSessionAction::Error(err) => {
+                self.result = LoginHostResult::FetchError(err.hint.clone());
+            }
+        }
+    }
+
+    /// 关闭登录窗口 (对位用户返回/划走登录页)。真实 `WebView` 交给 drop
+    /// 析构销毁 (wry 语义); 仍 `Pending` 时落 `Closed`, 已有终态结果保留
+    /// 不覆盖 (见模块文档末段)。
+    pub fn close(&mut self) {
+        if matches!(self.result, LoginHostResult::Pending) {
+            self.result = LoginHostResult::Closed;
+        }
+        self.webview = None;
+        self.context = None;
+    }
+
+    pub fn result(&self) -> &LoginHostResult {
+        &self.result
+    }
+
+    /// 测试专用事件注入口: 模拟真实 WebView 的 handler/ipc 把一条
+    /// `LoginShellEvent` push 进事件 sink, 供下一次 `pump` 消费——假窗口
+    /// 场景下没有真实 `with_ipc_handler` 等回调, 测试借本方法等价驱动。
+    #[cfg(test)]
+    fn push_event_for_test(&self, event: LoginShellEvent) {
+        self.events.lock().unwrap().push(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jw_login::shell::LoginShellEvent;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    fn fake_school() -> School {
+        School {
+            url: "https://jw.example.edu.cn/".to_string(),
+            ..School::default()
+        }
+    }
+
+    fn fake_clock(now: Rc<Cell<i64>>) -> impl Fn() -> i64 + Clone {
+        move || now.get()
+    }
+
+    fn wisedu_captured_json(capture_id: &str, ty_hint: &str) -> String {
+        let _ = ty_hint;
+        format!(
+            r#"{{"ok":true,"captureId":"{capture_id}","data":"<html><body>jsxsd</body></html>","periods":[]}}"#
+        )
+    }
+
+    #[test]
+    fn host_starts_pending_with_no_window() {
+        let host = LoginHost::new_without_window(fake_school(), || 0);
+        assert_eq!(*host.result(), LoginHostResult::Pending);
+    }
+
+    #[test]
+    fn pump_before_any_fetch_request_is_noop() {
+        let mut host = LoginHost::new_without_window(fake_school(), || 0);
+        host.pump();
+        assert_eq!(*host.result(), LoginHostResult::Pending);
+    }
+
+    #[test]
+    fn captured_wisedu_result_flows_through_capture_bridge_into_parsed_or_parse_error() {
+        let mut host = LoginHost::new_without_window(fake_school(), || 0);
+        host.session
+            .runtime_mut()
+            .evaluate_fetch_with_timeout("js", 5000, "cap-1", false);
+        host.push_event_for_test(LoginShellEvent::WiseduResult(wisedu_captured_json(
+            "cap-1", "qz",
+        )));
+        host.pump();
+        // school.ty 未设置, HTML 也不含任何已知特征 → 协议判定失败,
+        // 落 ParseError, 不是本文件瞎猜出来的 Parsed (断点 D 的"不做比
+        // 安卓多的行为"锁)。
+        assert!(matches!(host.result(), LoginHostResult::ParseError(_)));
+    }
+
+    #[test]
+    fn captured_wisedu_result_with_known_protocol_hint_produces_parsed_or_parse_error_not_pending()
+    {
+        let mut host = LoginHost::new_without_window(
+            School {
+                url: "https://jw.example.edu.cn/jsxsd/".to_string(),
+                ty: Some("qz".to_string()),
+                ..School::default()
+            },
+            || 0,
+        );
+        host.session
+            .runtime_mut()
+            .evaluate_fetch_with_timeout("js", 5000, "cap-1", false);
+        host.push_event_for_test(LoginShellEvent::WiseduResult(wisedu_captured_json(
+            "cap-1", "qz",
+        )));
+        host.pump();
+        // 协议已判定为 qz, 但最小 HTML 没有真实课表结构 → parse_html_static
+        // 自身应报错 (ParseError), 不会停在 Pending 上一步不前。
+        assert!(!matches!(host.result(), LoginHostResult::Pending));
+    }
+
+    #[test]
+    fn fetch_error_from_session_surfaces_as_fetch_error_result() {
+        let now = Rc::new(Cell::new(0_i64));
+        let clock = fake_clock(now.clone());
+        let mut host = LoginHost::new_without_window(fake_school(), clock);
+        host.session
+            .runtime_mut()
+            .evaluate_fetch_with_timeout("js", 1000, "cap-1", false);
+        now.set(5000);
+        host.pump();
+        assert!(matches!(host.result(), LoginHostResult::FetchError(_)));
+    }
+
+    #[test]
+    fn close_without_result_marks_closed() {
+        let mut host = LoginHost::new_without_window(fake_school(), || 0);
+        host.close();
+        assert_eq!(*host.result(), LoginHostResult::Closed);
+    }
+
+    #[test]
+    fn close_after_fetch_error_keeps_the_error_not_closed() {
+        let now = Rc::new(Cell::new(0_i64));
+        let clock = fake_clock(now.clone());
+        let mut host = LoginHost::new_without_window(fake_school(), clock);
+        host.session
+            .runtime_mut()
+            .evaluate_fetch_with_timeout("js", 1000, "cap-1", false);
+        now.set(5000);
+        host.pump();
+        host.close();
+        assert!(matches!(host.result(), LoginHostResult::FetchError(_)));
+    }
+
+    #[test]
+    fn pump_after_terminal_result_does_not_reset_to_pending() {
+        let mut host = LoginHost::new_without_window(fake_school(), || 0);
+        host.session
+            .runtime_mut()
+            .evaluate_fetch_with_timeout("js", 5000, "cap-1", false);
+        host.push_event_for_test(LoginShellEvent::WiseduResult(wisedu_captured_json(
+            "cap-1", "qz",
+        )));
+        host.pump();
+        let after_first = host.result().clone();
+        assert!(!matches!(after_first, LoginHostResult::Pending));
+        // 再 pump 一次(没有新事件), 结果不应回退或变化。
+        host.pump();
+        assert_eq!(*host.result(), after_first);
+    }
+}
