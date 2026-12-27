@@ -394,7 +394,7 @@ pub fn paint_date_panel(
             icons::paint_icon(ui.painter(), icon, toggle_box, scheme.on_surface_variant);
             let response = ui.interact(
                 Rect::from_center_size(toggle_box.center(), egui::vec2(48.0, 48.0)),
-                ui.id().with("date_mode_toggle"),
+                ui.scope_id().with("date_mode_toggle"),
                 egui::Sense::click(),
             );
             if response.clicked() {
@@ -470,7 +470,7 @@ pub fn paint_date_panel(
     );
     let month_response = ui.interact(
         month_rect,
-        ui.id().with("date_month_button"),
+        ui.scope_id().with("date_month_button"),
         egui::Sense::click(),
     );
     if month_response.clicked() {
@@ -504,7 +504,7 @@ pub fn paint_date_panel(
             let icon_box = Rect::from_center_size(center, egui::vec2(24.0, 24.0));
             icons::paint_icon(ui.painter(), icon, icon_box, tint);
             let hit = Rect::from_center_size(center, egui::vec2(48.0, 48.0));
-            let response = ui.interact(hit, ui.id().with(id), egui::Sense::click());
+            let response = ui.interact(hit, ui.scope_id().with(id), egui::Sense::click());
             if enabled && response.clicked() {
                 state.shift_month(delta);
             }
@@ -583,7 +583,7 @@ fn paint_month_grid(
                 let hit = Rect::from_center_size(cell_center, egui::vec2(DAY_CELL_DP, DAY_CELL_DP));
                 let response = ui.interact(
                     hit,
-                    ui.id().with(("date_day", row, column)),
+                    ui.scope_id().with(("date_day", row, column)),
                     if enabled {
                         egui::Sense::click()
                     } else {
@@ -667,7 +667,7 @@ fn paint_year_grid(
             .galley(center - galley.size() / 2.0, galley, content);
         let response = ui.interact(
             rect,
-            ui.id().with(("date_year", year)),
+            ui.scope_id().with(("date_year", year)),
             if enabled {
                 egui::Sense::click()
             } else {
