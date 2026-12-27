@@ -18,6 +18,7 @@ use chrono::Datelike;
 
 use crate::ShellApp;
 use sleepy_app::render::strings::resolve_string_locale;
+use sleepy_app::screens::mine::settings::holiday::active_table_name;
 use sleepy_app::screens::mine::settings::holiday::{
     data_source_action, data_source_line, year_next_enabled, year_prev_enabled, DataSourceLine,
     DataSourceUiState, MAX_YEAR, MIN_YEAR, SOURCE_ACTION_TOUCH_TARGET_DP,
@@ -166,6 +167,66 @@ fn holiday_data_state(ui: &egui::Ui, refresh_requested: bool) -> DataSourceUiSta
     state
 }
 
+/// 调休说明卡 (:352-391): 标题 + 副标题(按是否有活跃课表二选一) + 正文 +
+/// 课表切换下拉(仅 activeTableId!=null && tables.size>1 时出现, :379)。
+fn paint_makeup_info_card(
+    app: &mut ShellApp,
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    settings_style: SettingsStyle,
+    string: &impl Fn(&str) -> String,
+) {
+    let tables: Vec<(i64, String)> = app
+        .pipeline
+        .tables()
+        .iter()
+        .map(|t| (t.id, t.name.clone()))
+        .collect();
+    let active_table_id = app.pipeline.selected_table_id();
+    let show_dropdown = active_table_id.is_some() && tables.len() > 1;
+    let subtitle_key = if active_table_id.is_none() {
+        "holiday_makeup_no_table"
+    } else {
+        "holiday_makeup_subtitle"
+    };
+    let mut select: Option<i64> = None;
+    card_frame(scheme, settings_style)
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.label(
+                    egui::RichText::new(string("holiday_makeup_title"))
+                        .strong()
+                        .color(scheme.on_surface),
+                );
+                ui.colored_label(scheme.on_surface_variant, string(subtitle_key));
+                ui.label(
+                    egui::RichText::new(string("holiday_mapping_explanation"))
+                        .color(scheme.on_surface),
+                );
+                if show_dropdown {
+                    ui.add_space(4.0);
+                    let current = active_table_name(&tables, active_table_id);
+                    egui::ComboBox::from_id_salt("holiday_table_switch")
+                        .selected_text(current.unwrap_or_default())
+                        .show_ui(ui, |ui| {
+                            for (id, name) in &tables {
+                                let chosen = active_table_id == Some(*id);
+                                if ui.selectable_label(chosen, name).clicked() {
+                                    select = Some(*id);
+                                }
+                            }
+                        });
+                }
+            });
+        });
+    if let Some(id) = select {
+        let now = app.data_now();
+        app.pipeline.select_table(&mut app.repo, id, now);
+    }
+}
+
 pub(crate) fn paint(
     app: &mut ShellApp,
     ui: &mut egui::Ui,
@@ -192,6 +253,9 @@ pub(crate) fn paint(
     if refresh_clicked {
         ui.ctx().data_mut(|d| d.insert_temp(loading_id(ui), true));
     }
+
+    ui.add_space(CARD_GAP_DP);
+    paint_makeup_info_card(app, ui, scheme, settings_style, &string);
 
     ui.ctx().data_mut(|d| d.insert_temp(year_id, year));
 }
