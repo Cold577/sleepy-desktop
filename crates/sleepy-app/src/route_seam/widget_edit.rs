@@ -233,7 +233,7 @@ mod tests {
     use sleepy_app::widgets::geometry::WeekGridWideLabelSide;
 
     fn fixture(receiver: &str) -> (ShellApp, i32, i32) {
-        let mut app = ShellApp::new(AppPrefs::new(JsonFilePrefs::in_memory()), None, None);
+        let mut app = ShellApp::new(AppPrefs::new(JsonFilePrefs::in_memory()), None, None).unwrap();
         app.push_subpage(Subpage::WidgetManagement);
         let variant = all_widget_variants()
             .iter()
