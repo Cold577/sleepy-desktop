@@ -9135,7 +9135,9 @@ mod host_import_preview_wiring {
                 events,
                 ..Default::default()
             };
-            ctx.run_ui(input, |ui| app.paint_import_entry(ui, &scheme))
+            let mut out = ctx.run_ui(input, |ui| app.paint_import_entry(ui, &scheme));
+            out.textures_delta.clear();
+            out
         };
         let button = |out: &egui::FullOutput, key| {
             let label = resolve_string(key);
@@ -12415,9 +12417,21 @@ mod app_closeout_diag_host {
     fn preview_info_is_painted_once_without_serialized_rows() {
         let (mut app, id) = jw_route_app();
         let mut preview = preview_for(&app, id);
+        preview.parse_result.table_name = "预览课表".to_owned();
         preview.parse_result.start_date = "2026-09-01".to_owned();
         let scheme = sleepy_app::theme::palette::light_scheme();
-        let texts = frame_texts(|ui| app.paint_conflict_preview(ui, &scheme, &preview));
+        // 直接给滚动正文完整的测试视口，避免居中弹窗裁掉下半部分信息。
+        let texts = frame_texts(|ui| {
+            sleepy_app::render::import::show_import_preview(
+                ui,
+                &scheme,
+                &preview,
+                &mut app.preview_dialog_state,
+                "甲",
+                None,
+                true,
+            );
+        });
         assert!(texts.iter().all(|(text, _)| !text.contains(char::from(1))));
         for row in sleepy_app::screens::import::preview_ui::preview_info_rows(&preview) {
             for expected in [row.label, row.value.as_str()] {
