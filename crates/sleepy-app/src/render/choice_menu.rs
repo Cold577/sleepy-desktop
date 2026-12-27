@@ -1443,6 +1443,7 @@ fn paint_single_line(
     format: egui::TextFormat,
     align: f32,
 ) -> Rect {
+    let color = format.color;
     let mut job = egui::text::LayoutJob::single_section(text.to_string(), format);
     job.wrap.max_width = rect.width().max(0.0);
     job.wrap.max_rows = 1;
@@ -1452,8 +1453,9 @@ fn paint_single_line(
         rect.min.x + (rect.width() - galley.size().x) * align,
         rect.center().y - galley.size().y / 2.0,
     );
-    painter.galley(pos, galley.clone(), format.color);
-    Rect::from_min_size(pos, galley.size())
+    let size = galley.size();
+    painter.galley(pos, galley, color);
+    Rect::from_min_size(pos, size)
 }
 
 fn paint_rotated_icon(
@@ -1631,7 +1633,7 @@ pub fn paint_material_menu(
         GROUP_CORNER_DP,
         material_group_container(scheme),
     );
-    for (index, (option, item_rect)) in item_rects.iter().zip(options.iter()).enumerate() {
+    for (index, (item_rect, option)) in item_rects.iter().zip(options.iter()).enumerate() {
         let corners = material_item_corners(option.id == selected_id, index, options.len());
         paint_material_item(
             ui,
@@ -1831,7 +1833,7 @@ pub fn paint_glass_menu(
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, GLASS_MENU_CORNER_DP, glass_menu_container(scheme));
     let rows = glass_menu_layout(rect, options.len());
-    for (index, (option, row)) in rows.iter().zip(options.iter()).enumerate() {
+    for (index, (row, option)) in rows.iter().zip(options.iter()).enumerate() {
         if hovered == Some(index) {
             painter.rect_filled(*row, row.height() / 2.0, glass_hover_color(scheme));
         }
@@ -2016,7 +2018,7 @@ pub fn paint_glass_menu_with_alpha(
         with_alpha(glass_menu_container(scheme), alpha),
     );
     let rows = glass_menu_layout(rect, options.len());
-    for (index, (option, row)) in rows.iter().zip(options.iter()).enumerate() {
+    for (index, (row, option)) in rows.iter().zip(options.iter()).enumerate() {
         if hovered == Some(index) {
             painter.rect_filled(
                 *row,
