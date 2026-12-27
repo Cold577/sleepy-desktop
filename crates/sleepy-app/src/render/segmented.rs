@@ -989,8 +989,9 @@ mod tests {
     fn segment_char_colors_match_chars_and_interpolate() {
         let colors = SegmentColors::from_scheme(&scheme());
         let thumb = Rect::from_min_max(Pos2::new(40.0, 0.0), Pos2::new(60.0, 10.0));
-        // 三个字符: 第一个全在滑块外, 第二个半覆盖, 第三个全在滑块内。
-        let rects = [(0.0, 10.0), (45.0, 10.0), (60.0, 10.0)];
+        // 三个字符: 第一个全在滑块外(0..10), 第二个半覆盖(35..45 与 40..60 交 5),
+        // 第三个全在滑块内(50..60 完全落在 40..60)。
+        let rects = [(0.0, 10.0), (35.0, 10.0), (50.0, 10.0)];
         let out = segment_char_colors("abc", 0.0, &rects, thumb, false, &colors);
         assert_eq!(out.len(), 3);
         assert_eq!(out[0], colors.unselected_content, "无交集 → 未选中色");
