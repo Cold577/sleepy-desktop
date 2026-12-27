@@ -2283,6 +2283,7 @@ fn paint_day_summary_cell(
     min_h: f32,
     action: &mut Option<WeekPageAction>,
 ) -> f32 {
+    use crate::theme::type_scale::{font_size, line_height, TypeToken};
     let bg = if is_today {
         scheme.primary_container
     } else {
@@ -2303,13 +2304,13 @@ fn paint_day_summary_cell(
     let inner_w = (cell_w - pad_h * 2.0).max(0.0);
     let corner = 12.0 * scale * corner_ratio;
 
-    // 日期(13×scale sp, dayLabel)。
+    // 日期(DayLabel 档: Theme.kt SleepyTextStyle.dayLabel(), size 13sp/line 18sp)。
     let day_g = week_galley(
         ui,
         &day_name(day),
         WeekTextStyle {
-            size: 13.0 * scale,
-            line: 18.0 * scale,
+            size: font_size(TypeToken::DayLabel) * scale,
+            line: line_height(TypeToken::DayLabel) * scale,
             bold: false,
             color: fg,
             strike: false,
