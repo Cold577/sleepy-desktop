@@ -298,6 +298,12 @@ enum Subpage {
     /// B00 预埋位: 新建作息表整页, 真实实现与接线归 G01, 当前无入口可达。
     #[allow(dead_code)]
     CreatePeriodTable,
+    /// M-071 批次 3 预埋位: 教务登录网页窗口整页。真实窗口由
+    /// jw_login::host_wiring::LoginHost::open 创建(登录窗是 wry 子窗口,
+    /// 不是 egui 绘制内容), 本子页当前只承载占位提示; 选校页入口接线
+    /// 留给后续批次, 当前无入口可达。
+    #[allow(dead_code)]
+    JwWebViewLogin,
 }
 
 /// P2-4 (c): 宣布后待执行的排查包组装作业。snapshot/school 于宣布时捕获
@@ -403,6 +409,10 @@ struct ShellApp {
     /// app-closeout 义务 4: lastCaptureResult remember(JwImportActivity.kt:207)。
     /// 宿主注入缝 = note_capture_result(WebView 面接真时一行接上)。
     last_capture_result: Option<sleepy_app::jw_login::frames::FrameCaptureResult>,
+    /// M-071 批次 3(断点 C): 教务登录壳宿主接线, 归集登录网页窗口/事件/
+    /// 命令通道/抓取会话(jw_login::host_wiring::LoginHost)。打开入口接线
+    /// 留给后续批次(选校页尚未落地), 本字段每帧调用一次 pump 推进。
+    jw_login_host: Option<sleepy_app::jw_login::host_wiring::LoginHost<fn() -> i64>>,
     /// lastDiagnosticSnapshot remember(:208); 错误路置 null(:1271)。
     last_diagnostic_snapshot: Option<sleepy_app::screens::import::diag_dump::DiagnosticSnapshot>,
     /// dumpProgress remember(:211) 非空判定折算忙旗(阶段卡片 UI 归渲染批,
@@ -714,6 +724,7 @@ impl ShellApp {
             // app-closeout 义务 4: remember :207-211 初值 null; 会话单例
             // 构造定戳(JwDiagnosticSession.kt:69 Date() 本地钟)。
             last_capture_result: None,
+            jw_login_host: None,
             last_diagnostic_snapshot: None,
             diag_dump_busy: false,
             diag_dump_progress: None,
@@ -2958,6 +2969,12 @@ impl eframe::App for ShellApp {
         // course-edit 批: 浮卡落库对话框(移动确认/调休目的地/冲突审批)。
         self.paint_float_dialog(ui, &theme.scheme);
 
+        // M-071 批次 3: 教务登录壳宿主每帧推进一次 (断点 C/D 接线;
+        // 入口尚未接通, 字段恒为 None 之前这里是纯粹的 no-op)。
+        if let Some(host) = self.jw_login_host.as_mut() {
+            host.pump();
+        }
+
         // host-runtime 义务 2: 单实例通道帧 drain — Wake 聚焦主窗,
         // Payload 已进 receiver 槽 → 切 Manage + 打开导入页(基线
         // MainActivity LaunchedEffect(pendingImportText) :287-291)。
@@ -3619,6 +3636,18 @@ impl ShellApp {
                 Subpage::TableHoliday => route_seam::table_holiday::paint(self, ui, scheme),
                 Subpage::CreatePeriodTable => {
                     route_seam::create_period_table::paint(self, ui, scheme)
+                }
+                // M-071 批次 3: 登录窗是 wry 子窗口, 不在 egui 里绘制内容;
+                // 本子页只给用户一个"登录窗已打开"的占位提示, 真实窗口
+                // 生命周期由 jw_login_host 字段持有, 每帧 pump 一次
+                // (见 eframe::App::ui 里的调用)。
+                Subpage::JwWebViewLogin => {
+                    styled_label(
+                        ui,
+                        "登录网页窗口已打开，请在弹出的窗口里完成登录。",
+                        TypeToken::BodyMedium,
+                        scheme.on_surface,
+                    );
                 }
             }
         });
@@ -5343,6 +5372,7 @@ fn subpage_title(page: Subpage) -> &'static str {
         Subpage::WidgetSettings => "小组件设置",
         Subpage::TableHoliday => "节假日与调休",
         Subpage::CreatePeriodTable => "作息表",
+        Subpage::JwWebViewLogin => "教务登录",
     }
 }
 
