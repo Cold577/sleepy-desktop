@@ -1,0 +1,156 @@
+//! M-071 批次 4 — 把登录壳抓取结果分流进协议判定与解析管线(断点 D)。
+//!
+//! 基线对位 (b356e2349 `JwImportActivity.kt:1118-1152` `onHtmlCaptured`):
+//! 收到 `host::jw_wisedu::WiseduOutcome::Captured` 之后, 先用
+//! `sch.type ?: jwViewModel.detectProtocol(html, url)` 判定协议
+//! (:1121-1124), 再调 `jwViewModel.parseHtml` 解析 (:1152)。本文件只做
+//! 这两步的桌面直译, 纯函数, 不碰任何 GUI/WebView/线程状态 —
+//! `host_wiring.rs` 的 `LoginHost` 在拿到 `JwFetchSessionAction::Captured`
+//! 时调用本文件, 把产物挂进"结果已取得并可查询"槽位 (断点 E 落库尾段
+//! 未接线, 调用方到此为止)。
+//!
+//! 不做比安卓多的行为: 协议判定两路 (`school.ty` / `detect_protocol`)
+//! 均未命中时, 安卓侧没有第三条兜底猜测路径, 本文件同样直接报错, 不猜。
+
+use super::parsers_wiring::{parse_html_static, ParseStaticError};
+use super::protocol_detect::detect_protocol;
+use crate::host::jw_wisedu::WiseduCapture;
+use sleepy_jw::course::Course;
+use sleepy_jw::registry::ParserAttempt;
+
+/// 抓取 → 协议判定 → 解析三步全部成功后的产物。字段取舍对位安卓
+/// `onHtmlCaptured` 之后交给 `parseHtml` 分支实际消费的子集(课程列表 +
+/// 诊断 attempts) 以及宿主落库尾段需要的上下文(school/start_date/
+/// snackbars 原样透传自 `WiseduCapture`, 均来自批次 D 之前已落地的
+/// `handle_wisedu_result`, 本文件不重算)。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedCapture {
+    pub courses: Vec<Course>,
+    pub attempts: Vec<ParserAttempt>,
+    pub school: sleepy_jw::catalog::School,
+    pub start_date: String,
+    pub snackbars: Vec<String>,
+    pub protocol_type: String,
+}
+
+/// 协议判定失败, 或判定出协议后解析失败, 统一用本错误上报 (调用方据此
+/// 决定走安卓 `catch (e: Exception)` 同等级的失败收口 — 断点 F, 停留
+/// 原地不关闭窗口, 不做比安卓多的行为)。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaptureBridgeError {
+    pub message: String,
+    pub attempts: Vec<ParserAttempt>,
+}
+
+impl std::fmt::Display for CaptureBridgeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CaptureBridgeError {}
+
+impl From<ParseStaticError> for CaptureBridgeError {
+    fn from(err: ParseStaticError) -> Self {
+        Self {
+            message: err.message,
+            attempts: err.attempts,
+        }
+    }
+}
+
+/// 基线协议判定段 (:1121-1124): `sch.type` 优先, 为空才落
+/// `detectProtocol(html, url)`。`current_url` 由调用方传入导航态的
+/// 当前 URL (对位安卓同一帧内可读的 WebView 当前地址)。
+pub fn resolve_protocol_type(capture: &WiseduCapture, current_url: &str) -> Option<String> {
+    capture
+        .school
+        .ty
+        .clone()
+        .filter(|ty| !ty.is_empty())
+        .or_else(|| detect_protocol(&capture.data, Some(current_url)))
+}
+
+/// 断点 D 落地入口: 协议判定 + 静态解析一步到位。
+pub fn bridge_capture(
+    capture: &WiseduCapture,
+    current_url: &str,
+) -> Result<ParsedCapture, CaptureBridgeError> {
+    let Some(ty) = resolve_protocol_type(capture, current_url) else {
+        return Err(CaptureBridgeError {
+            message: "协议判定失败: URL 与 HTML 特征均未命中已知教务系统".to_string(),
+            attempts: Vec::new(),
+        });
+    };
+    let (courses, attempts) = parse_html_static(&capture.data, &ty)?;
+    Ok(ParsedCapture {
+        courses,
+        attempts,
+        school: capture.school.clone(),
+        start_date: capture.start_date.clone(),
+        snackbars: capture.snackbars.clone(),
+        protocol_type: ty,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sleepy_jw::catalog::School;
+
+    fn capture_with(ty: Option<&str>, data: &str) -> WiseduCapture {
+        WiseduCapture {
+            data: data.to_string(),
+            school: School {
+                ty: ty.map(str::to_string),
+                ..School::default()
+            },
+            periods: Vec::new(),
+            start_date: String::new(),
+            snackbars: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn school_type_wins_over_detection() {
+        // qz HTML 特征都不给, 只要 school.ty 命中就不再走 detect_protocol。
+        let capture = capture_with(Some("qz"), "<html></html>");
+        let ty = resolve_protocol_type(&capture, "https://example.edu.cn/");
+        assert_eq!(ty.as_deref(), Some("qz"));
+    }
+
+    #[test]
+    fn empty_school_type_falls_back_to_url_detection() {
+        let capture = capture_with(Some(""), "<html></html>");
+        let ty = resolve_protocol_type(
+            &capture,
+            "https://jw.example.edu.cn/jsxsd/framework/xsMain.jsp",
+        );
+        assert_eq!(ty.as_deref(), Some("qz"));
+    }
+
+    #[test]
+    fn no_type_and_no_url_hit_is_none() {
+        let capture = capture_with(None, "<html><body>没有任何已知特征</body></html>");
+        let ty = resolve_protocol_type(&capture, "https://example.edu.cn/portal");
+        assert_eq!(ty, None);
+    }
+
+    #[test]
+    fn unresolved_protocol_is_reported_as_error_not_guessed() {
+        let capture = capture_with(None, "<html><body>没有任何已知特征</body></html>");
+        let result = bridge_capture(&capture, "https://example.edu.cn/portal");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().attempts.is_empty());
+    }
+
+    #[test]
+    fn resolved_protocol_with_unregistered_type_surfaces_parser_error() {
+        // qz 命中但 html 缺 #kbtable / 没有可解析表格 → parse_html_static
+        // 自身会报错; 这里只验证 bridge_capture 把 ParseStaticError 原样
+        // 转成 CaptureBridgeError, 不吞错误也不在本文件猜测兜底协议。
+        let capture = capture_with(Some("qz"), "<html><body>no table here</body></html>");
+        let result = bridge_capture(&capture, "https://jw.example.edu.cn/jsxsd/");
+        assert!(result.is_err());
+    }
+}
