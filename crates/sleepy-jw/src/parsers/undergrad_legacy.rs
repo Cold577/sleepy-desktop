@@ -260,13 +260,18 @@ fn parse_bjtu_legacy(source: &str) -> Vec<Course> {
                     .flatten()
                     .and_then(|m| m.as_str().split_once(' ').map(|(_, rest)| rest.to_string()))
                     .unwrap_or_default();
+                eprintln!("DIAG name={name:?} room={room:?} teacher={teacher:?}");
                 let Some(weeks_caps) = weeks_re.captures(raw).ok().flatten() else {
+                    eprintln!("DIAG weeks_re no match");
                     continue;
                 };
                 let Some(weeks_text) = weeks_caps.get(1).map(|m| m.as_str()) else {
+                    eprintln!("DIAG weeks_text group missing");
                     continue;
                 };
-                for (start, end, parity) in school_week_ranges(weeks_text, false) {
+                let ranges = school_week_ranges(weeks_text, false);
+                eprintln!("DIAG weeks_text={weeks_text:?} ranges={ranges:?}");
+                for (start, end, parity) in ranges {
                     let mut course =
                         Course::new(&name, &room, &teacher, day, node, node, start, end);
                     course.course_type = parity;
