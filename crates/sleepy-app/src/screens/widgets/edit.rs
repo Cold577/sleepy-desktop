@@ -1042,8 +1042,15 @@ mod config_list_tests {
         assert_eq!(shown, 100);
         let (shown_neg, _) = opacity_slider_change(&base, -10.0);
         assert_eq!(shown_neg, 0);
-        assert_eq!(opacity_slider_finish(&base, 999).unwrap().opacity, 100);
+        // 默认 opacity 已是 100: 999 钳到 100 与当前值相同, 不触发写(None)。
+        assert!(opacity_slider_finish(&base, 999).is_none());
         assert_eq!(opacity_slider_finish(&base, -999).unwrap().opacity, 0);
+        // 从非默认值出发时, 钳到 100 才是真变化。
+        let low = TodayWidgetAppearance {
+            opacity: 0,
+            ..base.clone()
+        };
+        assert_eq!(opacity_slider_finish(&low, 999).unwrap().opacity, 100);
     }
 
     #[test]
