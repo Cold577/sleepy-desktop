@@ -26,8 +26,9 @@ use sleepy_jw::pipeline::smart_config::SmartPeriodConfig;
 
 use crate::render::manage::show_period_preview;
 use crate::screens::manage::periods::{
-    period_back_decision, period_delete_dialog, period_preview_display, prepare_period_save,
-    PeriodBackDecision, PeriodDeleteDialog, PeriodPreviewDisplay, PeriodPreviewPending,
+    check_period_copy_name, period_back_decision, period_delete_dialog, period_preview_display,
+    prepare_period_save, PeriodBackDecision, PeriodCopyCheck, PeriodDeleteDialog,
+    PeriodPreviewDisplay, PeriodPreviewPending,
 };
 use crate::theme::metrics::REGULAR_BUTTON_HEIGHT_DP;
 use crate::theme::palette::WakeUpColorScheme;
@@ -234,6 +235,43 @@ pub fn draw_period_delete_dialog(
     action
 }
 
+/// 复制命名弹窗绘制(CopyNameDialog 消费, :488-513)。撞名校验复用既有
+/// [`check_period_copy_name`]; 确认动作只登记意图, 实际建表由接线批次执行。
+pub fn draw_period_copy_dialog(
+    ui: &mut egui::Ui,
+    state: &mut PeriodEditState,
+    tables: &[sleepy_core::model::TimeTable],
+    periods: &[PeriodTable],
+) -> Option<PeriodEditAction> {
+    let mut action = None;
+    egui::Frame::new().show(ui, |ui| {
+        ui.label("复制作息表为");
+        let mut name = state.copy_name.clone();
+        if ui.add(egui::TextEdit::singleline(&mut name)).changed() {
+            action = Some(PeriodEditAction::CopyNameChanged(name.clone()));
+        }
+        let name_taken = matches!(
+            check_period_copy_name(&name, tables, periods, &state.table),
+            PeriodCopyCheck::NameTaken
+        );
+        if name_taken {
+            ui.colored_label(egui::Color32::RED, "名称已被占用");
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!name_taken, egui::Button::new("确认"))
+                .clicked()
+            {
+                action = Some(PeriodEditAction::ConfirmCopy);
+            }
+            if ui.button("取消").clicked() {
+                action = Some(PeriodEditAction::CancelCopy);
+            }
+        });
+    });
+    action
+}
+
 /// 返回决策绘制前置消费(:156-165); 纯函数沿用既有 [`period_back_decision`],
 /// 本函数只是把动作面接到 [`PeriodEditAction::Back`]。
 pub fn period_back_action(unsaved_new: bool, has_discard_pending: bool) -> PeriodBackDecision {
@@ -342,6 +380,19 @@ mod tests {
         };
         let dialog = period_delete_dialog(&table, &[bound], false).expect("dialog visible");
         assert!(dialog.bound_hint.is_some());
+    }
+
+    /// 复制命名撞名校验直接委托既有纯函数, 不重复判定逻辑。
+    #[test]
+    fn copy_name_check_detects_name_taken() {
+        let source = sample_table();
+        let other = PeriodTable {
+            id: 2,
+            name: "作息表 B".into(),
+            ..PeriodTable::default()
+        };
+        let result = check_period_copy_name("作息表 B", &[], &[other], &source);
+        assert_eq!(result, PeriodCopyCheck::NameTaken);
     }
 
     /// 返回决策复用既有纯函数, 绘制层只接动作 —— 回归既有行为不变。
