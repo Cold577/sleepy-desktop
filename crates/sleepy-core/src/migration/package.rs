@@ -76,6 +76,12 @@ pub fn module_entry_name(module: MigrationModule) -> String {
     format!("{}/{}.json", ENTRY_MODULES_DIR, module.entry_name())
 }
 
+/// 条目文本解码 = 安卓 `zip.readBytes().toString(Charsets.UTF_8)`:
+/// 非法 UTF-8 字节替换为 U+FFFD 后继续解析 (manifest 与 modules/*.json 共用)。
+pub fn decode_entry_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 /// 打包: manifest.modules 与条目序 = entryName 字典序; 空模块集合拒绝。
 pub fn write(
     modules: &IndexMap<MigrationModule, String>,
@@ -157,13 +163,7 @@ pub fn read(bytes: &[u8]) -> Result<MigrationPackageContent, MigrationPackageExc
             entry
                 .read_to_end(&mut buf)
                 .map_err(|e| MigrationPackageException::with_source("backup ZIP unreadable", e))?;
-            let text = String::from_utf8(buf).map_err(|e| {
-                if is_manifest {
-                    MigrationPackageException::with_source("manifest unreadable", e)
-                } else {
-                    MigrationPackageException::with_source("backup ZIP unreadable", e)
-                }
-            })?;
+            let text = decode_entry_text(&buf);
             if is_manifest {
                 let decoded = decode_manifest(&text).map_err(|e| {
                     MigrationPackageException::with_source("manifest unreadable", e)

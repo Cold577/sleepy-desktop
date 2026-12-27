@@ -9,6 +9,7 @@
 //!
 //! prefs codec 消费 core-2 公共 API (prefs::codec), 语义单点不复制。
 //! 文件清单消费 core-2 prefs::codec::{PREFERENCES, WIDGETS, PERSISTED_STATE}。
+//! 模块 decode 失败原样冒泡 (安卓 MigrationExecutor.import 不包 decode 异常)。
 
 use std::collections::HashSet;
 
@@ -56,6 +57,54 @@ pub struct ImportReport {
     pub applied_modules: Vec<MigrationModule>,
     pub unknown_modules: Vec<String>,
     pub counts: ImportCounts,
+}
+
+/// 导入失败: 容器层错误沿用 MigrationPackageException, 模块解码失败原样冒泡
+/// (安卓 MigrationExecutor.import 不包装 database/prefs codec 的 decode 异常)。
+#[derive(Debug)]
+pub enum MigrationImportError {
+    Package(MigrationPackageException),
+    Decode(serde_json::Error),
+}
+
+impl std::fmt::Display for MigrationImportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MigrationImportError::Package(error) => error.fmt(f),
+            MigrationImportError::Decode(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for MigrationImportError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            MigrationImportError::Package(error) => Some(error),
+            MigrationImportError::Decode(error) => Some(error),
+        }
+    }
+}
+
+impl From<MigrationPackageException> for MigrationImportError {
+    fn from(error: MigrationPackageException) -> Self {
+        MigrationImportError::Package(error)
+    }
+}
+
+impl From<serde_json::Error> for MigrationImportError {
+    fn from(error: serde_json::Error) -> Self {
+        MigrationImportError::Decode(error)
+    }
+}
+
+impl MigrationImportError {
+    /// 失败文案: 容器层取 MigrationPackageException 原文, 解码层取 serde 原文。
+    pub fn message(&self) -> String {
+        match self {
+            MigrationImportError::Package(error) => error.message().to_string(),
+            MigrationImportError::Decode(error) => error.to_string(),
+        }
+    }
 }
 
 /// 模块文件清单 (MigrationPrefsFileMap.filesOf), 消费 core-2 常量。
@@ -136,8 +185,32 @@ pub fn import(
     time_table_dao: &mut dyn TimeTableDao,
     period_table_dao: &mut dyn PeriodTableDao,
     import_draft_dao: &mut dyn ImportDraftDao,
-) -> Result<ImportReport, MigrationPackageException> {
+) -> Result<ImportReport, MigrationImportError> {
     let content = package::read(bytes)?;
+    import_content(
+        content,
+        mode,
+        prefs_store,
+        course_dao,
+        time_table_dao,
+        period_table_dao,
+        import_draft_dao,
+    )
+}
+
+/// 导入编排层 (MigrationExecutor.kt:97-149 的循环体)。
+/// 入参是已解包的包内容, 校验与写库两段与 `import` 共用同一条路径;
+/// 各模块 `decode` 的 serde 错误原样作为 `source` 抛出, 不另立异常类型与文案
+/// (安卓 `MigrationDatabaseCodec.decode` / `MigrationPrefsCodec.decode` 不包异常)。
+pub fn import_content(
+    content: package::MigrationPackageContent,
+    mode: ImportMode,
+    prefs_store: &mut dyn MigrationPrefsStore,
+    course_dao: &mut dyn CourseDao,
+    time_table_dao: &mut dyn TimeTableDao,
+    period_table_dao: &mut dyn PeriodTableDao,
+    import_draft_dao: &mut dyn ImportDraftDao,
+) -> Result<ImportReport, MigrationImportError> {
     let mut counts = ImportCounts::default();
     let mut applied: Vec<MigrationModule> = Vec::new();
 
@@ -148,9 +221,7 @@ pub fn import(
     for (module, payload) in entries {
         match module {
             MigrationModule::Database => {
-                let snapshot = database::decode(payload).map_err(|e| {
-                    MigrationPackageException::with_source("database module unreadable", e)
-                })?;
+                let snapshot = database::decode(payload)?;
                 match mode {
                     ImportMode::Overwrite => database::apply_overwrite(
                         &snapshot,
@@ -176,9 +247,7 @@ pub fn import(
             MigrationModule::Preferences
             | MigrationModule::Widgets
             | MigrationModule::PersistedState => {
-                let snapshot = codec::decode(payload).map_err(|e| {
-                    MigrationPackageException::with_source("prefs module unreadable", e)
-                })?;
+                let snapshot = codec::decode(payload)?;
                 // 包内缺失的 prefs 文件不动本机; 包内文件按 mode 整文件替换或同名覆盖
                 for (file_name, file_snapshot) in &snapshot.files {
                     let local = prefs_store.entries_mut(file_name);
