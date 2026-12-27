@@ -8137,6 +8137,16 @@ mod host_detail_wiring {
         assert!(app.repo.get_all_tables().is_empty());
         app.course_editor.as_mut().unwrap().course_name = "物理".into();
         app.handle_course_edit_action(CourseEditAction::Save);
+        if let Some(e) = app.course_editor.as_ref() {
+            eprintln!(
+                "DIAG saving={} saved={} save_error={:?} validation_issues={:?} tables={:?}",
+                e.saving,
+                e.saved,
+                e.save_error,
+                e.validation_issues,
+                app.repo.get_all_tables()
+            );
+        }
         assert!(app.course_editor.is_none());
         let table = app.pipeline.current_table().unwrap();
         assert_eq!(table.name, "Default 1");
@@ -11560,7 +11570,7 @@ mod app_closeout_quick_add_host {
             Some(PipelineTier::Full),
         );
         glass.test_now = classic.test_now;
-        glass
+        let glass_table_id = glass
             .repo
             .insert_table(TimeTable {
                 name: "甲".to_owned(),
@@ -11571,6 +11581,22 @@ mod app_closeout_quick_add_host {
                 ..TimeTable::default()
             })
             .unwrap();
+        // 与 classic 同款播种一门课, 避免零课触发整表 hasCourses 空态分流
+        // (ScheduleScreen.kt:218-266), 以便保留对网格胶囊描边的覆盖。
+        CourseDao::insert(
+            &mut SqliteDaos::new(glass.repo.connection()),
+            Course {
+                table_id: glass_table_id,
+                course_name: "周一课".to_owned(),
+                day: 1,
+                start_node: 1,
+                step: 2,
+                start_week: 1,
+                end_week: 20,
+                group_id: "g".to_owned(),
+                ..Course::default()
+            },
+        );
         glass.reload_data();
         glass.apply_week_bump(3);
         glass.repo.prefs_mut().set_ui_style(UiStyle::LiquidGlass);
