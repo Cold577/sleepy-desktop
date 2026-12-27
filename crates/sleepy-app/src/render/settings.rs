@@ -797,8 +797,11 @@ const SWITCH_THUMB_CENTER_INSET_DP: f32 = 16.0;
 /// 未选中轨道描边宽。
 const SWITCH_UNCHECKED_OUTLINE_DP: f32 = 2.0;
 
-/// Material3 Switch: 选中轨道 primary + 拇指 onPrimary(24), 未选中轨道 surfaceContainerHighest
+/// Material3 Switch: 选中轨道 primary + 拇指 onPrimary(24), 未选中轨道 surfaceVariant
 /// 加 2dp outline 描边 + 拇指 outline(16)。状态切换按同一进度插值颜色、拇指位置与大小。
+/// 基线 AboutScreen.kt:437-442 SwitchDefaults.colors 显式给 uncheckedTrackColor = surfaceVariant
+/// (G10-003: 桌面原落 surfaceContainerHighest, 与此处显式色板不一致; 该函数全站共用, 本次订正
+/// 影响所有开关实例)。
 pub fn material_switch(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -817,9 +820,7 @@ pub fn material_switch(
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, checked, ""));
     if ui.is_rect_visible(rect) {
         let t = ui.ctx().animate_bool_responsive(response.id, checked);
-        let track_fill = scheme
-            .surface_container_highest
-            .lerp_to_gamma(scheme.primary, t);
+        let track_fill = scheme.surface_variant.lerp_to_gamma(scheme.primary, t);
         let outline = egui::Stroke::new(SWITCH_UNCHECKED_OUTLINE_DP * (1.0 - t), scheme.outline);
         let painter = ui.painter();
         painter.rect(
@@ -1371,8 +1372,8 @@ fn info_card(
         .rect
 }
 
-/// 版本卡(NewReleases, 单行 descriptionStyle 文案)与反馈卡(BugReport, 标题加说明, 行尾
-/// OpenInNew)。整卡可点, 被点返回 true。
+/// 版本卡(NewReleases, 单行 descriptionStyle 文案)。整卡可点, 被点返回 true
+/// (AboutScreen.kt:344-369; 反馈卡/QQ 群卡改由各自专用函数绘制, 见下)。
 fn about_icon_card(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -1380,18 +1381,59 @@ fn about_icon_card(
     key: &'static str,
     version_detail: &str,
 ) -> bool {
-    let feedback = key == "about_feedback";
-    let icon = if feedback {
-        &crate::render::icons::BUG_REPORT_OUTLINED
-    } else {
-        &crate::render::icons::NEW_RELEASES_OUTLINED
-    };
+    let icon = &crate::render::icons::NEW_RELEASES_OUTLINED;
     let rect = info_card(ui, scheme, style, |ui| {
-        let trailing_w = if feedback {
-            CONTROL_GAP_DP + INFO_CARD_TRAILING_ICON_DP
-        } else {
-            0.0
-        };
+        let text_w = (ui.available_width() - INFO_CARD_ICON_DP - CONTROL_GAP_DP).max(0.0);
+        let text = styled_wrapped_galley(
+            ui,
+            version_detail,
+            TypeToken::BodySmall,
+            scheme.on_surface_variant,
+            text_w,
+        );
+        ui.set_min_height(text.size().y.max(INFO_CARD_ICON_DP));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            paint_icon_slot(ui, icon, INFO_CARD_ICON_DP, scheme.primary);
+            ui.add_space(CONTROL_GAP_DP);
+            ui.add(egui::Label::new(text));
+        });
+    });
+    let id = ui.make_persistent_id(("about_icon_card", key));
+    ui.interact(rect, id, egui::Sense::click()).clicked()
+}
+
+/// 按原始文本(已过 resolve_string/模板替换)排一段折行 galley, 供带 %1$s 等占位符
+/// 替换结果使用; styled_wrapped_galley 会把传入文本当 key 再解析一次, 不适用于这种场景。
+fn wrapped_galley_raw(
+    ui: &egui::Ui,
+    text: String,
+    token: TypeToken,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut format = text_format(token);
+    format.color = color;
+    let mut job = egui::text::LayoutJob::single_section(text, format);
+    job.wrap =
+        egui::text::TextWrapping::from_wrap_mode_and_width(egui::TextWrapMode::Wrap, max_width);
+    ui.painter().layout_job(job)
+}
+
+/// 反馈卡(BugReport 前导, 标题+说明, 尾部 GitHub/邮件两个独立 IconButton, 整卡不可点
+/// —— AboutScreen.kt:449-499: Row 序 图标→文字列(weight 1f)→GitHub IconButton→邮件
+/// IconButton, 无 clickable 修饰整行)。按下的按钮各自回传其 dbgTag 对应 key;
+/// G10-005(复核 M-090): 订正前桌面把尾部图标当装饰、整卡可点合并成一个动作。
+fn about_feedback_card(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+) -> Option<&'static str> {
+    let mut github_clicked = false;
+    let mut email_clicked = false;
+    info_card(ui, scheme, style, |ui| {
+        let buttons_w = 2.0 * INFO_CARD_TRAILING_ICON_DP + CONTROL_GAP_DP;
+        let trailing_w = CONTROL_GAP_DP + buttons_w;
         let text_w =
             (ui.available_width() - INFO_CARD_ICON_DP - CONTROL_GAP_DP - trailing_w).max(0.0);
         let title_token = if style.is_glasmio() {
@@ -1399,63 +1441,179 @@ fn about_icon_card(
         } else {
             TypeToken::TitleSmall
         };
-        let (first, second) = if feedback {
-            (
-                styled_wrapped_galley(ui, key, title_token, scheme.on_surface, text_w),
-                Some(styled_wrapped_galley(
-                    ui,
-                    "about_feedback_detail",
-                    TypeToken::BodySmall,
-                    scheme.on_surface_variant,
-                    text_w,
-                )),
-            )
-        } else {
-            (
-                styled_wrapped_galley(
-                    ui,
-                    version_detail,
-                    TypeToken::BodySmall,
-                    scheme.on_surface_variant,
-                    text_w,
-                ),
-                None,
-            )
-        };
-        let text_h = first.size().y
-            + second
-                .as_ref()
-                .map_or(0.0, |g| DESCRIPTION_GAP_DP + g.size().y);
+        let title =
+            styled_wrapped_galley(ui, "about_feedback", title_token, scheme.on_surface, text_w);
+        let detail = styled_wrapped_galley(
+            ui,
+            "about_feedback_detail",
+            TypeToken::BodySmall,
+            scheme.on_surface_variant,
+            text_w,
+        );
+        let text_h = title.size().y + DESCRIPTION_GAP_DP + detail.size().y;
         ui.set_min_height(text_h.max(INFO_CARD_ICON_DP));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            paint_icon_slot(ui, icon, INFO_CARD_ICON_DP, scheme.primary);
+            paint_icon_slot(
+                ui,
+                &crate::render::icons::BUG_REPORT_OUTLINED,
+                INFO_CARD_ICON_DP,
+                scheme.primary,
+            );
             ui.add_space(CONTROL_GAP_DP);
             ui.allocate_ui_with_layout(
                 egui::vec2(text_w, text_h),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
-                    ui.add(egui::Label::new(first));
-                    if let Some(detail) = second {
-                        ui.add(egui::Label::new(detail));
-                    }
+                    ui.add(egui::Label::new(title));
+                    ui.add(egui::Label::new(detail));
                 },
             );
-            if feedback {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    paint_icon_slot(
-                        ui,
-                        &crate::render::icons::OPEN_IN_NEW_OUTLINED,
-                        INFO_CARD_TRAILING_ICON_DP,
-                        scheme.primary,
-                    );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
+                // Row 序 GitHub 在前、邮件在后(:462-497); right_to_left 先放的落最右, 故邮件
+                // 先放, GitHub 后放自然排在邮件左侧, 视觉序与基线一致。
+                let (email_rect, email_resp) = ui.allocate_exact_size(
+                    egui::vec2(INFO_CARD_TRAILING_ICON_DP, INFO_CARD_TRAILING_ICON_DP),
+                    egui::Sense::click(),
+                );
+                paint_icon(
+                    ui.painter(),
+                    &crate::render::icons::EMAIL_OUTLINED,
+                    email_rect,
+                    scheme.primary,
+                );
+                email_resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        crate::render::strings::resolve_string("about_feedback_email"),
+                    )
                 });
-            }
+                email_clicked = email_resp.clicked();
+                let (github_rect, github_resp) = ui.allocate_exact_size(
+                    egui::vec2(INFO_CARD_TRAILING_ICON_DP, INFO_CARD_TRAILING_ICON_DP),
+                    egui::Sense::click(),
+                );
+                paint_icon(
+                    ui.painter(),
+                    &crate::render::icons::OPEN_IN_NEW_OUTLINED,
+                    github_rect,
+                    scheme.primary,
+                );
+                github_resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        crate::render::strings::resolve_string("about_feedback_github"),
+                    )
+                });
+                github_clicked = github_resp.clicked();
+            });
         });
     });
-    let id = ui.make_persistent_id(("about_icon_card", key));
-    ui.interact(rect, id, egui::Sense::click()).clicked()
+    if github_clicked {
+        Some("about_feedback_github")
+    } else if email_clicked {
+        Some("about_feedback_email")
+    } else {
+        None
+    }
+}
+
+/// QQ 群卡(Groups 前导, 标题+群号详情, 尾部 ContentCopy 独立 IconButton —— AboutScreen.kt:
+/// 504-546: 整行 noRippleClickable 与尾部按钮都调同一个 joinQqGroup, 复制群号 + 拉起 QQ 的
+/// 降级链归宿主, 本层只分别回传主体/按钮两种 key 以保留两处可点语义)。G10-006(复核 M-091):
+/// 订正前桌面该卡整体落通用设置行(带右箭头), 无前导图标/详情/复制按钮。
+fn about_qq_card(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+) -> Option<&'static str> {
+    let mut copy_rect_capture: Option<egui::Rect> = None;
+    let mut copy_clicked = false;
+    let rect = info_card(ui, scheme, style, |ui| {
+        let trailing_w = CONTROL_GAP_DP + INFO_CARD_TRAILING_ICON_DP;
+        let text_w =
+            (ui.available_width() - INFO_CARD_ICON_DP - CONTROL_GAP_DP - trailing_w).max(0.0);
+        let title_token = if style.is_glasmio() {
+            TypeToken::LabelLarge
+        } else {
+            TypeToken::TitleSmall
+        };
+        let title =
+            styled_wrapped_galley(ui, "about_qq_title", title_token, scheme.on_surface, text_w);
+        let group_number = crate::render::strings::resolve_string("about_qq_group_number");
+        let detail_text = crate::render::strings::resolve_string("about_qq_detail").replacen(
+            "%1$s",
+            &group_number,
+            1,
+        );
+        let detail = wrapped_galley_raw(
+            ui,
+            detail_text,
+            TypeToken::BodySmall,
+            scheme.on_surface_variant,
+            text_w,
+        );
+        let text_h = title.size().y + DESCRIPTION_GAP_DP + detail.size().y;
+        ui.set_min_height(text_h.max(INFO_CARD_ICON_DP));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            paint_icon_slot(
+                ui,
+                &crate::render::icons::GROUPS_OUTLINED,
+                INFO_CARD_ICON_DP,
+                scheme.primary,
+            );
+            ui.add_space(CONTROL_GAP_DP);
+            ui.allocate_ui_with_layout(
+                egui::vec2(text_w, text_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
+                    ui.add(egui::Label::new(title));
+                    ui.add(egui::Label::new(detail));
+                },
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (copy_rect, copy_resp) = ui.allocate_exact_size(
+                    egui::vec2(INFO_CARD_TRAILING_ICON_DP, INFO_CARD_TRAILING_ICON_DP),
+                    egui::Sense::click(),
+                );
+                paint_icon(
+                    ui.painter(),
+                    &crate::render::icons::CONTENT_COPY_OUTLINED,
+                    copy_rect,
+                    scheme.primary,
+                );
+                copy_resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        crate::render::strings::resolve_string("about_qq_copy_action"),
+                    )
+                });
+                copy_clicked = copy_resp.clicked();
+                copy_rect_capture = Some(copy_rect);
+            });
+        });
+    });
+    // 主体命中区裁掉尾部按钮那一列, 与更新横幅主体/叉号的裁法同(避免两处可点区重判)。
+    let mut body = rect;
+    if let Some(copy_rect) = copy_rect_capture {
+        body.max.x = copy_rect.min.x;
+    }
+    let body_id = ui.make_persistent_id("about_qq_group_body");
+    let body_clicked = ui.interact(body, body_id, egui::Sense::click()).clicked();
+    if copy_clicked {
+        Some("about_qq_copy")
+    } else if body_clicked {
+        Some("about_qq_group")
+    } else {
+        None
+    }
 }
 
 /// 获取更新按钮(SleepyGlassActionButton 落点, AboutScreen.kt:395-407): 全宽、
@@ -1795,11 +1953,31 @@ pub fn show_about_page(
         }
         // 版本卡(AboutScreen.kt:344-369)与反馈卡(:458-470)是 InfoCard: 24dp 前导图标、
         // Spacer(12)、文字列, 没有右箭头; 版本卡只画填充后的模板单行, 无独立标题键。
-        if card.key == "about_version_detail" || card.key == "about_feedback" {
+        // 版本卡(AboutScreen.kt:344-369)是 InfoCard: 24dp 前导图标、Spacer(12)、单行文字,
+        // 没有右箭头; 只画填充后的模板单行, 无独立标题键。
+        if card.key == "about_version_detail" {
             let clicked = about_icon_card(ui, scheme, style, card.key, version_detail);
             ui.add_space(INFO_CARD_GAP_DP);
             if clicked {
                 action = Some(AboutPageAction::Card(card.key));
+            }
+            continue;
+        }
+        // 反馈卡整卡不可点(AboutScreen.kt:449-499 无 clickable 修饰), 只有两个尾部按钮各自可点。
+        if card.key == "about_feedback" {
+            let clicked_key = about_feedback_card(ui, scheme, style);
+            ui.add_space(INFO_CARD_GAP_DP);
+            if let Some(key) = clicked_key {
+                action = Some(AboutPageAction::Card(key));
+            }
+            continue;
+        }
+        // QQ 群卡: 整行主体与尾部复制按钮都在 about_qq_card 内绘制与判点(AboutScreen.kt:504-546)。
+        if card.key == "about_qq_title" {
+            let clicked_key = about_qq_card(ui, scheme, style);
+            ui.add_space(INFO_CARD_GAP_DP);
+            if let Some(key) = clicked_key {
+                action = Some(AboutPageAction::Card(key));
             }
             continue;
         }

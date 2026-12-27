@@ -1,7 +1,8 @@
 //! 设置页开关契约: 所有设置开关都是 Material3 Switch 样式, 不是 egui 复选框。
 //! 纯 CPU 无头 egui Context 单帧, 断言输出形状几何与颜色, 不出图、不碰 GPU。
 //! 依据 Material3 Switch 默认几何: 轨道 52x32 全圆角; 选中轨道 primary、拇指 onPrimary 直径 24;
-//! 未选中轨道 surfaceContainerHighest 加 2dp outline 描边、拇指 outline 直径 16。
+//! 未选中轨道 surfaceVariant(G10-003: AboutScreen.kt:437-442 显式 SwitchDefaults.colors 给的
+//! uncheckedTrackColor, 该函数全站共用) 加 2dp outline 描边、拇指 outline 直径 16。
 
 use egui::epaint::ClippedShape;
 use egui::{pos2, vec2, Context, RawInput, Rect, Shape};
@@ -96,10 +97,7 @@ fn general_page_high_refresh_is_a_material_switch_when_off() {
     let tracks = track_rects(&shapes);
     assert_eq!(tracks.len(), 1, "want one 52x32 switch track");
     let track = tracks[0];
-    assert_eq!(
-        track.fill, scheme.surface_container_highest,
-        "unchecked track fill"
-    );
+    assert_eq!(track.fill, scheme.surface_variant, "unchecked track fill");
     assert_eq!(
         track.stroke.color, scheme.outline,
         "unchecked track outline"
