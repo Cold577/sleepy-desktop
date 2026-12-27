@@ -13,6 +13,9 @@ use sleepy_app::render::widgets_paint::{
     today_capsule_label, today_capsule_rect, two_day_column_date, two_day_column_title,
     two_day_pill_rect, BodyMode,
 };
+use sleepy_app::render::widgets_paint::{
+    week_family_column_rects, week_list_course_tops, week_list_pill_max_text_w, week_list_pill_rect,
+};
 use sleepy_app::widgets::fixed_window::{Status, WindowResult};
 use sleepy_app::widgets::forms::{WidgetFamily, WidgetScrollPolicy};
 
@@ -557,4 +560,45 @@ fn course_block_text_is_vertically_centered_with_two_dp_line_gap() {
     let (name_top, meta_tops) = block_text_tops(30.0, 13.0, 11.0, 2);
     assert_eq!(name_top, -4.5);
     assert_eq!(meta_tops, vec![10.5, 23.5]);
+}
+
+#[test]
+fn week_list_course_tops_step_by_row_h_plus_gap() {
+    // renderWeekListRegular: cy += courseRowH + courseGap(WidgetBitmapRenderers.kt:1038),
+    // M-063/批次 8: WeekList 列内课程胶囊纵向步进, 起点取列内 cy0。
+    let tops = week_list_course_tops(10.0, 3, 16.0, 3.0);
+    assert_eq!(tops, vec![10.0, 29.0, 48.0]);
+    assert!(week_list_course_tops(10.0, 0, 16.0, 3.0).is_empty());
+}
+
+#[test]
+fn week_list_pill_rect_insets_column_by_pad_and_spans_row_h() {
+    // WidgetBitmapRenderers.kt:1013-1015: 胶囊横向收 coursePad(3dp), 纵向 [cy, cy+rowH)。
+    let col = egui::Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(160.0, 90.0));
+    let pill = week_list_pill_rect(col, 20.0, 3.0, 16.0);
+    assert_eq!(pill.left(), 103.0);
+    assert_eq!(pill.right(), 157.0);
+    assert_eq!(pill.top(), 20.0);
+    assert_eq!(pill.bottom(), 36.0);
+}
+
+#[test]
+fn week_list_pill_max_text_w_subtracts_pad_twice_and_inset_floors_at_one() {
+    // WidgetBitmapRenderers.kt:1029: maxTextWidth = colW - coursePad*2 - 4dp;
+    // 列极窄时量宽地板为 1(不产生负宽)。
+    assert_eq!(week_list_pill_max_text_w(60.0, 3.0, 4.0), 50.0);
+    assert_eq!(week_list_pill_max_text_w(1.0, 3.0, 4.0), 1.0);
+}
+
+#[test]
+fn week_list_columns_share_week_family_layout_with_week_view() {
+    // M-063(批次 8): WeekList 改用 paint_week_family_columns, 与 WeekView 同款 7 列卡几何
+    // (outerPad 6dp、colGap 4dp、列顶按学期外状态行让 16dp), 本测只锁列框几何本身不变。
+    let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(300.0, 160.0));
+    let cols = week_family_column_rects(rect, 7, 1.0, false);
+    assert_eq!(cols.len(), 7);
+    assert_eq!(cols[0].left(), 6.0);
+    assert_eq!(cols[0].top(), 6.0);
+    let out_of_range_cols = week_family_column_rects(rect, 7, 1.0, true);
+    assert_eq!(out_of_range_cols[0].top(), 22.0);
 }

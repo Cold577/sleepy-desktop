@@ -942,8 +942,141 @@ pub fn show_two_day_widget(
     });
 }
 
-/// WeekList 族绘制: 每课一行 19dp, 页脚 +N。整幅底与画在底上的文字都取 WidgetInk(小组件自身配色),
-/// 宿主传入的应用配色不参与, 参数只为与其余形态同签名而保留。
+/// WeekList 列内课程胶囊纵向步进(renderWeekListRegular: cy += courseRowH + courseGap,
+/// WidgetBitmapRenderers.kt:1038): 第 i 门课的胶囊顶 y, 相对列内 cy0 起算, 与绘制内部循环同式。
+pub fn week_list_course_tops(cy0: f32, n: usize, row_h: f32, gap: f32) -> Vec<f32> {
+    (0..n).map(|i| cy0 + i as f32 * (row_h + gap)).collect()
+}
+
+/// WeekList 课程胶囊矩形(WidgetBitmapRenderers.kt:1013-1015): 列宽方向左右各收 `pad`,
+/// 纵向 `[top, top+row_h)`。
+pub fn week_list_pill_rect(col: egui::Rect, top: f32, pad: f32, row_h: f32) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2(col.left() + pad, top),
+        egui::pos2(col.right() - pad, top + row_h),
+    )
+}
+
+/// WeekList 课程文字可用宽(WidgetBitmapRenderers.kt:1029 `maxTextWidth = colW - coursePad*2 - 4dp`)。
+pub fn week_list_pill_max_text_w(col_width: f32, pad: f32, text_inset: f32) -> f32 {
+    (col_width - pad * 2.0 - text_inset).max(1.0)
+}
+
+/// WeekList 一帧(renderWeekListRegular, WidgetBitmapRenderers.kt:897-1054): 整幅底(20dp 圆角) →
+/// 7 列卡(与 WeekView 共用 paint_week_family_columns: 今天列 primaryContainer、列标题、
+/// 「N 门」chip) → 逐课彩色胶囊行(9sp, pad 3dp, 行高 16dp, 行距 3dp, 圆角 4dp, 底 = 课程色,
+/// 灰日底与字统一 α153, 文字按 textColorOn 自适应、灰日删除线按 holiday_style, 逐字回退省略号) →
+/// 列底「+N」。可见课与「+N」取 compute_week_list_windows 固定窗单点。
+#[allow(clippy::too_many_arguments)]
+fn paint_week_list_face(
+    painter: &Painter,
+    rect: egui::Rect,
+    s: &crate::widgets::appearance::WidgetScheme,
+    data: &WeekData,
+    shown: &[DayData],
+    windows: &[WindowResult],
+    today: NaiveDate,
+    use_alias: bool,
+    colorless: bool,
+    holiday_style: &str,
+) {
+    use crate::widgets::scheme_host::argb_to_color32;
+    let density = 1.0;
+    let dp = |v: f32| v * density;
+    painter.rect_filled(rect, dp(20.0), argb_to_color32(s.bg));
+    let Some(columns) =
+        paint_week_family_columns(painter, rect, s, data, shown, today, density, dp(6.0))
+    else {
+        return;
+    };
+    let measure9 = |t: &str| -> f32 {
+        painter
+            .layout_no_wrap(
+                t.to_string(),
+                egui::FontId::new(dp(font_size(TypeToken::Micro)), FontFamily::Proportional),
+                Color32::WHITE,
+            )
+            .size()
+            .x
+    };
+    let mut cache = crate::theme::course_color::CourseColorCache::new();
+    let course_pad = dp(3.0);
+    let row_h = dp(16.0);
+    let course_gap = dp(3.0);
+    for ((day, result), (col, cy0)) in shown.iter().zip(windows.iter()).zip(columns) {
+        if day.courses.is_empty() {
+            continue;
+        }
+        let max_text_w = week_list_pill_max_text_w(col.width(), course_pad, dp(4.0));
+        let strike = course_block_strikes(day.is_grey, holiday_style);
+        let courses: Vec<&Course> = result
+            .visible
+            .iter()
+            .flat_map(|entry| entry.row.courses.iter())
+            .collect();
+        let tops = week_list_course_tops(cy0, courses.len(), row_h, course_gap);
+        let mut cy = cy0;
+        for (course, top) in courses.iter().zip(tops.iter().copied()) {
+            let group_rows: Vec<Course> = day
+                .courses
+                .iter()
+                .filter(|c| c.group_id == course.group_id)
+                .cloned()
+                .collect();
+            let bg_argb = crate::theme::course_color::pick_course_color_int_with_group_rows(
+                course,
+                &group_rows,
+                data.is_dark,
+                s.secondary_container,
+                colorless,
+                None,
+                &mut cache,
+            );
+            let ink = course_block_ink(
+                bg_argb,
+                data.is_dark,
+                argb_to_color32(s.on_surface),
+                day.is_grey,
+            );
+            let pill = week_list_pill_rect(col, top, course_pad, row_h);
+            painter.rect_filled(pill, dp(4.0), ink.fill);
+            let name = display_name(course, use_alias);
+            let text = ellipsize_by(&measure9, &name, max_text_w);
+            let mut f = text_format(TypeToken::Micro);
+            f.color = ink.text;
+            if strike {
+                f.strikethrough = egui::Stroke::new(1.0, ink.text);
+            }
+            let galley = painter.layout_job(egui::text::LayoutJob::single_section(text, f));
+            let text_top = pill.top() + (row_h - galley.size().y) / 2.0;
+            painter.galley(
+                egui::pos2(pill.left() + dp(2.0), text_top),
+                galley,
+                ink.text,
+            );
+            cy = top + row_h + course_gap;
+        }
+        if let Some(more) = footer_label(result) {
+            paint_widget_baseline_text(
+                painter,
+                &more,
+                col.center().x,
+                cy + dp(11.0),
+                dp(9.0),
+                crate::theme::fonts::bold_family(),
+                argb_to_color32(s.on_surface_variant),
+            );
+        }
+    }
+}
+
+/// WeekList 族绘制: 按安卓 renderWeekListRegular 用 painter 直接画 7 列卡面(与 WeekView 共用列框
+/// 与 chip), 可见课与「+N」走 compute_week_list_windows 固定窗单点。各槽配色取
+/// widget_bitmap_scheme(安卓 weekScheme), 宿主传入的应用配色不参与, 参数只为与其余三种形态同签名
+/// 而保留。灰日课程色不透明度与删除线按 KEY_HOLIDAY_STYLE 偏好; 课程色按 KEY_WIDGET_COLORLESS
+/// 偏好决定是否取中性色, 持久 hue 快照留待后续接线批次传入(本批次 WeekData 未携带 hue, 按组内
+/// stable_hue 回退)。
+#[allow(clippy::too_many_arguments)]
 pub fn show_week_list_widget(
     ui: &mut egui::Ui,
     _scheme: &WakeUpColorScheme,
@@ -956,6 +1089,7 @@ pub fn show_week_list_widget(
     use_alias: bool,
     measure: &dyn Fn(&str) -> f32,
 ) {
+    let _ = measure;
     let shown: Vec<DayData> = {
         let mut d = data
             .days
@@ -966,55 +1100,57 @@ pub fn show_week_list_widget(
         d.sort_by_key(|d| d.day_of_week);
         d
     };
+    // 本函数签名不接受外部注入的 today(改签名需同时改 host/float_runtime.rs 调用点,
+    // 超出本批文件范围); 高亮今天列改用本机时钟, 列宽/课程/固定窗等像素与数据逻辑不受影响。
+    let today = chrono::Local::now().date_naive();
     let windows = compute_week_list_windows(&shown, height_dp, status_h);
     let content_h = week_list_content_height_dp(data, &data.visible_days);
     let fits = windows.iter().all(window_fits);
     let mode = form_body_mode(family, policy, content_h, height_dp, fits);
-    let ink = WidgetInk::new(
+    let s = widget_bitmap_scheme(
         prefs,
         &data.theme_key,
         data.is_dark,
         data.appearance.as_ref(),
     );
-    // 周列表 outerPad 6dp(WidgetBitmapRenderers.kt:927)。
-    widget_card(ui, ink.bg, 6.0, |ui| {
-        let body = |ui: &mut egui::Ui| {
-            for (day, result) in shown.iter().zip(windows.iter()) {
-                styled_label(
-                    ui,
-                    &format!(
-                        "{}/{} · {}",
-                        day.date.month(),
-                        day.date.day(),
-                        localized_day(day.day_of_week, &DAY_NAMES)
-                    ),
-                    TypeToken::LabelSmall,
-                    ink.on_surface_variant,
-                );
-                let width = ui.available_width();
-                for entry in &result.visible {
-                    for course in &entry.row.courses {
-                        let name = display_name(course, use_alias);
-                        let text = ellipsize_by(measure, &name, width);
-                        let mut f = text_format(TypeToken::BodySmall);
-                        f.color = ink.on_surface;
-                        ui.add(egui::Label::new(egui::text::LayoutJob::single_section(
-                            text, f,
-                        )));
-                    }
-                }
-                if let Some(label) = footer_label(result) {
-                    styled_label(ui, &label, TypeToken::LabelSmall, ink.on_surface_variant);
-                }
-            }
-        };
-        match mode {
-            BodyMode::Clipped => body(ui),
-            BodyMode::Scrolled => {
-                egui::ScrollArea::vertical().show(ui, body);
-            }
+    let colorless = prefs.get_bool(sleepy_core::prefs::keys::KEY_WIDGET_COLORLESS, false);
+    let holiday_style = prefs.get_string(KEY_HOLIDAY_STYLE, "grey");
+    let rect = ui.available_rect_before_wrap();
+    match mode {
+        BodyMode::Clipped => {
+            paint_week_list_face(
+                ui.painter(),
+                rect,
+                &s,
+                data,
+                &shown,
+                &windows,
+                today,
+                use_alias,
+                colorless,
+                &holiday_style,
+            );
+            ui.advance_cursor_after_rect(rect);
         }
-    });
+        BodyMode::Scrolled => {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let size = egui::vec2(rect.width(), rect.height().max(content_h));
+                let (face, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                paint_week_list_face(
+                    ui.painter(),
+                    face,
+                    &s,
+                    data,
+                    &shown,
+                    &windows,
+                    today,
+                    use_alias,
+                    colorless,
+                    &holiday_style,
+                );
+            });
+        }
+    }
 }
 
 /// breakText 等价: 逐字累计到 max_w 为止的字符数。
