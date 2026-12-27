@@ -601,3 +601,21 @@ fn run_factory_wires_implemented_keys_and_stubs_gaps() {
     assert!(zf.courses.is_empty());
     assert_eq!(zf.confidence, 0);
 }
+
+#[test]
+fn bitmap_positions_count_utf16_units() {
+    for (ty, source) in [
+        (
+            "cqu",
+            r#"{"classTimetableVOList":[{"courseName":"数学","weekDay":2,"periodFormat":"3-4","teachingWeek":"𠮷1"}]}"#,
+        ),
+        (
+            "wisedu",
+            r#"{"datas":{"xskcb":{"rows":[{"KCM":"数学","SKXQ":2,"KSJC":3,"JSJC":4,"SKZC":"𠮷1"}]}}}"#,
+        ),
+    ] {
+        let courses = sleepy_jw::registry::run_factory(ty, source).courses;
+        assert_eq!(courses.len(), 1, "{ty}");
+        assert_eq!((courses[0].start_week, courses[0].end_week), (3, 3), "{ty}");
+    }
+}

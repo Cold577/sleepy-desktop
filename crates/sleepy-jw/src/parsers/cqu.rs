@@ -45,9 +45,9 @@ fn after(s: &str, d: char) -> &str {
 /// 单段 type=0; 整体 step=2 → 首周奇=1 单周/偶=2 双周; 否则拆段 type=0。
 pub fn week_runs(bitmap: &str) -> Vec<(i32, i32, i32)> {
     let weeks: Vec<i32> = bitmap
-        .chars()
+        .encode_utf16()
         .enumerate()
-        .filter(|(_, ch)| *ch == '1')
+        .filter(|(_, ch)| *ch == u16::from(b'1'))
         .map(|(i, _)| i as i32 + 1)
         .collect();
     super::chaoxing::week_runs(&weeks)
