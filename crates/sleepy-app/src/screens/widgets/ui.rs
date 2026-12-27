@@ -98,19 +98,45 @@ pub fn show_management_page(
             TypeToken::TitleLarge,
             scheme.on_surface,
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(
-                    egui::Button::new("+")
-                        .frame(false)
-                        .min_size(egui::vec2(48.0, 48.0)),
-                )
-                .clicked()
-            {
-                action = page.top_bar_action;
-            }
-        });
+        action = management_add_button(ui);
     });
+    if action != ManagementAction::None {
+        return page.top_bar_action;
+    }
+    management_rows(ui, scheme, &page)
+}
+
+pub fn management_add_button(ui: &mut egui::Ui) -> ManagementAction {
+    let mut action = ManagementAction::None;
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if ui
+            .add(
+                egui::Button::new("+")
+                    .frame(false)
+                    .min_size(egui::vec2(48.0, 48.0)),
+            )
+            .clicked()
+        {
+            action = ManagementAction::OpenGallery;
+        }
+    });
+    action
+}
+
+pub fn show_management_rows(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    items: Vec<PlacedWidgetItem>,
+) -> ManagementAction {
+    management_rows(ui, scheme, &build_management_page(items))
+}
+
+fn management_rows(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    page: &super::management::ManagementPage,
+) -> ManagementAction {
+    let mut action = ManagementAction::None;
     for row in &page.rows {
         if row.show_top_separator {
             let (rect, _) =
@@ -321,15 +347,27 @@ pub fn show_edit_page(
     state: &EditState,
     sections: &[EditSection],
 ) -> Option<EditPaintAction> {
+    let inset = crate::render::subpage_shell::content_horizontal_inset_dp();
+    egui::Frame::new()
+        .inner_margin(inset)
+        .show(ui, |ui| edit_sections(ui, scheme, state, sections))
+        .inner
+}
+
+fn edit_sections(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    state: &EditState,
+    sections: &[EditSection],
+) -> Option<EditPaintAction> {
     let mut action = None;
-    for section in sections {
-        let (rect, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-        ui.painter().hline(
-            rect.x_range(),
-            rect.center().y,
-            egui::Stroke::new(1.0, scheme.outline_variant),
-        );
+    for (index, section) in sections.iter().enumerate() {
+        if index > 0 {
+            ui.add_space(
+                crate::screens::mine::settings::layout::SECTION_GAP_DP
+                    - ui.spacing().item_spacing.y,
+            );
+        }
         match section {
             EditSection::WideGrid => {
                 styled_label(

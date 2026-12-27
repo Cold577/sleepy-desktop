@@ -25,6 +25,7 @@ pub(crate) mod period_edit;
 pub(crate) mod school_select;
 pub(crate) mod table_holiday;
 pub(crate) mod table_reminder;
+pub(crate) mod widget_edit;
 pub(crate) mod widget_management;
 pub(crate) mod widget_settings;
 
