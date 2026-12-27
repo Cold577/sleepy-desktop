@@ -911,3 +911,162 @@ pub fn other_preview_route(receiver_name: &str) -> OtherPreviewRoute {
         height_dp: 250.0,
     }
 }
+
+#[cfg(test)]
+mod config_list_tests {
+    //! 配置项清单锁定(WidgetEditScreen.kt:34-45 顺序; AliasSection:38-50、
+    //! CompactWindowSection:40-52、TodayWidgetAppearance.kt:17-25 默认值/取值范围)。
+    use super::*;
+
+    #[test]
+    fn section_order_today_family() {
+        use EditSection::*;
+        assert_eq!(
+            build_edit_sections(Some("TodayWidgetReceiver")),
+            [Appearance, Schedule, Alias, Scroll]
+        );
+        assert_eq!(
+            build_edit_sections(Some("TwoDaySmallWidgetReceiver")),
+            [Appearance, Schedule, Alias, Scroll]
+        );
+    }
+
+    #[test]
+    fn section_order_week_grid_wide_family() {
+        use EditSection::*;
+        assert_eq!(
+            build_edit_sections(Some("WeekGridHorizontalWidgetProvider")),
+            [WideGrid, Appearance, Schedule, Alias]
+        );
+        assert_eq!(
+            build_edit_sections(Some("WeekGridVerticalWidgetProvider")),
+            [WideGrid, Appearance, Schedule, Alias]
+        );
+    }
+
+    #[test]
+    fn section_order_plain_week_grid_excludes_scroll_and_wide() {
+        use EditSection::*;
+        // 含 "WeekGrid" 但非横/竖宽网格接收器: 无 WideGrid 分区, 无 Scroll 分区。
+        assert_eq!(
+            build_edit_sections(Some("WeekGridWidgetProvider")),
+            [Appearance, Schedule, Alias]
+        );
+    }
+
+    #[test]
+    fn section_order_compact_family() {
+        use EditSection::*;
+        // 仅两「· 小」变体带 Compact 分区, Scroll 恒在(不含 "WeekGrid")。
+        assert_eq!(
+            build_edit_sections(Some("WeekListSmallWidgetReceiver")),
+            [Appearance, Schedule, Alias, Compact, Scroll]
+        );
+        assert_eq!(
+            build_edit_sections(Some("WeekViewSmallWidgetReceiver")),
+            [Appearance, Schedule, Alias, Compact, Scroll]
+        );
+    }
+
+    #[test]
+    fn section_order_unknown_receiver_treated_as_visible() {
+        use EditSection::*;
+        // 未知/缺失 receiver: Appearance/Compact 不适用, Scroll 按"null 视为显示"。
+        assert_eq!(build_edit_sections(None), [Schedule, Alias, Scroll]);
+    }
+
+    #[test]
+    fn alias_options_order_and_defaults() {
+        // 原名在前、别名在后(AliasSection.kt:38-50); 默认(use_alias=false)原名选中。
+        let opts = build_alias_options(false);
+        assert_eq!(opts.len(), 2);
+        assert_eq!(opts[0].label_res, "settings_name_original");
+        assert!(opts[0].selected);
+        assert!(!opts[0].value);
+        assert_eq!(opts[1].label_res, "settings_name_alias");
+        assert!(!opts[1].selected);
+        assert!(opts[1].value);
+
+        let opts_on = build_alias_options(true);
+        assert!(!opts_on[0].selected);
+        assert!(opts_on[1].selected);
+    }
+
+    #[test]
+    fn compact_options_order_and_defaults() {
+        // 今日居首在前(CompactWindowSection.kt:40-52); 出厂默认 today_first=true。
+        let opts = build_compact_options(true);
+        assert_eq!(opts.len(), 2);
+        assert_eq!(opts[0].label_res, "widget_edit_compact_today_first");
+        assert!(opts[0].selected);
+        assert!(opts[0].value);
+        assert_eq!(opts[1].label_res, "widget_edit_compact_today_second");
+        assert!(!opts[1].selected);
+        assert!(!opts[1].value);
+
+        let opts_off = build_compact_options(false);
+        assert!(!opts_off[0].selected);
+        assert!(opts_off[1].selected);
+    }
+
+    #[test]
+    fn schedule_options_default_row_first_then_input_order() {
+        let state = EditState {
+            widget_id: 1,
+            current_binding: None,
+            available_tables: vec![(9, "乙".to_string()), (7, "甲".to_string())],
+            use_alias: false,
+            receiver_simple_name: None,
+            scroll_enabled: false,
+            compact_today_first: true,
+            wide_grid_settings: WeekGridWideSettings::default(),
+            appearance: TodayWidgetAppearance::default(),
+            custom_background_colors: vec![],
+        };
+        let rows = build_schedule_options(&state);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].table_id, None);
+        assert!(rows[0].selected);
+        // 随后按输入序(课表加载序), 不按名称或 id 重排。
+        assert_eq!(rows[1].table_id, Some(9));
+        assert_eq!(rows[2].table_id, Some(7));
+        assert!(!rows[1].selected && !rows[2].selected);
+    }
+
+    #[test]
+    fn opacity_default_and_range() {
+        assert_eq!(TodayWidgetAppearance::default().opacity, 100);
+        // roundToInt + coerce 0..100(WidgetEditAppearanceSection.kt:236-259)。
+        let base = TodayWidgetAppearance::default();
+        let (shown, _) = opacity_slider_change(&base, 150.0);
+        assert_eq!(shown, 100);
+        let (shown_neg, _) = opacity_slider_change(&base, -10.0);
+        assert_eq!(shown_neg, 0);
+        // 默认 opacity 已是 100: 999 钳到 100 与当前值相同, 不触发写(None)。
+        assert!(opacity_slider_finish(&base, 999).is_none());
+        assert_eq!(opacity_slider_finish(&base, -999).unwrap().opacity, 0);
+        // 从非默认值出发时, 钳到 100 才是真变化。
+        let low = TodayWidgetAppearance {
+            opacity: 0,
+            ..base.clone()
+        };
+        assert_eq!(opacity_slider_finish(&low, 999).unwrap().opacity, 100);
+    }
+
+    #[test]
+    fn swatch_list_preset_order_then_custom_dedup() {
+        // 预设五色固定序(TodayWidgetAppearance.kt:17-25), 自定义去重追加保首见序。
+        let swatches = swatch_list(&["#AABBCC".to_string(), "#FFF6EC".to_string()]);
+        assert_eq!(
+            swatches,
+            vec![
+                "#FFF6EC".to_string(),
+                "#E3EDF7".to_string(),
+                "#E4EFE4".to_string(),
+                "#262A30".to_string(),
+                "#141619".to_string(),
+                "#AABBCC".to_string(),
+            ]
+        );
+    }
+}
