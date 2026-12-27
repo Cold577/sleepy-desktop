@@ -46,7 +46,7 @@ const YGU_SPECIAL_PERIODS: [(&str, &str); 11] = [
 
 /// generateCourseList(:11-18): JSONObject 失败回空, 按协议分发。
 pub fn generate(source: &str, protocol: &str) -> Vec<Course> {
-    let Some(root) = orgjson::strict_object(source) else {
+    let Some(root) = orgjson::first_object(source) else {
         return Vec::new();
     };
     match protocol {

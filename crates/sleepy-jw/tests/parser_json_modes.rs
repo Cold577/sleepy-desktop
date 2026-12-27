@@ -75,3 +75,59 @@ fn lenient_parsers_accept_unquoted_keys() {
         );
     }
 }
+
+const SG: &str = r#"[{"name":"数学","day":3,"startSection":5,"endSection":6,"weeks":[1,3,7]}]"#;
+
+#[test]
+fn android_constructors_read_only_the_first_value_and_check_its_type() {
+    for (ty, source) in [
+        (
+            "cf_new",
+            include_str!(
+                "../../../tests/fixtures/android/jw_fixtures/cf-new/ntss_mixed.synthetic.json"
+            ),
+        ),
+        ("sg_asset", SG),
+        (
+            "shsmu",
+            r#"{"list":[{"Curriculum":"医学基础","Start":"2025-09-21 08:00:00","End":"2025-09-21 09:30:00"}]}"#,
+        ),
+        (
+            "ygu",
+            r#"{"data":[{"weekList":[{"kcbVoList":[{"xq":7,"jcs":"3,5","zcs":"1,3,7","dsz":"单","kcmc":"医学","jsmc":"文科楼201"}]}]}]}"#,
+        ),
+        (
+            "sustech",
+            r#"[{"KEY":"xq7_jc1","SKSJ":"离散数学[王老师][教学班-01][1-8单周,10周][A][第30-31节]"}]"#,
+        ),
+    ] {
+        let expected = run_factory(ty, source);
+        assert!(!expected.courses.is_empty(), "{ty}");
+        let actual = run_factory(ty, &format!("{source}x"));
+        assert_eq!(actual.courses, expected.courses, "{ty}");
+        assert_eq!(actual.confidence, expected.confidence, "{ty}");
+        assert_eq!(actual.matched_features, expected.matched_features, "{ty}");
+        assert_eq!(actual.exception, None, "{ty}");
+        assert!(
+            run_factory(ty, &format!("null {source}"))
+                .courses
+                .is_empty(),
+            "{ty}"
+        );
+    }
+}
+
+#[test]
+fn sg_asset_reads_string_or_array_and_ignores_both_suffixes() {
+    let expected = run_factory("sg_asset", SG);
+    for value in [
+        serde_json::json!(format!("{SG}x")),
+        serde_json::from_str(SG).unwrap(),
+    ] {
+        let envelope = serde_json::json!({"sleepySgAsset":true,"coursesJson":value});
+        let actual = run_factory("sg_asset", &format!("{envelope}x"));
+        assert_eq!(actual.courses, expected.courses);
+        assert_eq!(actual.confidence, 90);
+        assert_eq!(actual.matched_features, ["sg-asset-courses-json"]);
+    }
+}
