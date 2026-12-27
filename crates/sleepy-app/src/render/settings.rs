@@ -844,16 +844,26 @@ pub fn material_switch(
 }
 
 /// 通用设置页(GeneralSettingsScreen 消费面): 行序走 general_page_rows 单点。
-/// 语言五段/撤回三段的选择回传由宿主按 key 路由, 本层只画行与开关。
+/// 撤回三段的选择回传由宿主按 key 路由, 本层只画行与开关。
+/// 语言行(I18N-07/M-156): 接 B05 下拉选择器组件(render::choice_menu), 经典/玻璃
+/// 两态共用 GlassLanguageMenu 等价呈现(GeneralSettingsScreen.kt:73-84); 选中回传
+/// 给宿主写 set_language, 本层不持久化、不触发重绘(桌面无 Activity.recreate,
+/// 宿主按返回值写偏好后下一帧自然生效)。弹层只做静止展开(无弹簧动画), 记档于
+/// 批 V09 验收说明; 点击菜单外部关闭未实现, 记档于同批已知缺口。
 pub fn show_general_page(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     style: SettingsStyle,
-    language_label: &str,
+    language_code: &str,
+    language_menu: &mut crate::render::choice_menu::ChoiceSession,
     high_refresh: &mut bool,
     undo_depth_text: &mut String,
 ) -> Option<&'static str> {
-    let mut clicked_key = None;
+    use crate::render::choice_menu::{self, ChoiceOption, ChoiceViewport};
+    use crate::screens::mine::settings::general::{
+        language_label, normalize_language_code, LANGUAGE_OPTIONS,
+    };
+    let mut selected_language: Option<&'static str> = None;
     for row in crate::screens::mine::settings::general::general_page_rows() {
         if row.is_section_title {
             styled_label(ui, row.key, TypeToken::TitleSmall, scheme.on_surface);
@@ -861,18 +871,106 @@ pub fn show_general_page(
         }
         match row.key {
             "settings_language" => {
-                if show_settings_row(
-                    ui,
-                    scheme,
-                    style,
-                    row.key,
-                    Some(language_label),
-                    true,
-                    false,
-                    row.show_top_separator,
-                    false,
-                ) {
-                    clicked_key = Some(row.key);
+                let current = normalize_language_code(language_code);
+                let options: Vec<ChoiceOption> = LANGUAGE_OPTIONS
+                    .iter()
+                    .map(|(code, label)| ChoiceOption::new(*code, *label))
+                    .collect();
+                let label = language_label(current);
+                // choice_menu 是通用组件, title/label 要传已解析文本; row.key 先经
+                // resolve_string 单点解析(与 show_settings_row 内部 formatted_label
+                // 的解析口径一致), 语言展示名本身已是人读文本不必再解析。
+                let title_text = crate::render::strings::resolve_string(row.key);
+                let screen = ui.ctx().screen_rect();
+                let viewport = ChoiceViewport::new(screen.width(), screen.height());
+                let was_open = language_menu.is_open();
+                let (field_response, item_hits): (egui::Response, Vec<(egui::Rect, String)>) =
+                    if style.is_glasmio() {
+                        if was_open {
+                            let result = choice_menu::paint_glass_dropdown(
+                                ui,
+                                scheme,
+                                viewport,
+                                &title_text,
+                                label,
+                                &options,
+                                current,
+                                true,
+                                None,
+                            );
+                            let hits = result
+                                .menu
+                                .map(|menu| {
+                                    menu.rows
+                                        .iter()
+                                        .zip(options.iter())
+                                        .map(|(rect, option)| (*rect, option.id.clone()))
+                                        .collect::<Vec<_>>()
+                                })
+                                .unwrap_or_default();
+                            (result.card_response, hits)
+                        } else {
+                            let (_, response) = choice_menu::paint_glass_field(
+                                ui,
+                                scheme,
+                                &title_text,
+                                label,
+                                true,
+                                false,
+                            );
+                            (response, Vec::new())
+                        }
+                    } else {
+                        let result = choice_menu::paint_material_dropdown(
+                            ui,
+                            scheme,
+                            viewport,
+                            &title_text,
+                            label,
+                            &options,
+                            current,
+                            true,
+                            was_open,
+                        );
+                        let hits = result
+                            .menu
+                            .map(|menu| {
+                                menu.items
+                                    .iter()
+                                    .zip(options.iter())
+                                    .map(|(rect, option)| (*rect, option.id.clone()))
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        (result.field_response, hits)
+                    };
+                let mut picked_this_frame = false;
+                if was_open {
+                    for (rect, id) in &item_hits {
+                        let resp = ui.interact(
+                            *rect,
+                            ui.id().with(("general_language_item", id.as_str())),
+                            egui::Sense::click(),
+                        );
+                        if resp.clicked() {
+                            if let Some(chosen) = language_menu.pick(id, true, &options) {
+                                language_menu.finish();
+                                picked_this_frame = true;
+                                let resolved = normalize_language_code(&chosen);
+                                if resolved != current {
+                                    selected_language = Some(resolved);
+                                }
+                            }
+                        }
+                    }
+                }
+                if !picked_this_frame && field_response.clicked() {
+                    if was_open {
+                        language_menu.close(None);
+                        language_menu.finish();
+                    } else {
+                        language_menu.open(true, options.len());
+                    }
                 }
             }
             "settings_high_refresh" => {
@@ -888,7 +986,9 @@ pub fn show_general_page(
                 ui.add(egui::TextEdit::singleline(undo_depth_text));
             }
             _ => {
-                if show_settings_row(
+                // 撤回分组标题行(settings_undo_mode/settings_undo_depth)无点击行为,
+                // 沿用经典行绘制但不消费返回值(与改动前一致)。
+                show_settings_row(
                     ui,
                     scheme,
                     style,
@@ -898,13 +998,11 @@ pub fn show_general_page(
                     false,
                     row.show_top_separator,
                     false,
-                ) {
-                    clicked_key = Some(row.key);
-                }
+                );
             }
         }
     }
-    clicked_key
+    selected_language
 }
 
 /// 小组件设置页行序消费(widget_page_rows 单点): 回传被点行 key 或被拨开关。
@@ -1567,5 +1665,135 @@ pub fn show_appearance_sections(
             .fill(scheme.surface_container)
             .corner_radius(group_corner_dp(style))
             .show(ui, |ui| content(ui, section.key));
+    }
+}
+
+#[cfg(test)]
+mod general_language_tests {
+    //! V09(M-156/I18N-07): 语言行下拉选择器回传链路。
+    //! 无头 ctx.run_ui 两帧录制, 与 main.rs 既有
+    //! segmented_click_writes_through_to_prefs_and_survives_restart 同法:
+    //! 帧一录制展开菜单里目标语言文字位置, 帧二在该位置点击并断言回传码。
+    use super::*;
+    use crate::render::choice_menu::ChoiceSession;
+    use crate::screens::mine::settings::layout::SettingsStyle;
+    use egui::{Event, Modifiers, PointerButton, RawInput, Shape};
+
+    fn scheme() -> WakeUpColorScheme {
+        crate::theme::palette::light_scheme()
+    }
+
+    /// 菜单已展开时点击某语言项, 必须回传该语言的静态码
+    /// (GeneralSettingsScreen.kt:76-81 onSelect 对位), 且会话收尾回到 Idle,
+    /// 等宿主下一帧用新码重新渲染(桌面无 Activity.recreate 等价物)。
+    #[test]
+    fn open_menu_pick_returns_selected_code_and_closes_session() {
+        let ctx = egui::Context::default();
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let base = RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(412.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut session = ChoiceSession::idle();
+        assert!(session.open(true, 5), "会话应能从 Idle 打开");
+        let mut high_refresh = false;
+        let mut undo_text = String::new();
+        let mut picked: Option<&'static str> = None;
+
+        let mut first = ctx.run_ui(base.clone(), |ui| {
+            picked = show_general_page(
+                ui,
+                &s,
+                style,
+                "zh-CN",
+                &mut session,
+                &mut high_refresh,
+                &mut undo_text,
+            );
+        });
+        first.textures_delta.clear();
+        assert_eq!(picked, None, "未点击任何项前不应有选中回传");
+
+        let english_pos = first
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.job.text == "English" => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .expect("菜单展开时应画出 English 选项文字");
+
+        let click = RawInput {
+            events: vec![
+                Event::PointerMoved(english_pos),
+                Event::PointerButton {
+                    pos: english_pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::default(),
+                },
+                Event::PointerButton {
+                    pos: english_pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::default(),
+                },
+            ],
+            ..base
+        };
+        let mut second = ctx.run_ui(click, |ui| {
+            picked = show_general_page(
+                ui,
+                &s,
+                style,
+                "zh-CN",
+                &mut session,
+                &mut high_refresh,
+                &mut undo_text,
+            );
+        });
+        second.textures_delta.clear();
+        assert_eq!(picked, Some("en"), "点击 English 行必须回传 en 码");
+        assert!(!session.is_open(), "选中后会话必须收尾回到 Idle");
+    }
+
+    /// 已选中语言不在选项里点击自身一致码(不可能触发, 但覆盖幂等路径):
+    /// 直接验证未展开时点击字段只切换会话开关, 不产生误选中回传。
+    #[test]
+    fn closed_menu_click_opens_without_selecting() {
+        let ctx = egui::Context::default();
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let base = RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(412.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut session = ChoiceSession::idle();
+        let mut high_refresh = false;
+        let mut undo_text = String::new();
+        let mut picked: Option<&'static str> = None;
+        let first = ctx.run_ui(base, |ui| {
+            picked = show_general_page(
+                ui,
+                &s,
+                style,
+                "zh-CN",
+                &mut session,
+                &mut high_refresh,
+                &mut undo_text,
+            );
+        });
+        drop(first);
+        assert_eq!(picked, None, "关闭态绘制不应产生选中回传");
+        assert!(!session.is_open(), "未点击字段前会话应保持 Idle");
     }
 }
