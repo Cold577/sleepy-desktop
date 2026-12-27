@@ -12,6 +12,36 @@ use crate::script::grammar;
 
 pub use grammar::kotlin_trim as trim;
 
+/// 复用核心层的 kotlinx 词法和全文消费规则。教务字段读取的是
+/// JsonPrimitive.content，无法原样往返的数字（如 007、1.50）保留原文。
+pub(super) fn lenient_json(source: &str) -> Result<Value, String> {
+    use sleepy_core::format::kotlinx_json::{parse_to_json_element, KxValue};
+
+    fn convert(value: KxValue) -> Value {
+        match value {
+            KxValue::Null => Value::Null,
+            KxValue::Primitive(text, true) => Value::String(text),
+            KxValue::Primitive(text, false) => match text.as_str() {
+                "true" => Value::Bool(true),
+                "false" => Value::Bool(false),
+                _ => match text.parse::<serde_json::Number>() {
+                    Ok(number) if number.to_string() == text => Value::Number(number),
+                    _ => Value::String(text),
+                },
+            },
+            KxValue::Array(items) => Value::Array(items.into_iter().map(convert).collect()),
+            KxValue::Object(entries) => Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, item)| (key, convert(item)))
+                    .collect(),
+            ),
+        }
+    }
+
+    parse_to_json_element(source).map(convert)
+}
+
 /// Kotlin String.lowercase()(无 Locale): Unicode 默认大小写映射。
 pub fn lowercase(s: &str) -> String {
     s.to_lowercase()
@@ -399,4 +429,28 @@ pub fn java_regex(pattern: &'static str) -> &'static Regex {
             Regex::new(&grammar::java_s(pattern)).expect("valid java regex"),
         ))
     })
+}
+
+#[cfg(test)]
+mod lenient_tests {
+    use super::lenient_json;
+
+    #[test]
+    fn preserves_primitive_content_and_requires_one_complete_document() {
+        let root =
+            lenient_json(r#"{rows:[数学,007,1.50,true,null,"null"],name:甲,name:乙}"#).unwrap();
+        assert_eq!(
+            root,
+            serde_json::json!({"rows":["数学","007","1.50",true,null,"null"],"name":"乙"})
+        );
+        for invalid in [
+            "{rows:[]}x",
+            "{rows:[],}",
+            "[1,]",
+            "{rows:/*x*/[]}",
+            "{rows:[}",
+        ] {
+            assert!(lenient_json(invalid).is_err(), "{invalid}");
+        }
+    }
 }

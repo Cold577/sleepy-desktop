@@ -263,7 +263,7 @@ fn parse_weeks(s: &str) -> Vec<(i32, i32)> {
 
 /// generateCourseList(:37-92)。
 pub fn generate(source: &str) -> Vec<Course> {
-    let Ok(root) = serde_json::from_str::<Value>(source) else {
+    let Ok(root) = c::lenient_json(source) else {
         return Vec::new();
     };
     let Some(root) = root.as_object() else {
@@ -339,7 +339,7 @@ pub fn confidence(source: &str) -> i32 {
     if c::is_blank(source) {
         return 0;
     }
-    let Ok(root) = serde_json::from_str::<Value>(source) else {
+    let Ok(root) = c::lenient_json(source) else {
         return 0;
     };
     let Some(root) = root.as_object() else {
@@ -360,7 +360,7 @@ pub fn confidence(source: &str) -> i32 {
 
 /// matchedFeatures(:251-261)。
 pub fn matched_features(source: &str) -> Vec<String> {
-    let ok = serde_json::from_str::<Value>(source)
+    let ok = c::lenient_json(source)
         .ok()
         .and_then(|root| root.as_object().cloned())
         .and_then(|root| root.get("datas").and_then(Value::as_object).cloned())

@@ -1,8 +1,6 @@
-//! JwParserRegistry.kt(374 行)骨架直译: TYPE_PRIORITY 插入序 + FACTORIES
-//! 键集(唯一真源 = catalog::FACTORY_KEYS 182 键快照)+ DECLARED_ONLY 守卫 +
-//! QZ modern 守卫 + 裁决 + declared 注入。真实解析器归 jw-2/jw-3;
-//! 本批交付注册骨架与守卫语义, 未移植解析器以 stub(恒空/零置信)占位,
-//! 缺口键表 factory_gap_keys() 供联动闸与报告消费。
+//! JwParserRegistry.kt：按 TYPE_PRIORITY 插入顺序运行已注册的解析器，
+//! 追加受支持的声明类型，应用声明守卫后按置信度、课数和优先数裁决。
+//! 工厂键集见 catalog::FACTORY_KEYS，factory_gap_keys 用于核对接线覆盖。
 
 use std::sync::LazyLock;
 
@@ -10,6 +8,19 @@ use indexmap::IndexMap;
 
 use crate::catalog::FACTORY_KEYS;
 use crate::course::Course;
+
+// JwParserRegistry.kt:297 的 take(60) 只计算消息正文。边界切断代理对时
+// 用替换字符表示 Rust String 无法保存的孤立代理单元。
+fn brief_message(message: &str) -> String {
+    String::from_utf16_lossy(&message.encode_utf16().take(60).collect::<Vec<_>>())
+}
+
+fn zf_exception(message: &str) -> String {
+    match message.split_once(": ") {
+        Some((class, body)) => format!("{class}: {}", brief_message(body)),
+        None => brief_message(message),
+    }
+}
 
 /// ParserAttempt(JwParserRegistry.kt:10-17)。
 #[derive(Debug, Clone, PartialEq)]
@@ -317,7 +328,7 @@ fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
                 exception: None,
             },
             Err(message) => {
-                let brief: String = message.chars().take(60).collect();
+                let brief = zf_exception(&message);
                 ParserOutput {
                     courses: Vec::new(),
                     confidence: crate::parsers::zf_class::confidence(html),
@@ -329,7 +340,7 @@ fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
         // jw-3 qz 系 HTML 14 键: generate Err(NoTable) 对位 JwParseException,
         // attempt.parserName 恒 JwQzParser、type 恒 qz(基线 attempts 构造)。
         // jw-3 qz_app: JSON 协议; 解析失败映射基线 runCatching 异常出口
-        // (kotlinx JsonDecodingException; 本实现 serde_json 消息, 只取前 60 字)。
+        // (kotlinx JsonDecodingException; 消息只取前 60 个 UTF-16 单元)。
         "qz_app" => Some(match crate::parsers::qz_app::generate(html) {
             Ok(courses) => ParserOutput {
                 courses,
@@ -338,7 +349,7 @@ fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
                 exception: None,
             },
             Err(message) => {
-                let brief: String = message.chars().take(60).collect();
+                let brief = brief_message(&message);
                 ParserOutput {
                     courses: Vec::new(),
                     confidence: crate::parsers::qz_app::confidence(html),
@@ -400,7 +411,7 @@ fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
                 exception: None,
             },
             Err(message) => {
-                let brief: String = message.chars().take(60).collect();
+                let brief = brief_message(&message);
                 ParserOutput {
                     courses: Vec::new(),
                     confidence: crate::parsers::kingo::confidence(html),
@@ -492,19 +503,7 @@ fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
                     exception: None,
                 },
                 Err(message) => {
-                    // host-followup 修复轮 P3-7: 基线 JwImportViewModel:294
-                    // "${simpleName}: ${e.message?.take(60)}" — take(60) 只作用
-                    // message 本体, class 前缀不计入窗口。old_zf Err 消息形如
-                    // "IndexOutOfBoundsException: Index 4 out of bounds for
-                    // length 3"(61 字符), 对整串 take(60) 会丢尾; 先剥前缀,
-                    // message take(60) 后再拼回。
-                    let (class, body) = message.split_once(": ").unwrap_or(("", message.as_str()));
-                    let brief: String = body.chars().take(60).collect();
-                    let exception = if class.is_empty() {
-                        brief
-                    } else {
-                        format!("{class}: {brief}")
-                    };
+                    let exception = zf_exception(&message);
                     ParserOutput {
                         courses: Vec::new(),
                         confidence: crate::parsers::old_zf::confidence(html),
@@ -537,7 +536,7 @@ fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
                 exception: None,
             },
             Err(message) => {
-                let brief: String = message.chars().take(60).collect();
+                let brief = brief_message(&message);
                 ParserOutput {
                     courses: Vec::new(),
                     confidence: crate::parsers::cf_new::confidence(html),
@@ -623,7 +622,7 @@ fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
                 exception: None,
             },
             Err(message) => {
-                let brief: String = message.chars().take(60).collect();
+                let brief = brief_message(&message);
                 ParserOutput {
                     courses: Vec::new(),
                     confidence: crate::parsers::jz::confidence(html),
@@ -646,7 +645,7 @@ fn run_implemented(ty: &str, html: &str) -> Option<ParserOutput> {
                     exception: None,
                 },
                 Err(message) => {
-                    let brief: String = message.chars().take(60).collect();
+                    let brief = brief_message(&message);
                     let class = if ty == "swjtu_post" {
                         "IllegalStateException"
                     } else {
@@ -1631,7 +1630,7 @@ fn adjudicate(rows: &[Row]) -> Vec<Course> {
             Some(b) => {
                 row.attempt.confidence > b.attempt.confidence
                     || (row.attempt.confidence == b.attempt.confidence
-                        && priority(&row.ty) < priority(&b.ty))
+                        && priority(&row.ty) > priority(&b.ty))
             }
         };
         if better {
@@ -1648,9 +1647,9 @@ fn adjudicate(rows: &[Row]) -> Vec<Course> {
             Some(b) => {
                 row.result.len() > b.result.len()
                     || (row.result.len() == b.result.len()
-                        && (row.attempt.confidence > b.attempt.confidence
+                        && (row.attempt.confidence < b.attempt.confidence
                             || (row.attempt.confidence == b.attempt.confidence
-                                && priority(&row.ty) < priority(&b.ty))))
+                                && priority(&row.ty) > priority(&b.ty))))
             }
         };
         if better {
@@ -1742,7 +1741,49 @@ where
     (best, attempts)
 }
 
-/// selectBest 生产入口: 默认工厂(jw-2/jw-3 落地后 stub 键逐个接线)。
+/// selectBest 生产入口: 运行注册工厂。
 pub fn select_best(html: &str, declared_type: Option<&str>) -> (Vec<Course>, Vec<ParserAttempt>) {
     select_best_with(html, declared_type, run_factory)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exception_body_uses_sixty_utf16_units() {
+        let prefix = "课".repeat(58);
+        assert_eq!(
+            brief_message(&format!("{prefix}𠮷末")),
+            format!("{prefix}𠮷")
+        );
+        assert_eq!(
+            zf_exception(&format!("Error: {prefix}甲𠮷末")),
+            format!("Error: {prefix}甲�")
+        );
+    }
+
+    #[test]
+    fn unknown_priority_defaults_to_999_and_exact_ties_keep_first() {
+        let row = |ty: &str, confidence| Row {
+            ty: Some(ty.into()),
+            attempt: ParserAttempt {
+                parser_name: ty.into(),
+                ty: Some(ty.into()),
+                course_count: 1,
+                confidence,
+                matched_features: vec![],
+                exception: None,
+            },
+            result: vec![Course::new(ty, "", "", 1, 1, 2, 1, 2)],
+        };
+        for score in [79, 80] {
+            let rows = [
+                row("zf", score),
+                row("unknown1", score),
+                row("unknown2", score),
+            ];
+            assert_eq!(adjudicate(&rows), rows[1].result);
+        }
+    }
 }

@@ -164,7 +164,7 @@ pub fn generate(source: &str) -> Result<Vec<Course>, String> {
     if html_confidence(source) > 0 {
         return Ok(html_generate(source));
     }
-    let Some(root) = crate::orgjson::strict_object(source) else {
+    let Some(root) = crate::orgjson::first_object(source) else {
         return Ok(Vec::new());
     };
     if root.contains_key("requestedWeeks") {

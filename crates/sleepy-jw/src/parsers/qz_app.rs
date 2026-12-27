@@ -2,8 +2,7 @@
 //! (type=qz_app)。source 是 JSON 响应体或 {"weeks":[<单次响应>,…]} 合并源;
 //! 完全相同的行只展开一次(kotlinx JsonObject.toString() 去重键)。
 //!
-//! 记档偏差: serde_json 默认 BTreeMap 键序对相同行去重结果无影响; 解析失败
-//! total 化为 Err, registry 映射 attempt.exception(基线 SerializationException)。
+//! 宽松解码失败时由注册表记录异常。
 
 use std::collections::HashSet;
 
@@ -13,10 +12,8 @@ use crate::course::Course;
 
 use super::common as c;
 
-/// kotlinx Json { ignoreUnknownKeys = true; isLenient = true } 的 total 化入口:
-/// serde_json 对合法 JSON 子集同语义; 非法输入返回 Err(基线抛 SerializationException)。
 pub fn generate(source: &str) -> Result<Vec<Course>, String> {
-    let root: Value = serde_json::from_str(source).map_err(|e| e.to_string())?;
+    let root: Value = c::lenient_json(source)?;
     Ok(generate_value(&root))
 }
 

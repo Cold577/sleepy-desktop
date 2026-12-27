@@ -137,8 +137,7 @@ pub(crate) fn week_runs(weeks: &[i32]) -> Vec<(i32, i32, i32)> {
 }
 
 pub fn generate(source: &str) -> Vec<Course> {
-    // kotlinx Json(isLenient) total 化: serde_json 合法子集同语义, 失败空。
-    let Ok(root) = serde_json::from_str::<Value>(source) else {
+    let Ok(root) = c::lenient_json(source) else {
         return Vec::new();
     };
     let rows: &Vec<Value> = match &root {

@@ -73,9 +73,8 @@ pub fn matched_features(source: &str) -> Vec<String> {
     hits
 }
 
-/// extractRows(:172-187): kotlinx isLenient total 化 = serde_json 合法子集失败空。
 fn extract_rows(source: &str) -> Option<Vec<Value>> {
-    let root: Value = serde_json::from_str(source).ok()?;
+    let root: Value = c::lenient_json(source).ok()?;
     match &root {
         Value::Array(items) => Some(items.clone()),
         Value::Object(map) => match map.get("rows") {

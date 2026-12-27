@@ -25,9 +25,22 @@ pub fn next_string(input: &str) -> Option<String> {
     }
 }
 
-/// `new JSONObject(source)` / `new JSONArray(source)`: the constructors demand
-/// full consumption (JSONTokener.nextClean() == 0 afterwards), unlike a bare
-/// nextValue(). Trailing chars <= U+0020 are whitespace for nextClean().
+/// Android JSONObject(source) 和 JSONArray(source) 只检查首值类型。
+pub(crate) fn first_object(input: &str) -> Option<Map<String, Value>> {
+    match next_value(input)? {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
+}
+
+pub(crate) fn first_array(input: &str) -> Option<Vec<Value>> {
+    match next_value(input)? {
+        Value::Array(items) => Some(items),
+        _ => None,
+    }
+}
+
+/// 要求消费全文的调用方只允许根值后有空白。
 pub fn strict_value(input: &str) -> Option<Value> {
     let mut p = Parser {
         u: input.encode_utf16().collect(),

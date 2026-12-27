@@ -34,9 +34,9 @@ fn int_of(map: &Map<String, Value>, key: &str) -> Option<i32> {
 /// JwWiseduParser.weekRuns(SKZC): bitmap → weeks → chaoxing 同口径合段。
 fn week_runs(skzc: &str) -> Vec<(i32, i32, i32)> {
     let weeks: Vec<i32> = skzc
-        .chars()
+        .encode_utf16()
         .enumerate()
-        .filter(|(_, ch)| *ch == '1')
+        .filter(|(_, ch)| *ch == u16::from(b'1'))
         .map(|(i, _)| i as i32 + 1)
         .collect();
     super::chaoxing::week_runs(&weeks)
@@ -47,7 +47,7 @@ pub(crate) fn generate_with(
     module_names: &[&str],
     map_section: &dyn Fn(i32) -> i32,
 ) -> Vec<Course> {
-    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(source) else {
+    let Ok(Value::Object(root)) = c::lenient_json(source) else {
         return Vec::new();
     };
     let Some(datas) = root.get("datas").and_then(Value::as_object) else {

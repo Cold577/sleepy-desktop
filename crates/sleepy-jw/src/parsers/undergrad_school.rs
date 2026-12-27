@@ -172,7 +172,7 @@ fn hniu(source: &str) -> Vec<Course> {
 /// parseSustech(:67-89): JSONArray 严格解析, KEY=xqN_jcM 取 N,
 /// SKSJ 五段 [教师][班-备注][周次][地点][节次], bz 行跳过。
 fn sustech(source: &str) -> Vec<Course> {
-    let Some(root) = orgjson::strict_array(source) else {
+    let Some(root) = orgjson::first_array(source) else {
         return Vec::new();
     };
     let mut output = Vec::new();

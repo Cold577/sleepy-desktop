@@ -53,22 +53,20 @@ fn opt_int_of(value: &Value, fallback: i32) -> Option<i32> {
 pub fn generate(source: &str) -> Vec<Course> {
     let text = c::trim(source);
     let items: Vec<Value> = if text.starts_with('{') {
-        let Some(root) = orgjson::strict_object(text) else {
+        let Some(mut root) = orgjson::first_object(text) else {
             return Vec::new();
         };
         if !opt_boolean(&root, "sleepySgAsset") {
             return Vec::new();
         }
-        // JSONObject.getString("coursesJson"): 缺失或非字符串 → JSONException → 空。
-        let Some(raw) = root.get("coursesJson").and_then(Value::as_str) else {
-            return Vec::new();
-        };
-        let Some(items) = orgjson::strict_array(raw) else {
-            return Vec::new();
-        };
-        items
+        // Android getString 也会把原生数组转为文本供 JSONArray 读取。
+        match root.remove("coursesJson") {
+            Some(Value::Array(items)) => items,
+            Some(Value::String(raw)) => orgjson::first_array(&raw).unwrap_or_default(),
+            _ => return Vec::new(),
+        }
     } else {
-        let Some(items) = orgjson::strict_array(text) else {
+        let Some(items) = orgjson::first_array(text) else {
             return Vec::new();
         };
         items
@@ -185,7 +183,7 @@ fn course(
 
 /// confidence: 标记信封 或 trim 后以 "[" 开头且含 "day"/"weeks" 键文字 → 90, 否则 0。
 pub fn confidence(source: &str) -> i32 {
-    let marked = orgjson::strict_object(source)
+    let marked = orgjson::first_object(source)
         .map(|root| opt_boolean(&root, "sleepySgAsset"))
         .unwrap_or(false);
     if marked

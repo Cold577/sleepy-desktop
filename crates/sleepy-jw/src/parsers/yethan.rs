@@ -14,9 +14,8 @@ use super::common as c;
 /// 顿号枚举正解文法(:51)。
 const CLASS_TIME_PATTERN: &str = r"^([0-9、\-]+)周\s*星期(.)\s*([0-9\-]+)节$";
 
-/// kotlinx Json { isLenient } total 化入口(qz_app 同款记档)。
 fn parse_root(source: &str) -> Option<Value> {
-    serde_json::from_str(source).ok()
+    c::lenient_json(source).ok()
 }
 
 /// JsonPrimitive.contentOrNull trim orEmpty(:66-67)。
