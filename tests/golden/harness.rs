@@ -45,8 +45,9 @@ fn every_target_has_baseline_slot_documented() {
         assert!(
             path.starts_with("tests/golden/baselines/shell/")
                 || path.starts_with("tests/golden/baselines/widget/")
-                || path.starts_with("tests/golden/baselines/nav/"),
-            "{}: 基线槽位必须在 shell/widget/nav 目录族下",
+                || path.starts_with("tests/golden/baselines/nav/")
+                || path.starts_with("tests/golden/baselines/component/"),
+            "{}: 基线槽位必须在 shell/widget/nav/component 目录族下",
             target.id
         );
     }
