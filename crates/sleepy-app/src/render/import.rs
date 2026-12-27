@@ -29,6 +29,24 @@ use crate::theme::shape::{corner_radius, ShapeToken};
 use crate::theme::type_scale::{text_format, TypeToken};
 use sleepy_jw::pipeline::preview::ImportPreview;
 
+/// JwImportActivity.kt:1559-1573，窗口底部居中，四周留 16 dp。
+pub fn show_import_message(ctx: &egui::Context, scheme: &WakeUpColorScheme, message: &str) {
+    egui::Area::new(egui::Id::unique("import_status"))
+        .order(egui::Order::Foreground)
+        .interactable(false)
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -16.0))
+        .show(ctx, |ui| {
+            ui.set_max_width((ctx.viewport_rect().width() - 32.0).max(1.0));
+            egui::Frame::new()
+                .fill(scheme.on_surface)
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::symmetric(16, 12))
+                .show(ui, |ui| {
+                    styled_label(ui, message, TypeToken::BodyMedium, scheme.surface)
+                });
+        });
+}
+
 /// 容器 token → 色板角色色。未知 token 回退 surfaceContainer(防御, 模型只发已知 token)。
 pub fn preview_container_color(scheme: &WakeUpColorScheme, token: &str) -> Color32 {
     match token {

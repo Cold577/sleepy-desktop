@@ -395,6 +395,7 @@ struct ShellApp {
     /// app-closeout 义务 4: statusMsg remember(JwImportActivity.kt:205)
     /// 同折算此槽(LaunchedEffect(statusMsg) Snackbar :1559-1564)。
     import_toast: Option<String>,
+    import_toast_until: Option<f64>,
     /// app-closeout 义务 4: lastCaptureResult remember(JwImportActivity.kt:207)。
     /// 宿主注入缝 = note_capture_result(WebView 面接真时一行接上)。
     last_capture_result: Option<sleepy_app::jw_login::frames::FrameCaptureResult>,
@@ -699,6 +700,7 @@ impl ShellApp {
             selection_groups: Vec::new(),
             selection_selected: Vec::new(),
             import_toast: None,
+            import_toast_until: None,
             // app-closeout 义务 4: remember :207-211 初值 null; 会话单例
             // 构造定戳(JwDiagnosticSession.kt:69 Date() 本地钟)。
             last_capture_result: None,
@@ -855,6 +857,7 @@ impl ShellApp {
         // P1-4: 普通导入壳 = ImportSheet 路, 预览无诊断钩子(:719/:1394)。
         self.import_from_jw_activity = false;
         self.import_toast = None;
+        self.import_toast_until = None;
         // F1: 重开导入壳清协议判型语境(基线 lastAttempts 随新解析重置)。
         self.import_effective_type = None;
         self.import_parse_attempts.clear();
@@ -3073,6 +3076,7 @@ impl eframe::App for ShellApp {
                 sleepy_app::render::peek::paint_edge_peek(ui, container, &right, env.scale, scheme);
             }
         }
+        self.paint_import_message(ui, scheme);
     }
 }
 
@@ -4103,7 +4107,7 @@ impl ShellApp {
             ExportDumpDecision::Busy => {}
             ExportDumpDecision::NoRecord => {
                 // :373 statusMsg = jw_diag_export_failed("无抓取记录")。
-                self.import_toast = Some(diag_export_failed_text(
+                self.show_import_message(diag_export_failed_text(
                     "无抓取记录",
                     &self.repo.prefs().get_language(),
                 ));
@@ -4199,7 +4203,7 @@ impl ShellApp {
         };
         self.diag_dump_busy = false;
         self.diag_dump_progress = None;
-        self.import_toast = Some(match dump_result {
+        self.show_import_message(match dump_result {
             Ok(zip_name) => diag_export_saved_text(&zip_name, &locale),
             Err(reason) => diag_export_failed_text(&reason, &locale),
         });
@@ -4744,9 +4748,31 @@ impl ShellApp {
         self.import_preview = None;
         self.import_parsed = None;
         self.pending_selection_preview = None;
-        self.import_toast = Some(resolve_string("import_success"));
+        self.show_import_message(resolve_string("import_success"));
         self.reload_data();
         self.close_subpage();
+    }
+
+    fn show_import_message(&mut self, message: String) {
+        self.import_toast = Some(message);
+        self.import_toast_until = None;
+    }
+
+    fn paint_import_message(&mut self, ui: &egui::Ui, scheme: &WakeUpColorScheme) {
+        let Some(message) = self.import_toast.as_deref() else {
+            return;
+        };
+        let now = ui.input(|input| input.time);
+        // Material 3 SnackbarDuration.Short，从首次绘制开始计时。
+        let until = *self.import_toast_until.get_or_insert(now + 4.0);
+        if now >= until {
+            self.import_toast = None;
+            self.import_toast_until = None;
+            return;
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+        sleepy_app::render::import::show_import_message(ui.ctx(), scheme, message);
     }
 
     /// D5: 悬浮小窗逐帧绘制 — 每实例 show_viewport_immediate(独立原生子视口),
@@ -12362,6 +12388,27 @@ mod app_closeout_diag_host {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn success_survives_pop_and_diagnostic_replaces_it_until_timeout() {
+        let (mut app, _) = jw_route_app();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        app.finish_import_success();
+        assert!(app.subpages.is_empty());
+        let shown = frame_texts(|ui| app.paint_import_message(ui, &scheme));
+        assert!(shown.iter().any(|(text, _)| text == "导入成功"));
+        app.export_diagnostic_dump();
+        assert!(app.import_toast_until.is_none());
+        let replaced = frame_texts(|ui| app.paint_import_message(ui, &scheme));
+        assert!(replaced
+            .iter()
+            .any(|(text, _)| text == "排查包生成失败：无抓取记录"));
+        assert!(!replaced.iter().any(|(text, _)| text == "导入成功"));
+        app.import_toast_until = Some(0.0);
+        let expired = frame_texts(|ui| app.paint_import_message(ui, &scheme));
+        assert!(expired.is_empty());
+        assert!(app.import_toast.is_none());
     }
 
     #[test]
