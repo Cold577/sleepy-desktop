@@ -1,0 +1,253 @@
+//! render-1 新增组件: 子页通用外壳样式(SleepySubpageScaffold.kt 全文件)。
+//!
+//! 基线证据(冻结 b356e2349):
+//! - SleepySubpageScaffold.kt:32-35 文档注释: 统一 TopAppBar 颜色、pinned 滚动行为
+//!   + nestedScroll 接线、以及跨主题 44/48dp 返回键人体工学;
+//! - :62-87 navigationIcon: glasmioChromeEnabled() 为真走
+//!   GlasmioIsolatedIconButton(Rounded.ArrowBack), 否则走
+//!   GlassIconButton(Outlined.ArrowBack)。glasmioChromeEnabled() 判据
+//!   (GlasmioChromeBridge.kt:93-94) = API>=31 && LocalUiStyle==LiquidGlass,
+//!   不要求 glass host 存在(与 SettingsStyle.is_glasmio 的 "LiquidGlass && host"
+//!   不同); 桌面把 API 门槛折算为 "只要 LiquidGlass 即进 glasmio chrome 分支",
+//!   与 week_nav_form(G10 控制器裁决 6) 同一口径。glasmio 分支=44dp 触控靶,
+//!   其余(classic)=48dp(GlassIconButton 默认触控靶 GlassControlLayout.touchTarget,
+//!   GlassButtons.kt:62, 与 AccordionControls.kt:117 GlassIconButton.size(48.dp) 同族);
+//! - :95-101 TopAppBarDefaults.topAppBarColors: containerColor=background,
+//!   scrolledContainerColor=surfaceContainer, title/nav/action 均 onBackground;
+//! - M-130(MASTER_LEDGER.md:159, MAB-15/MBK-02 合并): 现状偏差三点
+//!   ①返回键为带底框普通按钮(应为无框 48/44dp 图标按钮)
+//!   ②内容滚动区无左右 16 内边距(应补齐, 对齐 SettingsLayout.pageInset)
+//!   ③标题文案未走文案表(应走 render::strings::resolve_string)。
+//!
+//! 本文件只产出 C09b 落地时 paint_subpage 要消费的纯函数(返回键几何/样式、
+//! 内容内边距、标题文案解析), 本批(B03)不接入 paint_subpage、不碰 main.rs、
+//! 不碰 golden(FIX_PLAN B03: "新增测试: 组件单测; 不碰 golden")。
+
+use crate::render::icons::{paint_icon, ARROW_BACK_OUTLINED, ARROW_BACK_ROUNDED};
+use crate::render::strings::resolve_string;
+use crate::screens::mine::settings::layout::SettingsStyle;
+use crate::theme::palette::WakeUpColorScheme;
+use crate::theme::type_scale::{text_format, TypeToken};
+
+/// 返回键铬样式。Glasmio 走 GlasmioIsolatedIconButton(iOS 44pt 人体工学),
+/// 其余走 GlassIconButton(Material 48dp 触控靶)(SleepySubpageScaffold.kt:72-86)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackButtonChrome {
+    GlasmioIsolated,
+    GlassIconButton,
+}
+
+impl BackButtonChrome {
+    /// 触控靶最小边长(dp)。文档注释「44/48dp back button ergonomics」
+    /// 的两个数值分别对应本枚举两个分支。
+    pub const fn touch_target_dp(self) -> f32 {
+        match self {
+            BackButtonChrome::GlasmioIsolated => 44.0,
+            BackButtonChrome::GlassIconButton => 48.0,
+        }
+    }
+}
+
+/// glasmioChromeEnabled() 判据(GlasmioChromeBridge.kt:93-94): API>=31 &&
+/// LocalUiStyle.current == UiStyle.LiquidGlass, 不要求 glass host 存在。
+/// 桌面以 LiquidGlass 为唯一开关(API 门槛折算掉, 与 week_nav_form 同口径);
+/// SettingsStyle.is_glasmio() 的 "LiquidGlass && host" 是设置页行口径, 不用于此处。
+pub fn resolve_back_button_chrome(style: SettingsStyle) -> BackButtonChrome {
+    if style.liquid_glass {
+        BackButtonChrome::GlasmioIsolated
+    } else {
+        BackButtonChrome::GlassIconButton
+    }
+}
+
+/// 子页内容区左右内边距(dp)。M-130 现状缺失项, 目标值对齐
+/// SettingsLayout.pageInset=16(Theme.kt:412)。
+pub const fn content_horizontal_inset_dp() -> f32 {
+    16.0
+}
+
+/// TopAppBar 配色角色(:95-101)。容器色在滚动前后切换,
+/// 标题/返回/操作图标三者统一走 onBackground, 不随滚动变化。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TopAppBarColorRoles {
+    pub container: ColorRole,
+    pub scrolled_container: ColorRole,
+    pub title: ColorRole,
+    pub navigation_icon: ColorRole,
+    pub action_icon: ColorRole,
+}
+
+/// 语义色角色(与具体 WakeUpColorScheme 取色点解耦, 由调用方按角色取值)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorRole {
+    Background,
+    SurfaceContainer,
+    OnBackground,
+}
+
+/// 子页 TopAppBar 配色角色表(:95-101), 跨三种容器形态恒定不变
+/// (颜色角色不随 classic/LiquidGlass/glasmio 切换, 只有取色结果会变)。
+pub const fn top_app_bar_color_roles() -> TopAppBarColorRoles {
+    TopAppBarColorRoles {
+        container: ColorRole::Background,
+        scrolled_container: ColorRole::SurfaceContainer,
+        title: ColorRole::OnBackground,
+        navigation_icon: ColorRole::OnBackground,
+        action_icon: ColorRole::OnBackground,
+    }
+}
+
+/// 标题文案单点: 走 render::strings::resolve_string, 不接受调用方传入裸文案
+/// (M-130 现状③的修复点)。key 未知时 resolve_string 原样回落, 调用方不必
+/// 额外兜底。
+pub fn subpage_title(key: &str) -> String {
+    single_line(&resolve_string(key))
+}
+
+/// maxLines=1 + TextOverflow.Ellipsis 的前置决策(:65-69): 多行文案先折叠到
+/// 第一行, 真正的省略号绘制仍由 painter 按测得宽度处理, 本函数只锁"取第一行"
+/// 这一步决策, 不做像素级省略号。
+fn single_line(text: &str) -> String {
+    text.lines().next().unwrap_or("").to_string()
+}
+
+/// Material3 TopAppBar 默认展开高 64dp(TopAppBarDefaults.TopAppBarExpandedHeight)。
+const TOP_APP_BAR_HEIGHT_DP: f32 = 64.0;
+/// 导航图标与内容区之间的水平留白: 顶部栏导航图标槽 16 左右(M3 规范)。
+const NAV_ICON_LEADING_PAD_DP: f32 = 4.0;
+/// 导航图标到标题的间距(M3 规范 16)。
+const NAV_TITLE_GAP_DP: f32 = 16.0;
+
+/// 子页外壳的真实绘制入口(SleepySubpageScaffold.kt:32-105)。
+/// 布局要点(逐条对安卓):
+/// - Scaffold 容器色 background(:61-64);
+/// - TopAppBar 64dp 高、容器色 background、标题/导航/操作 onBackground(:95-101);
+/// - navigationIcon: glasmioChromeEnabled() 为真走 GlasmioIsolatedIconButton(44dp 热区),
+///   否则走 GlassIconButton(48dp 热区); 本函数画 ARROW_BACK_ROUNDED / ARROW_BACK_OUTLINED;
+/// - 标题: 单行、TitleLarge, onBackground(:65-69 maxLines=1 + Ellipsis);
+/// - 内容区: 左右 16 内边距(SettingsLayout.pageInset)。
+///
+/// 本函数只做外壳的组件级绘制(不接页面), 供 golden 组件场景消费。
+pub fn paint_subpage_shell(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    title: &str,
+) {
+    let bar_h = TOP_APP_BAR_HEIGHT_DP;
+    let bar_rect =
+        egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), bar_h));
+    // 顶部栏容器色 background(:95)。
+    ui.painter()
+        .rect_filled(bar_rect, egui::CornerRadius::ZERO, scheme.background);
+    let chrome = resolve_back_button_chrome(style);
+    let chrome_dp = chrome.touch_target_dp();
+    let back_center = egui::pos2(
+        bar_rect.min.x + NAV_ICON_LEADING_PAD_DP + chrome_dp * 0.5,
+        bar_rect.center().y,
+    );
+    let back_icon_dp = 24.0;
+    let back_rect =
+        egui::Rect::from_center_size(back_center, egui::vec2(back_icon_dp, back_icon_dp));
+    let back_tint = scheme.on_background;
+    let back_icon: &'static crate::render::icons::Icon =
+        if matches!(chrome, BackButtonChrome::GlasmioIsolated) {
+            // GlasmioIsolatedIconButton(Rounded.ArrowBack)。
+            &ARROW_BACK_ROUNDED
+        } else {
+            // GlassIconButton(Outlined.ArrowBack)。
+            &ARROW_BACK_OUTLINED
+        };
+    paint_icon(ui.painter(), back_icon, back_rect, back_tint);
+    // 标题: 单行, TitleLarge, onBackground(:65-69)。
+    let title_text = subpage_title(title);
+    let title_galley = ui.painter().layout_job({
+        let mut fmt = text_format(TypeToken::TitleLarge);
+        fmt.color = scheme.on_background;
+        egui::text::LayoutJob::single_section(title_text, fmt)
+    });
+    let title_x = back_center.x + chrome_dp * 0.5 + NAV_TITLE_GAP_DP;
+    let title_y = bar_rect.center().y - title_galley.size().y * 0.5;
+    ui.painter().galley(
+        egui::pos2(title_x, title_y),
+        title_galley,
+        scheme.on_background,
+    );
+    // 内容区: 左右 16 内边距(pageInset), 由调用方在顶部栏下方排内容。
+    let content_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            bar_rect.min.x + content_horizontal_inset_dp(),
+            bar_rect.max.y,
+        ),
+        egui::vec2(
+            (bar_rect.width() - 2.0 * content_horizontal_inset_dp()).max(0.0),
+            ui.available_height() - bar_h,
+        ),
+    );
+    ui.allocate_rect(content_rect, egui::Sense::hover());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style(liquid_glass: bool, glass_host_present: bool) -> SettingsStyle {
+        SettingsStyle::resolve(liquid_glass, glass_host_present)
+    }
+
+    #[test]
+    fn back_button_chrome_resolution() {
+        assert_eq!(
+            resolve_back_button_chrome(style(false, false)),
+            BackButtonChrome::GlassIconButton
+        );
+        assert_eq!(
+            resolve_back_button_chrome(style(false, true)),
+            BackButtonChrome::GlassIconButton
+        );
+        // glasmioChromeEnabled() 只看 UiStyle==LiquidGlass, 不看 host 是否存在。
+        assert_eq!(
+            resolve_back_button_chrome(style(true, false)),
+            BackButtonChrome::GlasmioIsolated
+        );
+        assert_eq!(
+            resolve_back_button_chrome(style(true, true)),
+            BackButtonChrome::GlasmioIsolated
+        );
+    }
+
+    #[test]
+    fn touch_targets_are_44_and_48() {
+        assert_eq!(BackButtonChrome::GlasmioIsolated.touch_target_dp(), 44.0);
+        assert_eq!(BackButtonChrome::GlassIconButton.touch_target_dp(), 48.0);
+    }
+
+    #[test]
+    fn content_inset_is_16dp() {
+        assert_eq!(content_horizontal_inset_dp(), 16.0);
+    }
+
+    #[test]
+    fn color_roles_are_fixed() {
+        let roles = top_app_bar_color_roles();
+        assert_eq!(roles.container, ColorRole::Background);
+        assert_eq!(roles.scrolled_container, ColorRole::SurfaceContainer);
+        assert_eq!(roles.title, ColorRole::OnBackground);
+        assert_eq!(roles.navigation_icon, ColorRole::OnBackground);
+        assert_eq!(roles.action_icon, ColorRole::OnBackground);
+    }
+
+    #[test]
+    fn title_resolves_through_string_table() {
+        // 未知键原样回落(resolve_string 单点口径), 不应 panic 也不应吞键。
+        let resolved = subpage_title("__not_a_real_key__");
+        assert_eq!(resolved, "__not_a_real_key__");
+    }
+
+    #[test]
+    fn title_collapses_to_first_line() {
+        assert_eq!(single_line("第一行\n第二行"), "第一行");
+        assert_eq!(single_line("独立一行"), "独立一行");
+        assert_eq!(single_line(""), "");
+    }
+}

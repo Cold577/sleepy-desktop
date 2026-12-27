@@ -1,0 +1,86 @@
+//! B00 路由接缝预埋: `paint_import_entry` 原样搬迁到本文件, 行为零变化。
+use crate::ShellApp;
+use sleepy_app::render::import::{show_draft_box, show_import_entry};
+use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
+use sleepy_app::theme::palette::WakeUpColorScheme;
+
+pub(crate) fn paint_import_entry(
+    app: &mut ShellApp,
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+) {
+    // P2-4 (c): 帧首推进排查包作业; 多 pass 帧只在首 pass 推进, 防同帧
+    // 连跳两相导致宣布帧不上屏。
+    if ui.ctx().current_pass_index() == 0 {
+        app.pump_diag_dump();
+    }
+    let adding = app.import_adding_courses;
+    if app.import_state.is_none() {
+        app.import_state = Some(ImportEntryState::new(EntryContext {
+            adding_courses: adding,
+            target_table_id: 0,
+            has_target_table: false,
+        }));
+    }
+    let mut action = None;
+    if let Some(state) = app.import_state.as_mut() {
+        let text = &mut app.import_text;
+        // P2-4 (a): 教务 Activity 路错误归 Activity 级弹窗, 入口页不内联。
+        let inline_error = !app.import_from_jw_activity;
+        action = show_import_entry(ui, scheme, state, text, adding, inline_error);
+    }
+    // host-runtime 义务 1: ParseText → isLoading → buildImportPreview →
+    // acceptPreview(基线 ImportSheet.kt:456-468)。同步折算: reqwest
+    // blocking 在 UI 帧内执行(桌面单线程宿主, 真实网络延迟归 CI 冒烟)。
+    if action == Some(sleepy_app::render::import::EntryPaintAction::ParseText) {
+        if let Some(transport) = app.import_transport.clone() {
+            app.run_import_parse(&transport);
+        } else if let Some(state) = app.import_state.as_mut() {
+            // desktop_new (修复轮 1 F4): 桌面 reqwest client 构造可失败
+            // (TLS 后端初始化), 基线 ImportSheet.kt:1973-1981 的
+            // HttpURLConnection 构造无对位失败分支; 此报错面为桌面
+            // 新增, 复用 ReadFailed 诊断槽, 文案保留。
+            state.report_error(
+                sleepy_app::screens::import::entry::ImportError::ReadFailed,
+                "网络客户端初始化失败",
+            );
+        }
+    }
+    if action == Some(sleepy_app::render::import::EntryPaintAction::TogglePaste) {
+        if let Some(state) = app.import_state.as_mut() {
+            state.toggle_paste();
+        }
+    }
+    // app-closeout 义务 8c: 手动入口行(ImportSheet.kt:502-508)消费。
+    // 加课模式 = 手动添加课程(SleepyNavHost.kt:263 openAddCourse);
+    // 新建模式 = 新建空白课表(:237/:307 onCreateNewTable →
+    // createTableAndEdit)。其余行(JwDirect/File/ExistingTables/AiPrompt)
+    // 平台面归各自批, 本批只接 Manual。
+    if action
+        == Some(sleepy_app::render::import::EntryPaintAction::Row(
+            sleepy_app::screens::import::entry::EntryKind::Manual,
+        ))
+    {
+        if adding {
+            app.open_course_edit(None, None);
+        } else {
+            app.create_table_and_edit();
+        }
+    }
+    show_draft_box(ui, scheme, &app.draft_box, |_| String::new());
+    // u11r: 预览三路弹窗 + 勾选界面(基线 :598-764 分支序)。
+    app.paint_import_dialogs(ui, scheme);
+    // P2-4 (a): Activity 级错误弹窗(JwImportActivity.kt:1476-1557), 组合序
+    // 在各弹窗之后(:1476 位于报告弹窗之后), 仅教务 Activity 路挂载。
+    if app.import_from_jw_activity {
+        app.paint_jw_error_dialog(ui, scheme);
+    }
+    // P2-4 (c): 作业在途时持续请求重绘, 宣布帧与执行帧无输入也会到来。
+    if app
+        .pending_diag_dump
+        .as_ref()
+        .is_some_and(|job| job.phase.pending())
+    {
+        ui.ctx().request_repaint();
+    }
+}

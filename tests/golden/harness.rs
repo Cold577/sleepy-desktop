@@ -46,8 +46,10 @@ fn every_target_has_baseline_slot_documented() {
             path.starts_with("tests/golden/baselines/shell/")
                 || path.starts_with("tests/golden/baselines/widget/")
                 || path.starts_with("tests/golden/baselines/nav/")
-                || path.starts_with("tests/golden/baselines/dropdown/"),
-            "{}: 基线槽位必须在 shell/widget/nav/dropdown 目录族下",
+                || path.starts_with("tests/golden/baselines/dropdown/")
+                || path.starts_with("tests/golden/baselines/picker/")
+                || path.starts_with("tests/golden/baselines/component/"),
+            "{}: 基线槽位必须在 shell/widget/nav/dropdown/picker/component 目录族下",
             target.id
         );
     }
@@ -76,6 +78,8 @@ fn capture_empty_frame_error_path_does_not_panic_on_unapplied_deltas() {
         long_names: false,
         header_variant: "default",
         dropdown_component: None,
+        picker_component: None,
+        component_family: None,
     };
     // 前置事实锁: 该目标确实组装出非空 delta (否则用例测不到 drop 路径)。
     let mut probe = compose_target_frame(&target);

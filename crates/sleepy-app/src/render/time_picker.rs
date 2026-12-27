@@ -1,0 +1,543 @@
+//! B04 时间选择器组件（对照安卓 v1.1.0 b356e2349 `ui/component/DateTimePickers.kt:523-614`）。
+//!
+//! 本模块只做“时间输入字段 + 24 小时表盘弹窗”两件事，不接入任何页面：
+//! - 字段：整框可点弹窗；经典态复用 `SleepyTheme.fieldColors` 的填充色块字段
+//!   （surfaceContainerHighest、无指示线），`compact` 变体为 56dp 最小高度时间块
+//!   （`:552-568`）；点击穿透靠 `enabled=false` 的 TextField 实现（`:544-546`）。
+//! - 弹窗：`AlertDialog` 标题 `select_time`，正文 24 小时 `TimePicker` 表盘，
+//!   确认按钮 `ok` 写回 `%02d:%02d`，取消按钮 `cancel`（`:597-612`）。
+//! - 玻璃态（`UiStyle::LiquidGlass && glass_host_present`）的动作按钮改走原生
+//!   玻璃动作组（`:577-612` + `DialogActionButtons.kt` + `GlassOverlayContent.kt`）：
+//!   圆形药丸、`primary` 12% 底、内容色 `primary`、17sp 居中、高度 ≥48dp。
+//!
+//! 表盘几何取自 Material3 1.5.0 `TimePickerTokens`（本机 gradle 缓存字节码核对）：
+//! 表盘 256dp、选择手柄 48dp 圆、轨道 2dp、中心点 8dp；文字 16sp bodyLarge，
+//! 未选中 `onSurface`、选中 `onPrimary`；表盘底 `surfaceContainerHighest`。
+//!
+//! 交互状态机与绘制分离：`TimePickerState` 是可单测的纯数据，绘制函数只消费它。
+
+use egui::{Color32, Pos2, Rect, Stroke};
+
+use crate::render::strings::resolve_string;
+use crate::theme::palette::WakeUpColorScheme;
+use crate::theme::shape::{corner_radius, ShapeToken};
+use crate::theme::type_scale::{text_format, TypeToken};
+use sleepy_core::prefs::store::UiStyle;
+
+/// 表盘直径（TimePickerTokens.ClockDialContainerSize 256dp）。
+pub const DIAL_DIAMETER_DP: f32 = 256.0;
+/// 选择手柄直径（ClockDialSelectorHandleContainerSize 48dp）。
+pub const HANDLE_DIAMETER_DP: f32 = 48.0;
+/// 手柄外沿命中半径（256/2 = 128dp）。
+pub const HANDLE_RADIUS_DP: f32 = 128.0;
+/// 中心点直径（ClockDialSelectorCenterContainerSize 8dp）。
+pub const CENTER_DOT_DP: f32 = 8.0;
+/// 轨道宽度（ClockDialSelectorTrackContainerWidth 2dp）。
+pub const TRACK_WIDTH_DP: f32 = 2.0;
+/// 表盘数字字体档（ClockDialLabelTextFont bodyLarge 16sp）。
+pub const DIAL_LABEL_TOKEN: TypeToken = TypeToken::BodyLarge;
+
+/// 选择器初值解析：`value.substringBefore(":").toIntOrNull() ?: 8` 与
+/// `value.substringAfter(":").toIntOrNull() ?: 0`（`DateTimePickers.kt:536-538`）。
+pub fn parse_initial(value: &str) -> (u8, u8) {
+    let before = value.split(':').next().unwrap_or("");
+    let after = value.split(':').nth(1).unwrap_or("");
+    // 严格对位安卓 `toIntOrNull() ?: 8/0`：不做范围过滤，越界由状态构造钳制。
+    let hour = before.trim().parse::<u8>().ok().unwrap_or(8);
+    let minute = after.trim().parse::<u8>().ok().unwrap_or(0);
+    (hour, minute)
+}
+
+/// 确认写回格式 `%02d:%02d`（`:587-589`）。
+pub fn confirm_text(hour: u8, minute: u8) -> String {
+    format!("{hour:02}:{minute:02}")
+}
+
+/// 时间选择器状态：24 小时制、当前编辑中的时/分（`rememberTimePickerState`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimePickerState {
+    pub hour: u8,
+    pub minute: u8,
+    /// 当前编辑的是时（true）还是分（false）。
+    pub editing_hour: bool,
+}
+
+impl TimePickerState {
+    pub fn new(hour: u8, minute: u8) -> Self {
+        Self {
+            hour: hour.min(23),
+            minute: minute.min(59),
+            editing_hour: true,
+        }
+    }
+
+    /// 从字段文本构造（解析失败回落 8:00）。
+    pub fn from_value(value: &str) -> Self {
+        let (h, m) = parse_initial(value);
+        Self::new(h, m)
+    }
+
+    /// 确认写回字符串。
+    pub fn confirm_text(&self) -> String {
+        confirm_text(self.hour, self.minute)
+    }
+
+    /// 点表盘某处：先落到 5 分钟刻度，再按 24 小时制映射到 00..23（内圈为下午）。
+    pub fn tap_at(&mut self, center: Pos2, point: Pos2) {
+        let (hour, minute) = dial_hour_minute(center, point, self.editing_hour);
+        if self.editing_hour {
+            self.hour = hour;
+        } else {
+            self.minute = minute;
+        }
+    }
+
+    /// 切换正在编辑的字段（点表盘外的时/分标签，或键盘切换）。
+    pub fn toggle_field(&mut self) {
+        self.editing_hour = !self.editing_hour;
+    }
+
+    /// 步进：向上/下调整当前字段一格（时 1、分 5），回绕。
+    pub fn step(&mut self, delta: i8) {
+        if self.editing_hour {
+            self.hour = ((self.hour as i16 + delta as i16).rem_euclid(24)) as u8;
+        } else {
+            self.minute = ((self.minute as i16 + delta as i16 * 5).rem_euclid(60)) as u8;
+        }
+    }
+}
+
+/// 表盘角度→时间：正上方为 12 点，顺时针递增；`editing_hour` 时内圈加 12。
+/// 分钟落到 5 分钟刻度（Material TimePicker 的 snap 行为）。
+pub fn dial_hour_minute(center: Pos2, point: Pos2, editing_hour: bool) -> (u8, u8) {
+    let dx = point.x - center.x;
+    let dy = point.y - center.y;
+    let radius = (dx * dx + dy * dy).sqrt();
+    let mut angle = dx.atan2(-dy).to_degrees();
+    if angle < 0.0 {
+        angle += 360.0;
+    }
+    if editing_hour {
+        let inner = radius < HANDLE_RADIUS_DP / 2.0;
+        let base = ((angle / 30.0).round() as i32).rem_euclid(12) as u8;
+        let hour = if inner {
+            (base + 12).rem_euclid(24)
+        } else {
+            base.rem_euclid(12)
+        };
+        (hour, 0)
+    } else {
+        let minute = (((angle / 6.0).round() as i32).rem_euclid(60) / 5 * 5) as u8;
+        (0, minute)
+    }
+}
+
+/// 表盘圆外接矩形（居中于父矩形中心）。
+pub fn dial_rect(outer: Rect) -> Rect {
+    Rect::from_center_size(
+        outer.center(),
+        egui::vec2(DIAL_DIAMETER_DP, DIAL_DIAMETER_DP),
+    )
+}
+
+/// 当前时间在表盘上的手柄位置。
+pub fn handle_pos(center: Pos2, state: &TimePickerState) -> Pos2 {
+    let fraction = if state.editing_hour {
+        let h = state.hour % 12;
+        h as f32 / 12.0
+    } else {
+        state.minute as f32 / 60.0
+    };
+    let angle = fraction * std::f32::consts::TAU;
+    Pos2::new(
+        center.x + HANDLE_RADIUS_DP * angle.sin(),
+        center.y - HANDLE_RADIUS_DP * angle.cos(),
+    )
+}
+
+/// 画 24 小时表盘（不含标题与按钮）。
+pub fn paint_dial(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, state: &mut TimePickerState) {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(DIAL_DIAMETER_DP, DIAL_DIAMETER_DP),
+        egui::Sense::click(),
+    );
+    let center = rect.center();
+    let painter = ui.painter();
+    painter.circle_filled(
+        center,
+        DIAL_DIAMETER_DP / 2.0,
+        scheme.surface_container_highest,
+    );
+
+    // 轨道 + 手柄 + 中心点。
+    let handle = handle_pos(center, state);
+    painter.line_segment(
+        [center, handle],
+        Stroke::new(TRACK_WIDTH_DP, scheme.primary),
+    );
+    painter.circle_filled(handle, HANDLE_DIAMETER_DP / 2.0, scheme.primary);
+    painter.circle_filled(center, CENTER_DOT_DP / 2.0, scheme.primary);
+
+    // 时字段：外圈 12 个数字 + 内圈 12 个下午数字；分字段：00/05/.../55。
+    let selected_label = if state.editing_hour {
+        state.hour
+    } else {
+        state.minute / 5 * 5
+    };
+    let labels: Vec<(String, Pos2, bool)> = if state.editing_hour {
+        let mut out = Vec::with_capacity(24);
+        for h in 0..12u8 {
+            let pos = handle_pos(center, &TimePickerState::new(h, 0));
+            out.push((format!("{h}"), pos, h == selected_label));
+        }
+        for h in 0..12u8 {
+            let inner_angle = (h as f32 / 12.0) * std::f32::consts::TAU;
+            let r = HANDLE_RADIUS_DP / 2.0;
+            let pos = Pos2::new(
+                center.x + r * inner_angle.sin(),
+                center.y - r * inner_angle.cos(),
+            );
+            out.push((format!("{}", h + 12), pos, (h + 12) == selected_label));
+        }
+        out
+    } else {
+        (0..12u8)
+            .map(|step| {
+                let m = step * 5;
+                let pos = handle_pos(center, &TimePickerState::new(0, m));
+                (format!("{m:02}"), pos, m == selected_label)
+            })
+            .collect()
+    };
+    for (text, pos, selected) in labels {
+        let color = if selected {
+            scheme.on_primary
+        } else {
+            scheme.on_surface
+        };
+        let format = text_format(DIAL_LABEL_TOKEN);
+        let galley = painter.layout_no_wrap(text, format.font_id.clone(), color);
+        painter.galley(pos - galley.size() / 2.0, galley, color);
+    }
+
+    if response.clicked() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            state.tap_at(center, pos);
+        }
+    }
+}
+
+/// 字段：`DateTimePickers.kt:523-614`。返回 true 表示需要打开弹窗。
+pub fn paint_time_field(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    value: &str,
+    label: &str,
+    width: f32,
+    compact: bool,
+) -> bool {
+    let response = if compact {
+        let horizontal_padding = if width < 68.0 { 2.0 } else { 4.0 };
+        let regular = text_format(TypeToken::BodyMedium);
+        let measured = ui
+            .painter()
+            .layout_no_wrap(
+                value.to_string(),
+                regular.font_id.clone(),
+                scheme.on_surface,
+            )
+            .size()
+            .x;
+        let token = if measured + horizontal_padding * 2.0 > width {
+            TypeToken::BodySmall
+        } else {
+            TypeToken::BodyMedium
+        };
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(width, 56.0), egui::Sense::click());
+        ui.painter().rect_filled(
+            rect,
+            corner_radius(ShapeToken::Medium),
+            scheme.surface_container_highest,
+        );
+        let inner = rect.shrink2(egui::vec2(horizontal_padding, 8.0));
+        let painter = ui.painter();
+        let label_galley = painter.layout_no_wrap(
+            label.to_string(),
+            text_format(TypeToken::LabelSmall).font_id,
+            scheme.on_surface_variant,
+        );
+        painter.galley(
+            Pos2::new(inner.center().x - label_galley.size().x / 2.0, inner.top()),
+            label_galley,
+            scheme.on_surface_variant,
+        );
+        let value_galley = painter.layout_no_wrap(
+            value.to_string(),
+            text_format(token).font_id,
+            scheme.on_surface,
+        );
+        painter.galley(
+            Pos2::new(
+                inner.center().x - value_galley.size().x / 2.0,
+                inner.bottom() - value_galley.size().y,
+            ),
+            value_galley,
+            scheme.on_surface,
+        );
+        response
+    } else {
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(width, 56.0), egui::Sense::click());
+        ui.painter().rect_filled(
+            rect,
+            corner_radius(ShapeToken::Medium),
+            scheme.surface_container_highest,
+        );
+        let painter = ui.painter();
+        let label_galley = painter.layout_no_wrap(
+            label.to_string(),
+            text_format(TypeToken::BodySmall).font_id,
+            scheme.on_surface_variant,
+        );
+        painter.galley(
+            Pos2::new(rect.left() + 12.0, rect.top() + 8.0),
+            label_galley,
+            scheme.on_surface_variant,
+        );
+        let value_galley = painter.layout_no_wrap(
+            value.to_string(),
+            text_format(TypeToken::BodyMedium).font_id,
+            scheme.on_surface,
+        );
+        painter.galley(
+            Pos2::new(rect.left() + 12.0, rect.top() + 26.0),
+            value_galley,
+            scheme.on_surface,
+        );
+        response
+    };
+    response.clicked()
+}
+
+/// 动作按钮：经典态色块（primary/onPrimary、secondaryContainer/onSecondaryContainer、
+/// large 16dp 圆角、48dp 高、labelLarge）；玻璃态原生动作（primary 12% 底、
+/// primary 内容色、圆角胶囊、17sp、≥48dp 高）。返回 (确认, 取消)。
+pub fn paint_dialog_actions(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: UiStyle,
+    glass_host_present: bool,
+) -> (bool, bool) {
+    let glass = style == UiStyle::LiquidGlass && glass_host_present;
+    let ok = resolve_string("ok");
+    let cancel = resolve_string("cancel");
+    let mut confirmed = false;
+    let mut cancelled = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let total = ui.available_width();
+        let cell = ((total - 8.0) / 2.0).max(0.0);
+        if glass {
+            cancelled = native_glass_action(ui, scheme, &cancel, cell);
+            confirmed = native_glass_action(ui, scheme, &ok, cell);
+        } else {
+            cancelled = block_button(ui, scheme, &cancel, cell, false);
+            confirmed = block_button(ui, scheme, &ok, cell, true);
+        }
+    });
+    (confirmed, cancelled)
+}
+
+/// 经典态色块按钮（`DialogActionButtons.kt:280-292`）。
+pub(crate) fn block_button(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    text: &str,
+    width: f32,
+    primary: bool,
+) -> bool {
+    let (fill, fg) = if primary {
+        (scheme.primary, scheme.on_primary)
+    } else {
+        (scheme.secondary_container, scheme.on_secondary_container)
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 48.0), egui::Sense::click());
+    ui.painter()
+        .rect_filled(rect, corner_radius(ShapeToken::Large), fill);
+    let galley = ui.painter().layout_no_wrap(
+        text.to_string(),
+        text_format(TypeToken::LabelLarge).font_id,
+        fg,
+    );
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, fg);
+    response.clicked()
+}
+
+/// 玻璃态原生动作按钮（`GlassOverlayContent.kt:331-377`）：`primary` 12% 底、
+/// 内容色 `primary`、胶囊、17sp 居中、高 ≥48dp、水平内边距 12dp。
+pub(crate) fn native_glass_action(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    text: &str,
+    width: f32,
+) -> bool {
+    let fill = tint_alpha(scheme.primary, 0.12);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 48.0), egui::Sense::click());
+    let radius = rect.height() / 2.0;
+    ui.painter().rect_filled(rect, radius, fill);
+    let mut format = text_format(TypeToken::LabelLarge);
+    format.font_id.size = 17.0;
+    format.line_height = Some(21.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), format.font_id, scheme.primary);
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, scheme.primary);
+    response.clicked()
+}
+
+/// 颜色带 alpha 覆盖。
+fn tint_alpha(color: Color32, alpha: f32) -> Color32 {
+    let a = (alpha * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), a)
+}
+
+/// 弹窗内容：表盘 + 动作行。返回三态：确认(写回字符串) / 取消 / 未关闭。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TimePickerOutcome {
+    Confirm(String),
+    Cancel,
+    None,
+}
+
+pub fn paint_time_dialog(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    state: &mut TimePickerState,
+    style: UiStyle,
+    glass_host_present: bool,
+) -> TimePickerOutcome {
+    let mut outcome = TimePickerOutcome::None;
+    paint_dial(ui, scheme, state);
+    ui.add_space(8.0);
+    let (confirmed, cancelled) = paint_dialog_actions(ui, scheme, style, glass_host_present);
+    if confirmed {
+        outcome = TimePickerOutcome::Confirm(state.confirm_text());
+    } else if cancelled {
+        outcome = TimePickerOutcome::Cancel;
+    }
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_initial_falls_back_to_8_00() {
+        assert_eq!(parse_initial(""), (8, 0));
+        assert_eq!(parse_initial("9"), (9, 0));
+        assert_eq!(parse_initial("09:30"), (9, 30));
+        assert_eq!(parse_initial("bad:99"), (8, 99));
+        // 25 在 u8 范围内，安卓 toIntOrNull() 也解析成功，钳制交给状态构造。
+        assert_eq!(parse_initial("25:00"), (25, 0));
+        assert_eq!(TimePickerState::from_value("25:00").hour, 23);
+        assert_eq!(parse_initial("23:59"), (23, 59));
+        // 越界值解析为 u8 成功但构造钳制到上限（24/60 之类）。
+        assert_eq!(TimePickerState::from_value("99:99").hour, 23);
+        assert_eq!(TimePickerState::from_value("99:99").minute, 59);
+        // 250 在 u8 范围内解析成功，构造钳制到 23；分 70 钳制到 59。
+        assert_eq!(TimePickerState::from_value("250:70").hour, 23);
+        assert_eq!(TimePickerState::from_value("250:70").minute, 59);
+    }
+
+    #[test]
+    fn confirm_text_is_zero_padded() {
+        assert_eq!(confirm_text(9, 5), "09:05");
+        assert_eq!(confirm_text(0, 0), "00:00");
+        assert_eq!(confirm_text(23, 59), "23:59");
+    }
+
+    #[test]
+    fn dial_tap_maps_angle_to_24h_hour() {
+        let center = Pos2::new(128.0, 128.0);
+        // 正上方 = 0 点（外圈）。
+        assert_eq!(dial_hour_minute(center, Pos2::new(128.0, 0.0), true).0, 0);
+        // 正右 = 3 点。
+        assert_eq!(dial_hour_minute(center, Pos2::new(256.0, 128.0), true).0, 3);
+        // 正下 = 6 点。
+        assert_eq!(dial_hour_minute(center, Pos2::new(128.0, 256.0), true).0, 6);
+        // 正左 = 9 点。
+        assert_eq!(dial_hour_minute(center, Pos2::new(0.0, 128.0), true).0, 9);
+        // 内圈正上 = 12 点。
+        assert_eq!(dial_hour_minute(center, Pos2::new(128.0, 70.0), true).0, 12);
+        // 内圈正右 = 15 点。
+        assert_eq!(
+            dial_hour_minute(center, Pos2::new(190.0, 128.0), true).0,
+            15
+        );
+    }
+
+    #[test]
+    fn dial_tap_snaps_minutes_to_five() {
+        let center = Pos2::new(128.0, 128.0);
+        // 正上方 = 00 分。
+        assert_eq!(dial_hour_minute(center, Pos2::new(128.0, 0.0), false).1, 0);
+        // 正右 = 15 分。
+        assert_eq!(
+            dial_hour_minute(center, Pos2::new(256.0, 128.0), false).1,
+            15
+        );
+        // 正下 = 30 分。
+        assert_eq!(
+            dial_hour_minute(center, Pos2::new(128.0, 256.0), false).1,
+            30
+        );
+        // 略偏 = 仍吸附到 5 分钟刻度。
+        let m = dial_hour_minute(center, Pos2::new(250.0, 200.0), false).1;
+        assert_eq!(m % 5, 0);
+    }
+
+    #[test]
+    fn tap_at_updates_only_editing_field() {
+        let center = Pos2::new(128.0, 128.0);
+        let mut state = TimePickerState::new(0, 0);
+        state.tap_at(center, Pos2::new(256.0, 128.0));
+        assert_eq!(state.hour, 3);
+        assert_eq!(state.minute, 0);
+        state.toggle_field();
+        state.tap_at(center, Pos2::new(128.0, 256.0));
+        assert_eq!(state.minute, 30);
+        assert_eq!(state.hour, 3);
+    }
+
+    #[test]
+    fn step_wraps_hour_and_minute() {
+        let mut state = TimePickerState::new(23, 55);
+        state.step(1);
+        assert_eq!(state.hour, 0);
+        state.toggle_field();
+        state.step(1);
+        assert_eq!(state.minute, 0);
+        state.step(-1);
+        assert_eq!(state.minute, 55);
+    }
+
+    #[test]
+    fn handle_position_matches_clock_angles() {
+        let center = Pos2::new(128.0, 128.0);
+        let zero = handle_pos(center, &TimePickerState::new(0, 0));
+        assert!((zero.x - 128.0).abs() < 1e-3);
+        assert!((zero.y - 0.0).abs() < 1e-3);
+        let three = handle_pos(center, &TimePickerState::new(3, 0));
+        assert!((three.x - 256.0).abs() < 1e-3);
+        assert!((three.y - 128.0).abs() < 1e-3);
+        let mut minute_state = TimePickerState::new(0, 0);
+        minute_state.toggle_field();
+        minute_state.minute = 15;
+        let fifteen = handle_pos(center, &minute_state);
+        assert!((fifteen.x - 256.0).abs() < 1e-3);
+    }
+}

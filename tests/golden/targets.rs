@@ -25,6 +25,10 @@ pub enum GoldenFamily {
     Nav,
     /// B05: 独立组件场景 (通用下拉选择器), 画面为组件本身, 非整页。
     Dropdown,
+    /// B04: 独立组件场景 (日期选择器/时间选择器), 画面为组件本身, 非整页。
+    Picker,
+    /// B03: 独立组件场景 (可展开分组卡/子页通用外壳), 画面为组件本身, 非整页。
+    Component,
 }
 
 /// B05 组件场景组件族。
@@ -39,6 +43,38 @@ impl DropdownComponent {
         match self {
             DropdownComponent::MaterialDropdown => "material_dropdown",
             DropdownComponent::GlassDropdown => "glass_dropdown",
+        }
+    }
+}
+
+/// B04 组件场景组件族。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PickerComponent {
+    DatePicker,
+    TimePicker,
+}
+
+impl PickerComponent {
+    pub fn slug(self) -> &'static str {
+        match self {
+            PickerComponent::DatePicker => "date_picker",
+            PickerComponent::TimePicker => "time_picker",
+        }
+    }
+}
+
+/// B03 组件场景组件族(可展开分组卡 / 子页通用外壳)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ComponentFamily {
+    ExpandableCard,
+    SubpageShell,
+}
+
+impl ComponentFamily {
+    pub fn slug(self) -> &'static str {
+        match self {
+            ComponentFamily::ExpandableCard => "expandable_card",
+            ComponentFamily::SubpageShell => "subpage_shell",
         }
     }
 }
@@ -111,6 +147,10 @@ pub struct GoldenTarget {
     pub header_variant: &'static str,
     /// B05 组件场景的组件族; 其余家族为 None。
     pub dropdown_component: Option<DropdownComponent>,
+    /// B04 组件场景的组件族; 其余家族为 None。
+    pub picker_component: Option<PickerComponent>,
+    /// B03 组件场景的组件族; 其余家族为 None。
+    pub component_family: Option<ComponentFamily>,
 }
 
 impl GoldenTarget {
@@ -139,7 +179,11 @@ pub fn target_meta(target: &GoldenTarget) -> TargetMeta {
             target.width as f32,
             target.height as f32,
         )),
-        GoldenFamily::Shell | GoldenFamily::Nav | GoldenFamily::Dropdown => None,
+        GoldenFamily::Shell
+        | GoldenFamily::Nav
+        | GoldenFamily::Dropdown
+        | GoldenFamily::Picker
+        | GoldenFamily::Component => None,
     };
     let border_rgb8 = match target.theme {
         ThemeVariant::GlassLight => Some(glass_border_rgb8(false)),
@@ -302,6 +346,8 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 long_names: false,
                                 header_variant: "default",
                                 dropdown_component: None,
+                                picker_component: None,
+                                component_family: None,
                             });
                         }
                     }
@@ -338,6 +384,8 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 long_names: false,
                                 header_variant: "default",
                                 dropdown_component: None,
+                                picker_component: None,
+                                component_family: None,
                             });
                         }
                     }
@@ -372,6 +420,8 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 long_names,
                                 header_variant: "default",
                                 dropdown_component: None,
+                                picker_component: None,
+                                component_family: None,
                             });
                         }
                     }
@@ -430,6 +480,8 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 long_names: false,
                                 header_variant: leak_id(variant.to_string()),
                                 dropdown_component: None,
+                                picker_component: None,
+                                component_family: None,
                             });
                         }
                     }
@@ -461,9 +513,75 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                     long_names: false,
                                     header_variant: leak_id(variant.to_string()),
                                     dropdown_component: None,
+                                    picker_component: None,
+                                    component_family: None,
                                 });
                             }
                         }
+                    }
+                }
+            }
+            "picker" => {
+                // B04 组件场景: 组级 width/height 为组件外框逻辑尺寸,
+                // components × themes 展开; 基线图不入库, 新场景只拍 actual。
+                let width = g["width"].as_u64().expect("picker width") as u32;
+                let height = g["height"].as_u64().expect("picker height") as u32;
+                for component in g["components"].as_array().expect("components") {
+                    let component =
+                        picker_component_from_id(component.as_str().expect("component id"));
+                    for theme in &themes {
+                        out.push(GoldenTarget {
+                            id: leak_id(format!(
+                                "picker/{}/{}.png",
+                                component.slug(),
+                                theme.slug()
+                            )),
+                            family: GoldenFamily::Picker,
+                            theme: *theme,
+                            widget_form: None,
+                            width,
+                            height,
+                            seed: GOLDEN_SEED,
+                            tab: None,
+                            nav_dock: false,
+                            long_names: false,
+                            header_variant: "default",
+                            dropdown_component: None,
+                            picker_component: Some(component),
+                            component_family: None,
+                        });
+                    }
+                }
+            }
+            "component" => {
+                // B03 组件场景: 组级 width/height 为组件外框逻辑尺寸,
+                // components × themes 展开; 基线图不入库, 新场景只拍 actual。
+                let width = g["width"].as_u64().expect("component width") as u32;
+                let height = g["height"].as_u64().expect("component height") as u32;
+                for component in g["components"].as_array().expect("components") {
+                    let component =
+                        component_family_from_id(component.as_str().expect("component id"));
+                    for theme in &themes {
+                        out.push(GoldenTarget {
+                            id: leak_id(format!(
+                                "component/{}/{}.png",
+                                component.slug(),
+                                theme.slug()
+                            )),
+                            family: GoldenFamily::Component,
+                            theme: *theme,
+                            widget_form: None,
+                            width,
+                            height,
+                            seed: GOLDEN_SEED,
+                            tab: None,
+                            nav_dock: false,
+                            long_names: false,
+                            header_variant: "default",
+                            dropdown_component: None,
+                            picker_component: None,
+                            component_family: Some(component),
+                        });
                     }
                 }
             }
@@ -480,6 +598,24 @@ fn dropdown_component_from_id(id: &str) -> DropdownComponent {
         "material_dropdown" => DropdownComponent::MaterialDropdown,
         "glass_dropdown" => DropdownComponent::GlassDropdown,
         other => panic!("scenes.json 未知 dropdown component: {other}"),
+    }
+}
+
+/// scenes.json 组件 id → PickerComponent。
+fn picker_component_from_id(id: &str) -> PickerComponent {
+    match id {
+        "date_picker" => PickerComponent::DatePicker,
+        "time_picker" => PickerComponent::TimePicker,
+        other => panic!("scenes.json 未知 picker component: {other}"),
+    }
+}
+
+/// scenes.json 组件 id → ComponentFamily。
+fn component_family_from_id(id: &str) -> ComponentFamily {
+    match id {
+        "expandable_card" => ComponentFamily::ExpandableCard,
+        "subpage_shell" => ComponentFamily::SubpageShell,
+        other => panic!("scenes.json 未知 component: {other}"),
     }
 }
 
@@ -717,6 +853,22 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
             w,
             h,
         ),
+        GoldenFamily::Picker => paint_picker_frame(
+            ui,
+            &scheme2,
+            ui_style,
+            target.picker_component.expect("picker component"),
+            w,
+            h,
+        ),
+        GoldenFamily::Component => paint_component_frame(
+            ui,
+            &scheme2,
+            ui_style,
+            target.component_family.expect("component family"),
+            w,
+            h,
+        ),
     });
     let primitives = ctx.tessellate(output.shapes, 1.0);
     ComposedFrame {
@@ -923,6 +1075,94 @@ fn paint_dropdown_frame(
                 }
             });
         });
+    });
+}
+
+/// B04 独立组件场景: 把日期/时间选择器对话框直接画在整幅画布上。
+/// 画布底色 = 主题 background; 对话框组件走 `render::date_time_pickers`
+/// / `render::time_picker` 的真实绘制入口, 不接页面。
+fn paint_picker_frame(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    ui_style: UiStyle,
+    component: PickerComponent,
+    w: f32,
+    h: f32,
+) {
+    ui.painter()
+        .rect_filled(ui.max_rect(), 0.0, scheme.background);
+    let glass = ui_style == UiStyle::LiquidGlass;
+    // 组件居中; 画布尺寸即组件外框。
+    let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+        ui.set_clip_rect(area);
+        match component {
+            PickerComponent::DatePicker => {
+                let mut state =
+                    sleepy_app::render::date_time_pickers::DatePickerState::new(golden_date());
+                // 夹具: 固定今天 2026-12-07, 选中 2026-12-15, 展示 2026 年 12 月。
+                state.select(golden_date(), |_| true);
+                let _ = sleepy_app::render::date_time_pickers::paint_date_dialog(
+                    ui,
+                    scheme,
+                    &mut state,
+                    ui_style,
+                    glass,
+                    &|_| true,
+                );
+            }
+            PickerComponent::TimePicker => {
+                let mut state = sleepy_app::render::time_picker::TimePickerState::new(10, 30);
+                let _ = sleepy_app::render::time_picker::paint_time_dialog(
+                    ui, scheme, &mut state, ui_style, glass,
+                );
+            }
+        }
+    });
+}
+
+/// B03 独立组件场景: 把可展开分组卡 / 子页通用外壳直接画在整幅画布上。
+/// 画布底色 = 主题 background; 组件走 `render::expandable_card` /
+/// `render::subpage_shell` 的真实绘制入口, 不接页面。
+/// 主题映射: classic → Classic 容器形态; glass → LiquidGlass 容器形态
+/// (SettingsStyle::resolve(liquid_glass, glass_host_present=true), 与 picker 场景
+/// 同口径把 glass 主题视为 glass_host_present=true)。
+fn paint_component_frame(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    ui_style: UiStyle,
+    component: ComponentFamily,
+    w: f32,
+    h: f32,
+) {
+    ui.painter()
+        .rect_filled(ui.max_rect(), 0.0, scheme.background);
+    let glass = ui_style == UiStyle::LiquidGlass;
+    let style = sleepy_app::screens::mine::settings::layout::SettingsStyle::resolve(glass, glass);
+    let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+        ui.set_clip_rect(area);
+        match component {
+            ComponentFamily::ExpandableCard => {
+                // 夹具: 展开态, 标题「通用」(安卓 SettingsCard 的分组标题键)。
+                let mut state = sleepy_app::render::expandable_card::ExpandableCardState::new(true);
+                sleepy_app::render::expandable_card::paint_expandable_card(
+                    ui,
+                    scheme,
+                    sleepy_app::render::expandable_card::CardStyle::resolve(style),
+                    "mine_general",
+                    &mut state,
+                );
+            }
+            ComponentFamily::SubpageShell => {
+                sleepy_app::render::subpage_shell::paint_subpage_shell(
+                    ui,
+                    scheme,
+                    style,
+                    "theme_appearance",
+                );
+            }
+        }
     });
 }
 

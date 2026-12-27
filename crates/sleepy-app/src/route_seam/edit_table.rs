@@ -1,0 +1,108 @@
+//! B00 路由接缝预埋: `Subpage::EditTable` 分支绘制体原样搬迁, 行为零变化。
+use crate::{styled_label, ShellApp};
+use sleepy_app::screens::manage::edit_table::SchedulePolicy;
+use sleepy_app::theme::palette::WakeUpColorScheme;
+use sleepy_app::theme::type_scale::TypeToken;
+
+pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+    // 修复轮 P3-6: 节次/自动配置变化即草稿变化(EditTableScreen
+    // .kt:327/:339 onRowsChange/onSmartConfigChange →
+    // editState.updateDraft), 旧策略当场失效, radio 本帧回
+    // 未选; 只在输入与草稿不同喂(无变化重绘帧不得误清
+    // selectPolicy 登记, 条件与 plan :256 同款)。
+    if let Some(state) = app.edit_policy.as_mut() {
+        let effective = sleepy_app::screens::manage::edit_table::effective_period_for_pending_bind(
+            None,
+            &app.repo.get_all_period_tables(),
+            app.edit_pending_bind,
+        )
+        .cloned();
+        if let Some(effective) = effective {
+            let smart_config_json =
+                sleepy_app::screens::manage::edit_table::encode_matching_smart_period_config(
+                    &app.edit_form.rows,
+                    app.edit_form.stored_config.as_ref(),
+                );
+            let input_draft = sleepy_core::model::PeriodTable {
+                time_json: sleepy_core::time_table::build_time_json_from_rows(&app.edit_form.rows),
+                smart_config_json,
+                nodes_per_day: (app.edit_form.rows.len() as i32).max(1),
+                ..effective
+            };
+            if Some(&input_draft) != state.draft() {
+                state.update_draft(Some(input_draft));
+            }
+        }
+    }
+    // 义务 11: 策略选中态/错误文案接真; Save → 分流单点。
+    let policy = app
+        .edit_policy
+        .as_ref()
+        .map(|s| s.pending_policy())
+        .unwrap_or(SchedulePolicy::None);
+    // TimeSlotEditor 会话态接线(app-closeout 义务 2): 三 Tab +
+    // 自动派生同步走带编辑器态入口; periodTableOptions 全表供选。
+    let period_options: Vec<(i64, String, i32)> = app
+        .repo
+        .get_all_period_tables()
+        .into_iter()
+        .map(|p| (p.id, p.name, p.nodes_per_day))
+        .collect();
+    // app-closeout 义务 8a/8c: 删表可见入口(EditTableScreen.kt
+    // :519-521 pendingNewTableId == null 才画删除键),
+    // pendingNew 会话态由新建入口供值。
+    let delete_visible = sleepy_app::screens::manage::tables::table_delete_entry_visible(
+        app.edit_pending_new.is_some(),
+    );
+    let action = sleepy_app::render::manage::show_edit_table_form_with_editor(
+        ui,
+        scheme,
+        &mut app.edit_form,
+        policy,
+        delete_visible,
+        &mut app.edit_editor_state,
+        &period_options,
+        app.edit_pending_bind,
+    );
+    if let Some(err) = app.edit_error.clone() {
+        styled_label(ui, &err, TypeToken::BodySmall, scheme.error);
+    }
+    // P2-2: SmartPeriodEditor 拒收 Toast(SmartPeriodEditor.kt:93
+    // updateConfig 拒收即 Toast, 编辑页当场可见)— 独立
+    // edit_toast 槽, 本页短条上屏; 不借道 schedule_toast
+    // (课表页才绘制, 借道=编辑页不上屏+离页后迟显)。
+    // 超时消失属 Toast 平台面, 与 schedule_toast 同款记档。
+    if let Some(toast) = app.edit_editor_state.smart_toast.take() {
+        app.edit_toast = Some(toast);
+    }
+    if let Some(msg) = &app.edit_toast {
+        styled_label(ui, msg, TypeToken::BodySmall, scheme.on_surface_variant);
+    }
+    match action {
+        Some(sleepy_app::render::manage::EditTableAction::Save) => app.handle_edit_table_save(),
+        Some(sleepy_app::render::manage::EditTableAction::PolicySelected(p)) => {
+            if let Some(state) = app.edit_policy.as_mut() {
+                state.select_policy(p);
+            }
+        }
+        // pendingBind 改选(EditTableScreen.kt:351-353): 只登记,
+        // 保存时由 plan 单点分流(换绑确认/解绑/双写)。
+        Some(sleepy_app::render::manage::EditTableAction::SelectPeriodBind(id)) => {
+            app.edit_pending_bind = id;
+        }
+        // course-edit 批: 删除确认弹窗全链闭合(文案消费 tables 单点)。
+        Some(sleepy_app::render::manage::EditTableAction::Delete) => {
+            if let Some(tid) = app.edit_table_id {
+                if sleepy_app::screens::manage::tables::table_delete_entry_visible(
+                    app.edit_pending_new.is_some(),
+                ) {
+                    app.delete_table_confirm = Some(tid);
+                }
+            }
+        }
+        None => {}
+    }
+    app.paint_delete_table_confirm(ui, scheme);
+    app.paint_conflict_sheet(ui, scheme);
+    app.paint_rebind_dialog(ui, scheme);
+}

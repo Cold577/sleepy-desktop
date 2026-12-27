@@ -1,0 +1,935 @@
+//! B04 日期选择器组件（对照安卓 v1.1.0 b356e2349 `ui/component/DateTimePickers.kt:121-516`）。
+//!
+//! 本模块实现 `DatePickerField`（日期输入字段 + 日历按钮 + 日期选择弹窗）与
+//! `SleepyDatePicker` 的日历本体；时间选择器见 `render/time_picker.rs`。
+//!
+//! 尺寸/颜色取自安卓源码与 Material3 1.5.0 官方 token（本机 gradle 缓存字节码核对）：
+//! - 弹窗容器 `surfaceContainerHigh`、`extraLarge` 28dp 圆角（DatePickerModalTokens）；
+//! - 日期格 40dp 圆形、选中 `primary`/`onPrimary`、今天未选中 1dp `primary` 描边、
+//!   未选中 `onSurface`、禁用内容 `onSurface` 38% 透明；字档 bodyLarge 16sp；
+//! - 头部最小高 120dp、标题 padding 24/12/16、headline padding 24/12/12；
+//! - 导航行 56dp、水平 12dp、月份按钮内边距 12dp、间隔 8dp、18dp 下拉箭头；
+//! - 月网格 水平 12dp、星期行 48dp、6 行 × 48dp；
+//! - 年份网格 3 列、高 335dp、行距 16dp、年格 72×36dp 胶囊；
+//! - 确认按钮经典态 `medium` 12dp 圆角，玻璃态原生动作；取消按钮经典态
+//!   `secondaryContainer`/`onSecondaryContainer`，玻璃态原生动作；
+//! - 写回 `yyyy-MM-dd`，时区硬编码 `Asia/Shanghai`（`:490-493`）。
+//!
+//! 交互状态机与绘制分离：`DatePickerState` / `DatePickerMode` 是可单测的纯数据。
+
+use chrono::{Datelike, NaiveDate};
+use egui::{Color32, Pos2, Rect};
+
+use crate::render::icons;
+use crate::render::strings::resolve_string;
+use crate::render::time_picker::paint_dialog_actions;
+use crate::theme::palette::WakeUpColorScheme;
+use crate::theme::shape::{corner_radius, ShapeToken};
+use crate::theme::type_scale::{text_format, TypeToken};
+use sleepy_core::prefs::store::UiStyle;
+
+/// 日期格边长 40dp（DatePickerModalTokens.DateContainerHeight/Width）。
+pub const DAY_CELL_DP: f32 = 40.0;
+/// 日期格行高 48dp（`:368` Row.height(48.dp)）。
+pub const DAY_ROW_DP: f32 = 48.0;
+/// 星期行高 48dp（`:353`）。
+pub const WEEKDAY_ROW_DP: f32 = 48.0;
+/// 月网格 6 行（`:366`）。
+pub const DAY_ROWS: usize = 6;
+/// 头部最小高 120dp（`:199`）。
+pub const HEADER_MIN_DP: f32 = 120.0;
+/// 导航行高 56dp（`:276`）。
+pub const NAV_ROW_DP: f32 = 56.0;
+/// 主体区固定高 336dp（`:300`）。
+pub const BODY_HEIGHT_DP: f32 = 336.0;
+/// 年份网格高 335dp（`:398`）。
+pub const YEAR_GRID_HEIGHT_DP: f32 = 335.0;
+/// 年格尺寸 72×36dp（`:411`）。
+pub const YEAR_CELL_W_DP: f32 = 72.0;
+pub const YEAR_CELL_H_DP: f32 = 36.0;
+/// 年份网格 3 列、行距 16dp（`:398`）。
+pub const YEAR_COLUMNS: usize = 3;
+pub const YEAR_ROW_GAP_DP: f32 = 16.0;
+/// 面板最小宽 360dp（`:196`）。
+pub const PANEL_MIN_W_DP: f32 = 360.0;
+/// 今天描边 1dp（DatePickerModalTokens.DateTodayContainerOutlineWidth）。
+pub const TODAY_BORDER_DP: f32 = 1.0;
+/// 禁用内容 alpha 38%（Material3 disabled content）。
+pub const DISABLED_ALPHA: f32 = 0.38;
+/// 默认年份范围 1900..=2100（Material3 DatePickerState yearRange 默认值）。
+pub const DEFAULT_YEAR_RANGE: (i32, i32) = (1900, 2100);
+/// 写回时区固定 `Asia/Shanghai`（`:490-493`），中国无夏令时，固定 +8 小时。
+pub const SHANGHAI_OFFSET_SECONDS: i64 = 8 * 3600;
+
+/// 展示模式（`DisplayMode.Picker` / `DisplayMode.Input`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DatePickerMode {
+    Calendar,
+    Input,
+}
+
+/// 日期选择器状态（`rememberDatePickerState` 的桌面投影）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DatePickerState {
+    /// 当前展示的年份（年份网格选中高亮用）。
+    pub displayed_year: i32,
+    /// 当前展示的月份 1..=12。
+    pub displayed_month: u32,
+    /// 选中日期（未选为 None）。
+    pub selected: Option<NaiveDate>,
+    /// 今天（今天描边与高亮用；金像夹具固定为 2026-12-07）。
+    pub today: NaiveDate,
+    /// 年份网格是否展开。
+    pub years_visible: bool,
+    /// 年份范围（含端点）。
+    pub year_range: (i32, i32),
+    /// 展示模式。
+    pub mode: DatePickerMode,
+}
+
+impl DatePickerState {
+    pub fn new(today: NaiveDate) -> Self {
+        Self {
+            displayed_year: today.year(),
+            displayed_month: today.month(),
+            selected: Some(today),
+            today,
+            years_visible: false,
+            year_range: DEFAULT_YEAR_RANGE,
+            mode: DatePickerMode::Calendar,
+        }
+    }
+
+    /// 从 `yyyy-MM-dd` 文本构造（解析失败回落到 today）。
+    pub fn from_value(value: &str, today: NaiveDate) -> Self {
+        let mut state = Self::new(today);
+        if let Ok(date) = NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d") {
+            state.selected = Some(date);
+            state.displayed_year = date.year();
+            state.displayed_month = date.month();
+        }
+        state
+    }
+
+    /// 当前展示月份的 1 号。
+    pub fn displayed_first(&self) -> NaiveDate {
+        NaiveDate::from_ymd_opt(self.displayed_year, self.displayed_month, 1)
+            .unwrap_or_else(|| self.today.with_day(1).unwrap_or(self.today))
+    }
+
+    /// 上/下一个月（钳制在年份范围内）。
+    pub fn shift_month(&mut self, delta: i32) {
+        let first = self.displayed_first();
+        let total = (first.year() - self.year_range.0) * 12 + (first.month() as i32 - 1) + delta;
+        let max = (self.year_range.1 - self.year_range.0 + 1) * 12 - 1;
+        let clamped = total.clamp(0, max);
+        let year = self.year_range.0 + clamped / 12;
+        let month = (clamped % 12 + 1) as u32;
+        self.displayed_year = year;
+        self.displayed_month = month;
+    }
+
+    /// 月份能否向前/向后翻（`pager.currentPage > 0` / `< monthCount - 1`，`:285-291`）。
+    pub fn can_prev(&self) -> bool {
+        let first = self.displayed_first();
+        first.year() > self.year_range.0 || first.month() > 1
+    }
+
+    pub fn can_next(&self) -> bool {
+        let first = self.displayed_first();
+        first.year() < self.year_range.1 || first.month() < 12
+    }
+
+    /// 年份是否可选（`selectableDates.isSelectableYear`，`:344`）。
+    pub fn year_selectable(&self, year: i32) -> bool {
+        year >= self.year_range.0 && year <= self.year_range.1
+    }
+
+    /// 选中某天（可选日期闸由调用方传 `selectable`）。
+    pub fn select(&mut self, date: NaiveDate, selectable: impl Fn(NaiveDate) -> bool) -> bool {
+        if !self.year_selectable(date.year()) || !selectable(date) {
+            return false;
+        }
+        self.selected = Some(date);
+        true
+    }
+
+    /// 年份网格选年：切到该年同月（`GlassDateCalendar` 的 `onYear`，`:301-308`）。
+    pub fn pick_year(&mut self, year: i32) {
+        if self.year_selectable(year) {
+            self.displayed_year = year;
+            self.years_visible = false;
+        }
+    }
+
+    /// 确认写回：`Instant.ofEpochMilli(millis).atZone(ZoneId.of("Asia/Shanghai")).toLocalDate()`
+    /// 再 `ISO_LOCAL_DATE`（`:490-493`）。
+    pub fn confirm_text(&self) -> Option<String> {
+        let date = self.selected?;
+        Some(format_shanghai_date(date_to_utc_midnight_millis(date)))
+    }
+
+    /// 模式切换（`:203-206`）：日历 ↔ 输入。
+    pub fn toggle_mode(&mut self) {
+        self.mode = match self.mode {
+            DatePickerMode::Calendar => DatePickerMode::Input,
+            DatePickerMode::Input => DatePickerMode::Calendar,
+        };
+    }
+}
+
+/// `LocalDate` → UTC 零点毫秒（`GlassDateMonth` 的 `atStartOfDay(ZoneOffset.UTC)`，`:373`）。
+pub fn date_to_utc_midnight_millis(date: NaiveDate) -> i64 {
+    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch");
+    date.signed_duration_since(epoch).num_milliseconds()
+}
+
+/// 毫秒 → `Asia/Shanghai` 本地日期 → `yyyy-MM-dd`（`:490-493`）。
+pub fn format_shanghai_date(utc_millis: i64) -> String {
+    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch");
+    let local_seconds = utc_millis.div_euclid(1000) + SHANGHAI_OFFSET_SECONDS;
+    let days = local_seconds.div_euclid(86_400);
+    let date = epoch
+        .checked_add_signed(chrono::Duration::days(days))
+        .unwrap_or(epoch);
+    format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day())
+}
+
+/// 月份第一天在周网格中的偏移（周一为一周首日，`WeekFields` 默认 ISO）。
+/// 返回 0..=6。
+pub fn month_offset(first: NaiveDate) -> u32 {
+    first.weekday().num_days_from_monday()
+}
+
+/// 某年某月的天数。
+pub fn days_in_month(year: i32, month: u32) -> u32 {
+    let next = if month == 12 {
+        NaiveDate::from_ymd_opt(year + 1, 1, 1)
+    } else {
+        NaiveDate::from_ymd_opt(year, month + 1, 1)
+    };
+    let first = NaiveDate::from_ymd_opt(year, month, 1).unwrap();
+    next.unwrap().signed_duration_since(first).num_days() as u32
+}
+
+/// 某单元格（行, 列）的日期；不在本月范围返回 None。
+pub fn cell_date(state: &DatePickerState, row: usize, column: usize) -> Option<NaiveDate> {
+    let first = state.displayed_first();
+    let offset = month_offset(first) as i32;
+    let number = row as i32 * 7 + column as i32 - offset + 1;
+    if number < 1 || number > days_in_month(state.displayed_year, state.displayed_month) as i32 {
+        return None;
+    }
+    NaiveDate::from_ymd_opt(state.displayed_year, state.displayed_month, number as u32)
+}
+
+/// 日期格内容色（`GlassDateMonth` 的 `content` 分支，`:380-386`）。
+pub fn day_content_color(
+    scheme: &WakeUpColorScheme,
+    selected: bool,
+    enabled: bool,
+    is_today: bool,
+) -> Color32 {
+    if selected && enabled {
+        scheme.on_primary
+    } else if selected {
+        disabled(scheme.on_primary)
+    } else if !enabled {
+        disabled(scheme.on_surface)
+    } else if is_today {
+        scheme.primary
+    } else {
+        scheme.on_surface
+    }
+}
+
+/// 日期格底色（`:374-378`）。
+pub fn day_container_color(scheme: &WakeUpColorScheme, selected: bool, enabled: bool) -> Color32 {
+    if selected && enabled {
+        scheme.primary
+    } else if selected {
+        disabled(scheme.primary)
+    } else {
+        Color32::TRANSPARENT
+    }
+}
+
+fn disabled(color: Color32) -> Color32 {
+    let a = (DISABLED_ALPHA * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), a)
+}
+
+/// 月份标题文本：`yyyy年M月`（zh-CN 日期格式化）。
+pub fn month_label(state: &DatePickerState) -> String {
+    format!("{}年{}月", state.displayed_year, state.displayed_month)
+}
+
+/// 星期表头（周一..周日，`TextStyle.NARROW_STANDALONE`，`:355`）。
+pub const WEEKDAY_HEADERS: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
+
+/// 弹窗容器圆角：经典 `extraLarge` 28dp，玻璃态 `FlClashGlassShape(34)` 折算 28dp 连续曲率。
+pub fn dialog_corner() -> f32 {
+    corner_radius(ShapeToken::ExtraLarge)
+}
+
+/// 弹窗容器底色：经典 `surfaceContainerHigh`，玻璃态透明载体重绘（本层透明，
+/// 由宿主玻璃材质承载）。
+pub fn dialog_container_color(scheme: &WakeUpColorScheme, style: UiStyle, glass: bool) -> Color32 {
+    if style == UiStyle::LiquidGlass && glass {
+        Color32::TRANSPARENT
+    } else {
+        scheme.surface_container_high
+    }
+}
+
+/// 日期字段：`DateTimePickers.kt:435-479`。返回 true 表示点击了日历按钮。
+pub fn paint_date_field(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    value: &str,
+    label: &str,
+    width: f32,
+    is_error: bool,
+) -> bool {
+    let mut clicked = false;
+    let icon_w = 48.0;
+    let field_w = (width - icon_w - 4.0).max(0.0);
+    let field_rect = Rect::from_min_size(ui.cursor().min, egui::vec2(field_w, 56.0));
+    ui.painter().rect_filled(
+        field_rect,
+        corner_radius(ShapeToken::Medium),
+        scheme.surface_container_highest,
+    );
+    let painter = ui.painter();
+    let label_color = if is_error {
+        scheme.error
+    } else {
+        scheme.on_surface_variant
+    };
+    let label_galley = painter.layout_no_wrap(
+        label.to_string(),
+        text_format(TypeToken::BodySmall).font_id,
+        label_color,
+    );
+    painter.galley(
+        Pos2::new(field_rect.left() + 12.0, field_rect.top() + 8.0),
+        label_galley,
+        label_color,
+    );
+    let value_galley = painter.layout_no_wrap(
+        value.to_string(),
+        text_format(TypeToken::BodyMedium).font_id,
+        scheme.on_surface,
+    );
+    painter.galley(
+        Pos2::new(field_rect.left() + 12.0, field_rect.top() + 26.0),
+        value_galley,
+        scheme.on_surface,
+    );
+    ui.allocate_rect(field_rect, egui::Sense::hover());
+    ui.add_space(4.0);
+    let (icon_rect, response) =
+        ui.allocate_exact_size(egui::vec2(icon_w, 48.0), egui::Sense::click());
+    let icon_box = Rect::from_center_size(icon_rect.center(), egui::vec2(24.0, 24.0));
+    icons::paint_icon(
+        ui.painter(),
+        &icons::CALENDAR_MONTH_OUTLINED,
+        icon_box,
+        scheme.primary,
+    );
+    clicked |= response.clicked();
+    clicked
+}
+
+/// 画整个日期选择面板（不含弹窗容器与确认/取消按钮）。
+pub fn paint_date_panel(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    state: &mut DatePickerState,
+    show_mode_toggle: bool,
+    selectable: &dyn Fn(NaiveDate) -> bool,
+) {
+    let panel_w = ui.available_width().max(PANEL_MIN_W_DP);
+    // 头部（`:198-222`）：最小高 120dp，标题 labelLarge + 标题 headlineLarge + 模式切换。
+    ui.allocate_ui(egui::vec2(panel_w, HEADER_MIN_DP), |ui| {
+        let header = Rect::from_min_size(ui.cursor().min, egui::vec2(panel_w, HEADER_MIN_DP));
+        let painter = ui.painter();
+        let title_galley = painter.layout_no_wrap(
+            resolve_string("select_date"),
+            text_format(TypeToken::LabelLarge).font_id,
+            scheme.on_surface_variant,
+        );
+        painter.galley(
+            Pos2::new(header.left() + 24.0, header.top() + 16.0),
+            title_galley,
+            scheme.on_surface_variant,
+        );
+        let headline = state
+            .selected
+            .map(|d| format!("{}年{}月{}日", d.year(), d.month(), d.day()))
+            .unwrap_or_else(|| "选择日期".to_string());
+        let headline_galley = painter.layout_no_wrap(
+            headline,
+            text_format(TypeToken::HeadlineLarge).font_id,
+            scheme.on_surface_variant,
+        );
+        painter.galley(
+            Pos2::new(
+                header.left() + 24.0,
+                header.bottom() - 12.0 - headline_galley.size().y,
+            ),
+            headline_galley,
+            scheme.on_surface_variant,
+        );
+        if show_mode_toggle {
+            let toggle_box = Rect::from_center_size(
+                Pos2::new(header.right() - 12.0 - 24.0, header.bottom() - 12.0 - 24.0),
+                egui::vec2(24.0, 24.0),
+            );
+            let icon = if state.mode == DatePickerMode::Calendar {
+                &icons::EDIT_FILLED
+            } else {
+                &icons::DATE_RANGE_FILLED
+            };
+            icons::paint_icon(ui.painter(), icon, toggle_box, scheme.on_surface_variant);
+            let response = ui.interact(
+                Rect::from_center_size(toggle_box.center(), egui::vec2(48.0, 48.0)),
+                ui.scope_id().with("date_mode_toggle"),
+                egui::Sense::click(),
+            );
+            if response.clicked() {
+                state.toggle_mode();
+            }
+        }
+        let divider = Rect::from_min_size(
+            Pos2::new(header.left(), header.bottom() - 0.5),
+            egui::vec2(panel_w, 0.5),
+        );
+        ui.painter()
+            .rect_filled(divider, 0.0, scheme.outline_variant);
+    });
+
+    if state.mode == DatePickerMode::Input {
+        // 输入模式：本批只绘制只读提示，输入解析归后续接入批。
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(panel_w, BODY_HEIGHT_DP), egui::Sense::hover());
+        let galley = ui.painter().layout_no_wrap(
+            "yyyy-MM-dd".to_string(),
+            text_format(TypeToken::BodyMedium).font_id,
+            scheme.on_surface,
+        );
+        ui.painter().galley(
+            rect.center() - galley.size() / 2.0,
+            galley,
+            scheme.on_surface,
+        );
+        return;
+    }
+
+    if state.years_visible {
+        paint_year_grid(ui, scheme, state, panel_w);
+        return;
+    }
+
+    // 导航行（`:275-293`）。
+    let nav = Rect::from_min_size(ui.cursor().min, egui::vec2(panel_w, NAV_ROW_DP));
+    let painter = ui.painter();
+    let month_galley = painter.layout_no_wrap(
+        month_label(state),
+        text_format(TypeToken::LabelLarge).font_id,
+        scheme.on_surface,
+    );
+    let month_box_w = month_galley.size().x + 24.0 + 8.0 + 18.0;
+    let month_rect = Rect::from_min_size(
+        Pos2::new(nav.left() + 12.0, nav.top() + (NAV_ROW_DP - 40.0) / 2.0),
+        egui::vec2(month_box_w, 40.0),
+    );
+    painter.galley(
+        Pos2::new(
+            month_rect.left() + 12.0,
+            month_rect.center().y - month_galley.size().y / 2.0,
+        ),
+        month_galley,
+        scheme.on_surface,
+    );
+    let arrow_box = Rect::from_center_size(
+        Pos2::new(month_rect.right() - 12.0 - 9.0, month_rect.center().y),
+        egui::vec2(18.0, 18.0),
+    );
+    let rotation = if state.years_visible {
+        std::f32::consts::PI
+    } else {
+        0.0
+    };
+    paint_rotated_icon(
+        ui.painter(),
+        &icons::ARROW_DROP_DOWN_FILLED,
+        arrow_box,
+        scheme.on_surface,
+        rotation,
+    );
+    let month_response = ui.interact(
+        month_rect,
+        ui.scope_id().with("date_month_button"),
+        egui::Sense::click(),
+    );
+    if month_response.clicked() {
+        state.years_visible = !state.years_visible;
+    }
+    if !state.years_visible {
+        let right_edge = nav.right() - 12.0;
+        for (enabled, delta, icon, id) in [
+            (
+                state.can_prev(),
+                -1,
+                &icons::KEYBOARD_ARROW_LEFT_FILLED,
+                "date_prev",
+            ),
+            (
+                state.can_next(),
+                1,
+                &icons::KEYBOARD_ARROW_RIGHT_FILLED,
+                "date_next",
+            ),
+        ] {
+            let center = Pos2::new(
+                right_edge - if delta < 0 { 72.0 } else { 24.0 },
+                nav.center().y,
+            );
+            let tint = if enabled {
+                scheme.on_surface
+            } else {
+                disabled(scheme.on_surface)
+            };
+            let icon_box = Rect::from_center_size(center, egui::vec2(24.0, 24.0));
+            icons::paint_icon(ui.painter(), icon, icon_box, tint);
+            let hit = Rect::from_center_size(center, egui::vec2(48.0, 48.0));
+            let response = ui.interact(hit, ui.scope_id().with(id), egui::Sense::click());
+            if enabled && response.clicked() {
+                state.shift_month(delta);
+            }
+        }
+    }
+    ui.allocate_rect(nav, egui::Sense::hover());
+
+    paint_month_grid(ui, scheme, state, panel_w, selectable);
+}
+
+fn paint_month_grid(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    state: &mut DatePickerState,
+    panel_w: f32,
+    selectable: &dyn Fn(NaiveDate) -> bool,
+) {
+    let left = ui.cursor().min.x + 12.0;
+    let width = panel_w - 24.0;
+    let col_w = width / 7.0;
+    let top = ui.cursor().min.y;
+    // 星期行 48dp（`:352-364`）。
+    for (i, label) in WEEKDAY_HEADERS.iter().enumerate() {
+        let cell = Rect::from_min_size(
+            Pos2::new(left + col_w * i as f32, top),
+            egui::vec2(col_w, WEEKDAY_ROW_DP),
+        );
+        let galley = ui.painter().layout_no_wrap(
+            label.to_string(),
+            text_format(TypeToken::BodyLarge).font_id,
+            scheme.on_surface,
+        );
+        ui.painter().galley(
+            cell.center() - galley.size() / 2.0,
+            galley,
+            scheme.on_surface,
+        );
+    }
+    ui.allocate_rect(
+        Rect::from_min_size(Pos2::new(left, top), egui::vec2(width, WEEKDAY_ROW_DP)),
+        egui::Sense::hover(),
+    );
+    for row in 0..DAY_ROWS {
+        for column in 0..7 {
+            let row_top = ui.cursor().min.y;
+            let row_rect =
+                Rect::from_min_size(Pos2::new(left, row_top), egui::vec2(width, DAY_ROW_DP));
+            let cell_center = Pos2::new(
+                row_rect.left() + col_w * (column as f32 + 0.5),
+                row_rect.center().y,
+            );
+            if let Some(date) = cell_date(state, row, column) {
+                let selected = state.selected == Some(date);
+                let enabled = state.year_selectable(date.year()) && selectable(date);
+                let is_today = date == state.today;
+                let container = day_container_color(scheme, selected, enabled);
+                let content = day_content_color(scheme, selected, enabled, is_today);
+                if container != Color32::TRANSPARENT {
+                    ui.painter()
+                        .circle_filled(cell_center, DAY_CELL_DP / 2.0, container);
+                }
+                if is_today && !selected {
+                    ui.painter().circle_stroke(
+                        cell_center,
+                        DAY_CELL_DP / 2.0,
+                        egui::Stroke::new(TODAY_BORDER_DP, scheme.primary),
+                    );
+                }
+                let galley = ui.painter().layout_no_wrap(
+                    date.day().to_string(),
+                    text_format(TypeToken::BodyLarge).font_id,
+                    content,
+                );
+                ui.painter()
+                    .galley(cell_center - galley.size() / 2.0, galley, content);
+                let hit = Rect::from_center_size(cell_center, egui::vec2(DAY_CELL_DP, DAY_CELL_DP));
+                let response = ui.interact(
+                    hit,
+                    ui.scope_id().with(("date_day", row, column)),
+                    if enabled {
+                        egui::Sense::click()
+                    } else {
+                        egui::Sense::hover()
+                    },
+                );
+                if enabled && response.clicked() {
+                    state.select(date, selectable);
+                }
+            }
+        }
+        ui.allocate_rect(
+            Rect::from_min_size(
+                Pos2::new(left, top + WEEKDAY_ROW_DP + DAY_ROW_DP * row as f32),
+                egui::vec2(width, DAY_ROW_DP),
+            ),
+            egui::Sense::hover(),
+        );
+    }
+}
+
+fn paint_year_grid(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    state: &mut DatePickerState,
+    panel_w: f32,
+) {
+    let left = ui.cursor().min.x + 12.0;
+    let width = panel_w - 24.0;
+    let col_w = width / YEAR_COLUMNS as f32;
+    let top = ui.cursor().min.y;
+    let cell_w = YEAR_CELL_W_DP.min(col_w);
+    let cell_h = YEAR_CELL_H_DP;
+    for year in state.year_range.0..=state.year_range.1 {
+        let index = (year - state.year_range.0) as usize;
+        let row = index / YEAR_COLUMNS;
+        let column = index % YEAR_COLUMNS;
+        let center = Pos2::new(
+            left + col_w * (column as f32 + 0.5),
+            top + row as f32 * (cell_h + YEAR_ROW_GAP_DP) + cell_h / 2.0,
+        );
+        let selected = year == state.displayed_year;
+        let enabled = state.year_selectable(year);
+        let is_current = year == state.today.year();
+        let container = if !selected {
+            Color32::TRANSPARENT
+        } else if enabled {
+            scheme.primary
+        } else {
+            disabled(scheme.primary)
+        };
+        let content = if selected && enabled {
+            scheme.on_primary
+        } else if selected {
+            disabled(scheme.on_primary)
+        } else if !enabled {
+            disabled(scheme.on_surface_variant)
+        } else if is_current {
+            scheme.primary
+        } else {
+            scheme.on_surface_variant
+        };
+        let rect = Rect::from_center_size(center, egui::vec2(cell_w, cell_h));
+        if container != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, cell_h / 2.0, container);
+        }
+        if is_current && !selected {
+            ui.painter().rect_stroke(
+                rect,
+                cell_h / 2.0,
+                egui::Stroke::new(TODAY_BORDER_DP, scheme.primary),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let galley = ui.painter().layout_no_wrap(
+            year.to_string(),
+            text_format(TypeToken::BodyLarge).font_id,
+            content,
+        );
+        ui.painter()
+            .galley(center - galley.size() / 2.0, galley, content);
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with(("date_year", year)),
+            if enabled {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            },
+        );
+        if enabled && response.clicked() {
+            state.pick_year(year);
+        }
+    }
+    let rows = (state.year_range.1 - state.year_range.0 + 1) as f32 / YEAR_COLUMNS as f32;
+    ui.allocate_rect(
+        Rect::from_min_size(
+            Pos2::new(left, top),
+            egui::vec2(
+                width,
+                (rows * (cell_h + YEAR_ROW_GAP_DP)).min(YEAR_GRID_HEIGHT_DP),
+            ),
+        ),
+        egui::Sense::hover(),
+    );
+}
+
+/// 旋转绘制图标（下拉箭头展开时旋转 180°，`:283`）。
+fn paint_rotated_icon(
+    painter: &egui::Painter,
+    icon: &icons::Icon,
+    rect: Rect,
+    tint: Color32,
+    rotation: f32,
+) {
+    let mesh = icons::icon_mesh(icon, rect, tint);
+    if rotation == 0.0 {
+        painter.add(egui::Shape::mesh(mesh));
+        return;
+    }
+    let center = rect.center();
+    let mut rotated = mesh;
+    for vertex in &mut rotated.vertices {
+        let v = vertex.pos - center;
+        let cos = rotation.cos();
+        let sin = rotation.sin();
+        vertex.pos = center + egui::vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
+    }
+    painter.add(egui::Shape::mesh(rotated));
+}
+
+/// 日期选择结果三态。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DatePickerOutcome {
+    Confirm(String),
+    Cancel,
+    None,
+}
+
+/// 画完整日期选择对话框内容（容器 + 面板 + 动作行）。
+pub fn paint_date_dialog(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    state: &mut DatePickerState,
+    style: UiStyle,
+    glass_host_present: bool,
+    selectable: &dyn Fn(NaiveDate) -> bool,
+) -> DatePickerOutcome {
+    let mut outcome = DatePickerOutcome::None;
+    egui::Frame::new()
+        .fill(dialog_container_color(scheme, style, glass_host_present))
+        .corner_radius(dialog_corner())
+        .inner_margin(egui::Margin::same(24))
+        .show(ui, |ui| {
+            ui.set_min_width(PANEL_MIN_W_DP);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            paint_date_panel(ui, scheme, state, true, selectable);
+            let (confirmed, cancelled) =
+                paint_dialog_actions(ui, scheme, style, glass_host_present);
+            if confirmed {
+                if let Some(text) = state.confirm_text() {
+                    outcome = DatePickerOutcome::Confirm(text);
+                } else {
+                    outcome = DatePickerOutcome::Cancel;
+                }
+            } else if cancelled {
+                outcome = DatePickerOutcome::Cancel;
+            }
+        });
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
+    #[test]
+    fn month_offset_monday_first() {
+        // 2026-12-01 是周二 → 偏移 1。
+        assert_eq!(month_offset(d(2026, 12, 1)), 1);
+        // 2026-11-01 是周日 → 偏移 6。
+        assert_eq!(month_offset(d(2026, 11, 1)), 6);
+        // 2026-06-01 是周一 → 偏移 0。
+        assert_eq!(month_offset(d(2026, 6, 1)), 0);
+    }
+
+    #[test]
+    fn days_in_month_handles_leap_year() {
+        assert_eq!(days_in_month(2026, 2), 28);
+        assert_eq!(days_in_month(2024, 2), 29);
+        assert_eq!(days_in_month(2026, 12), 31);
+        assert_eq!(days_in_month(2026, 4), 30);
+    }
+
+    #[test]
+    fn cell_dates_follow_offset() {
+        let mut state = DatePickerState::new(d(2026, 12, 7));
+        state.displayed_year = 2026;
+        state.displayed_month = 12;
+        // 第一行第一列（offset=1）为空，第二列为 1 号。
+        assert_eq!(cell_date(&state, 0, 0), None);
+        assert_eq!(cell_date(&state, 0, 1), Some(d(2026, 12, 1)));
+        // 最后一行不含本月日期。
+        assert_eq!(cell_date(&state, 5, 6), None);
+    }
+
+    #[test]
+    fn shanghai_writeback_is_iso_date() {
+        // 2026-12-07 UTC 零点 → 上海 2026-12-07 08:00 → 2026-12-07。
+        let millis = date_to_utc_midnight_millis(d(2026, 12, 7));
+        assert_eq!(format_shanghai_date(millis), "2026-12-07");
+        assert_eq!(date_to_utc_midnight_millis(d(1970, 1, 1)), 0);
+        assert_eq!(format_shanghai_date(0), "1970-01-01");
+    }
+
+    #[test]
+    fn confirm_text_uses_shanghai_and_iso_format() {
+        let mut state = DatePickerState::new(d(2026, 12, 7));
+        state.select(d(2027, 1, 5), |_| true);
+        assert_eq!(state.confirm_text().as_deref(), Some("2027-01-05"));
+        state.selected = None;
+        assert_eq!(state.confirm_text(), None);
+    }
+
+    #[test]
+    fn selectable_gate_rejects_dates() {
+        let mut state = DatePickerState::new(d(2026, 12, 7));
+        let original = state.selected;
+        assert!(!state.select(d(2026, 12, 10), |_| false));
+        assert_eq!(state.selected, original);
+        assert!(state.select(d(2026, 12, 10), |_| true));
+        assert_eq!(state.selected, Some(d(2026, 12, 10)));
+        // 年份范围外拒绝。
+        assert!(!state.select(d(1899, 1, 1), |_| true));
+        assert!(!state.select(d(2101, 1, 1), |_| true));
+    }
+
+    #[test]
+    fn shift_month_clamps_at_year_range() {
+        let mut state = DatePickerState::new(d(2026, 12, 7));
+        state.shift_month(1);
+        assert_eq!((state.displayed_year, state.displayed_month), (2027, 1));
+        state.displayed_year = 1900;
+        state.displayed_month = 1;
+        assert!(!state.can_prev());
+        assert!(state.can_next());
+        state.shift_month(-5);
+        assert_eq!((state.displayed_year, state.displayed_month), (1900, 1));
+        state.displayed_year = 2100;
+        state.displayed_month = 12;
+        assert!(!state.can_next());
+        state.shift_month(5);
+        assert_eq!((state.displayed_year, state.displayed_month), (2100, 12));
+    }
+
+    #[test]
+    fn pick_year_switches_month_and_closes_grid() {
+        let mut state = DatePickerState::new(d(2026, 12, 7));
+        state.years_visible = true;
+        state.pick_year(2030);
+        assert_eq!(state.displayed_year, 2030);
+        assert_eq!(state.displayed_month, 12);
+        assert!(!state.years_visible);
+        state.years_visible = true;
+        state.pick_year(2200);
+        assert_eq!(state.displayed_year, 2030);
+        assert!(state.years_visible);
+    }
+
+    #[test]
+    fn toggle_mode_switches_calendar_and_input() {
+        let mut state = DatePickerState::new(d(2026, 12, 7));
+        assert_eq!(state.mode, DatePickerMode::Calendar);
+        state.toggle_mode();
+        assert_eq!(state.mode, DatePickerMode::Input);
+        state.toggle_mode();
+        assert_eq!(state.mode, DatePickerMode::Calendar);
+    }
+
+    #[test]
+    fn from_value_parses_iso_date() {
+        let state = DatePickerState::from_value("2027-01-05", d(2026, 12, 7));
+        assert_eq!(state.selected, Some(d(2027, 1, 5)));
+        assert_eq!((state.displayed_year, state.displayed_month), (2027, 1));
+        // 非法文本回落 today。
+        let fallback = DatePickerState::from_value("bad", d(2026, 12, 7));
+        assert_eq!(fallback.selected, Some(d(2026, 12, 7)));
+    }
+
+    #[test]
+    fn day_colors_follow_android_branches() {
+        let scheme = crate::theme::palette::light_scheme();
+        assert_eq!(day_container_color(&scheme, true, true), scheme.primary);
+        assert_eq!(
+            day_container_color(&scheme, true, false),
+            disabled(scheme.primary)
+        );
+        assert_eq!(
+            day_container_color(&scheme, false, true),
+            Color32::TRANSPARENT
+        );
+        assert_eq!(
+            day_content_color(&scheme, true, true, false),
+            scheme.on_primary
+        );
+        assert_eq!(
+            day_content_color(&scheme, true, false, false),
+            disabled(scheme.on_primary)
+        );
+        assert_eq!(
+            day_content_color(&scheme, false, false, false),
+            disabled(scheme.on_surface)
+        );
+        assert_eq!(
+            day_content_color(&scheme, false, true, true),
+            scheme.primary
+        );
+        assert_eq!(
+            day_content_color(&scheme, false, true, false),
+            scheme.on_surface
+        );
+    }
+
+    #[test]
+    fn container_color_is_transparent_only_for_glass_with_host() {
+        let scheme = crate::theme::palette::light_scheme();
+        assert_eq!(
+            dialog_container_color(&scheme, UiStyle::Classic, false),
+            scheme.surface_container_high
+        );
+        assert_eq!(
+            dialog_container_color(&scheme, UiStyle::LiquidGlass, false),
+            scheme.surface_container_high
+        );
+        assert_eq!(
+            dialog_container_color(&scheme, UiStyle::LiquidGlass, true),
+            Color32::TRANSPARENT
+        );
+    }
+
+    #[test]
+    fn dialog_corner_is_extra_large_28() {
+        assert_eq!(dialog_corner(), 28.0);
+    }
+}
