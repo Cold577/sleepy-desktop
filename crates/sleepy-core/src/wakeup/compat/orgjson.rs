@@ -298,6 +298,42 @@ pub fn opt_string_ordered(map: &Map<String, Value>, order: &KeyOrder, key: &str)
     }
 }
 
+/// JSON.toLong(Value) (安卓 org.json): Number → longValue (Double 向零截断,
+/// NaN→0, 越界饱和); String → (long) Double.parseDouble; 其余 (Bool/Null/容器) → None。
+pub fn to_long(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Some(i)
+            } else if let Some(u) = n.as_u64() {
+                Some(u as i64)
+            } else {
+                n.as_f64().map(java_double_to_long)
+            }
+        }
+        Value::String(s) => android_java_double_value_of(s).map(java_double_to_long),
+        _ => None,
+    }
+}
+
+/// JSONObject.optLong(key, fallback): 缺失/类型不可转 → fallback。
+pub fn opt_long(map: &Map<String, Value>, key: &str, fallback: i64) -> i64 {
+    map.get(key).and_then(to_long).unwrap_or(fallback)
+}
+
+/// Java (long)double 窄化: NaN→0, 越界饱和到 Long 边界, 向零截断。
+fn java_double_to_long(d: f64) -> i64 {
+    if d.is_nan() {
+        0
+    } else if d >= 9_223_372_036_854_775_808.0 {
+        i64::MAX
+    } else if d <= -9_223_372_036_854_775_808.0 {
+        i64::MIN
+    } else {
+        d as i64
+    }
+}
+
 /// JSONObject.isNull(key): 缺失或值为 NULL。
 pub fn is_null(map: &Map<String, Value>, key: &str) -> bool {
     matches!(map.get(key), None | Some(Value::Null))
