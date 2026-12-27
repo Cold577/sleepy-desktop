@@ -231,13 +231,16 @@ fn parse_bjtu_legacy(source: &str) -> Vec<Course> {
         let mut day = 1i32;
         for cell in c::element_select(row, "td") {
             let text = c::trim(&c::text(cell)).to_string();
+            eprintln!("DIAG cell text={text:?}");
             if first_nonempty && !text.is_empty() {
                 first_nonempty = false;
                 continue;
             }
             for block in block_re.find_iter(&text).flatten() {
                 let raw = block.as_str();
+                eprintln!("DIAG raw={raw:?}");
                 let Some(name_match) = name_re.find(raw).ok().flatten() else {
+                    eprintln!("DIAG name_re no match");
                     continue;
                 };
                 let name_raw = name_match.as_str();
