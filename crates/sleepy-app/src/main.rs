@@ -2097,6 +2097,13 @@ impl ShellApp {
                     None,
                     today,
                 );
+                // 审批挂起或取消时也要同步新表，重试不再建表。
+                if tid.is_none()
+                    && !editor.saved
+                    && self.repo.prefs().get_current_table_id().is_some()
+                {
+                    self.reload_data();
+                }
             }
             A::AddSlot => editor.add_slot(),
             A::ToggleBlock(id) => editor.toggle_block(id),
@@ -2445,19 +2452,10 @@ impl ShellApp {
             return;
         }
         let prev_default = self.pipeline.current_table().map(|t| t.id);
-        let draft = sleepy_app::screens::manage::tables::new_table_draft(
-            self.pipeline.tables(),
-            self.data_now().date(),
-        );
-        let new_id = self
-            .repo
-            .insert_table(sleepy_core::model::TimeTable {
-                name: draft.name,
-                start_date: draft.start_date,
-                is_default: draft.is_default,
-                ..sleepy_core::model::TimeTable::default()
-            })
-            .expect("createEmptyTable insertTable");
+        let today = self.data_now().date();
+        let new_id =
+            sleepy_app::screens::edit::course_editor::insert_empty_table(&mut self.repo, today)
+                .expect("createEmptyTable insertTable");
         // notifyWidgets=false: 不发 widget 刷新; 装载链只更新表集合视野。
         self.reload_data();
         self.open_edit_table(new_id);
@@ -7764,6 +7762,52 @@ mod host_share_wiring {
     }
 
     #[test]
+    fn empty_schedule_buttons_open_the_android_destinations() {
+        for (has_table, label, page) in [
+            (false, "导入第一张课表", Subpage::ImportEntry),
+            (false, "手动创建第一张课表", Subpage::EditTable),
+            (true, "手动添加课程", Subpage::CourseEdit),
+            (true, "前往课表管理", Subpage::ImportEntry),
+        ] {
+            let mut app = share_app();
+            let id = app.pipeline.selected_table_id().unwrap();
+            if has_table {
+                app.repo.delete_course_group(id, "g-1");
+            } else {
+                app.repo.delete_table(id);
+            }
+            app.reload_data();
+            let ctx = egui::Context::default();
+            install_fonts(&ctx);
+            click_text(&ctx, &mut app, label);
+            assert_eq!(app.subpages.last(), Some(&page), "{label}");
+            if page == Subpage::ImportEntry {
+                assert_eq!(app.host.session().selected(), Tab::Manage);
+            }
+            assert!(app.repo.get_courses(id).is_empty());
+        }
+    }
+
+    #[test]
+    fn full_week_and_empty_table_both_paint_share_sheet() {
+        for empty in [false, true] {
+            let mut app = share_app();
+            if empty {
+                let id = app.pipeline.selected_table_id().unwrap();
+                app.repo.delete_course_group(id, "g-1");
+                app.reload_data();
+            }
+            app.schedule_view_mode = sleepy_app::screens::schedule::topbar::ViewMode::Full;
+            let ctx = egui::Context::default();
+            install_fonts(&ctx);
+            app.open_share_sheet();
+            paint_schedule(&ctx, &mut app);
+            click_text(&ctx, &mut app, "Sleepy 原生格式");
+            assert!(app.last_share_payload.is_some());
+        }
+    }
+
+    #[test]
     fn share_trigger_opens_sheet_and_native_entry_produces_payload_keeping_sheet() {
         use sleepy_app::screens::today::share::SharePayload;
         let mut app = share_app();
@@ -8282,6 +8326,31 @@ mod host_detail_wiring {
     }
 
     // ---- course-edit 批: main.rs 三处暂存点/落库/删表链 ----
+
+    #[test]
+    fn first_manual_course_creates_and_selects_table_only_after_validation() {
+        use sleepy_app::render::edit_paint::CourseEditAction;
+        let (mut app, first, _) = detail_app();
+        app.repo.delete_table(first.table_id);
+        app.reload_data();
+        app.repo.prefs_mut().set_language("en");
+        app.open_course_edit(None, None);
+        app.handle_course_edit_action(CourseEditAction::Save);
+        assert!(app.repo.get_all_tables().is_empty());
+        app.course_editor.as_mut().unwrap().course_name = "物理".into();
+        app.handle_course_edit_action(CourseEditAction::Save);
+        assert!(app.course_editor.is_none());
+        let table = app.pipeline.current_table().unwrap();
+        assert_eq!(table.name, "Default 1");
+        assert_eq!(table.start_date, "2026-09-14");
+        assert!(table.is_default);
+        assert_eq!(Some(table.id), app.repo.prefs().get_current_table_id());
+        assert_eq!(app.repo.get_all_tables().len(), 1);
+        let rows = app.repo.get_courses(table.id);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].course_name, "物理");
+        assert_eq!(app.pipeline.courses(), rows.as_slice());
+    }
 
     #[test]
     fn course_edit_save_persists_and_closes_subpage() {
@@ -11765,7 +11834,7 @@ mod app_closeout_quick_add_host {
             Some(PipelineTier::Full),
         );
         glass.test_now = classic.test_now;
-        glass
+        let glass_table_id = glass
             .repo
             .insert_table(TimeTable {
                 name: "甲".to_owned(),
@@ -11776,6 +11845,22 @@ mod app_closeout_quick_add_host {
                 ..TimeTable::default()
             })
             .unwrap();
+        // 与 classic 同款播种一门课, 避免零课触发整表 hasCourses 空态分流
+        // (ScheduleScreen.kt:218-266), 以便保留对网格胶囊描边的覆盖。
+        CourseDao::insert(
+            &mut SqliteDaos::new(glass.repo.connection()),
+            Course {
+                table_id: glass_table_id,
+                course_name: "周一课".to_owned(),
+                day: 1,
+                start_node: 1,
+                step: 2,
+                start_week: 1,
+                end_week: 20,
+                group_id: "g".to_owned(),
+                ..Course::default()
+            },
+        );
         glass.reload_data();
         glass.apply_week_bump(3);
         glass.repo.prefs_mut().set_ui_style(UiStyle::LiquidGlass);
