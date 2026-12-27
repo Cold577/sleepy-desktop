@@ -147,7 +147,7 @@ fn widget_targets_carry_16dp_pane_outline_and_theme_growth_direction() {
                 assert_eq!(pane.height_dp, t.height as f32, "{}", t.id);
                 assert_eq!(pane.corners_dp, [16.0; 4], "{}", t.id);
             }
-            GoldenFamily::Shell | GoldenFamily::Nav => {
+            GoldenFamily::Shell | GoldenFamily::Nav | GoldenFamily::Dropdown => {
                 assert!(meta.pane_outline.is_none(), "{}", t.id)
             }
         }
@@ -264,7 +264,7 @@ fn nav_forms_cover_four_shapes_on_two_screens() {
 fn scene_source_groups_p1_disabled_and_p0_count_matches() {
     // verify-2 单元7: scenes.json 是真源, P0 组 enabled 展开目标, P1 组
     // enabled=false 不产目标。锁 P0 目标数与展开一致 (壳48 + 导航16 +
-    // 小窗60 + 竖排12 + 小窗头变体4 + 课表头变体4 = 144), 且 P1 blocked_by
+    // 小窗60 + 竖排12 + 小窗头变体4 + 下拉组件8 + 课表头变体4 = 152), 且 P1 blocked_by
     // 组不泄漏进目标表。
     let doc = targets::scenes_doc();
     let p1_ids: Vec<&str> = doc["groups"]
@@ -288,8 +288,8 @@ fn scene_source_groups_p1_disabled_and_p0_count_matches() {
     }
     let total = golden_targets().len();
     assert_eq!(
-        total, 144,
-        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 课表头变体4"
+        total, 152,
+        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 下拉组件8 + 课表头变体4"
     );
     // Cards / 导入预览 / 设置子页 P1 未接线, 不得出现在目标 id。
     for t in golden_targets() {
@@ -304,6 +304,49 @@ fn scene_source_groups_p1_disabled_and_p0_count_matches() {
             "设置子页 P1 未接线: {}",
             t.id
         );
+    }
+}
+
+#[test]
+fn dropdown_scenes_cover_material_and_glass_in_four_themes() {
+    // B05: 通用下拉选择器组件场景 = 两组件 × 经典/玻璃 × 明/暗, 画布 480×760,
+    // 不接页面, 组件族由 dropdown_component 标明。
+    use targets::DropdownComponent;
+    let all = golden_targets();
+    let dropdowns: Vec<&targets::GoldenTarget> = all
+        .iter()
+        .filter(|t| t.family == GoldenFamily::Dropdown)
+        .collect();
+    let mut expected = BTreeSet::new();
+    for component in [
+        DropdownComponent::MaterialDropdown,
+        DropdownComponent::GlassDropdown,
+    ] {
+        for theme in [
+            ThemeVariant::ClassicLight,
+            ThemeVariant::ClassicDark,
+            ThemeVariant::GlassLight,
+            ThemeVariant::GlassDark,
+        ] {
+            expected.insert(leak(format!(
+                "dropdown/{}/{}.png",
+                component.slug(),
+                theme.slug()
+            )));
+        }
+    }
+    let actual: BTreeSet<&str> = dropdowns.iter().map(|t| t.id).collect();
+    assert_eq!(actual, expected, "B05 组件场景必须两组件 × 四主题齐全");
+    for t in dropdowns {
+        assert_eq!((t.width, t.height), (480, 760), "{}", t.id);
+        assert!(t.dropdown_component.is_some(), "{}", t.id);
+        assert!(t.tab.is_none(), "{}", t.id);
+    }
+    // 非 dropdown 家族不得携带 dropdown_component。
+    for t in &all {
+        if t.family != GoldenFamily::Dropdown {
+            assert!(t.dropdown_component.is_none(), "{}", t.id);
+        }
     }
 }
 

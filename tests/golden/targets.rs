@@ -23,6 +23,24 @@ pub enum GoldenFamily {
     Widget,
     /// verify-2 单元7: 单栏导航四形态 (贴底经典/贴底玻璃/悬浮药丸/玻璃 Dock)。
     Nav,
+    /// B05: 独立组件场景 (通用下拉选择器), 画面为组件本身, 非整页。
+    Dropdown,
+}
+
+/// B05 组件场景组件族。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DropdownComponent {
+    MaterialDropdown,
+    GlassDropdown,
+}
+
+impl DropdownComponent {
+    pub fn slug(self) -> &'static str {
+        match self {
+            DropdownComponent::MaterialDropdown => "material_dropdown",
+            DropdownComponent::GlassDropdown => "glass_dropdown",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -91,6 +109,8 @@ pub struct GoldenTarget {
     /// 网格 SchedulePageEnv; "three_line"/"center" 覆盖小窗节次头 prefs)。
     /// 其余场景一律 "default", 行为与改动前逐像素一致。
     pub header_variant: &'static str,
+    /// B05 组件场景的组件族; 其余家族为 None。
+    pub dropdown_component: Option<DropdownComponent>,
 }
 
 impl GoldenTarget {
@@ -119,7 +139,7 @@ pub fn target_meta(target: &GoldenTarget) -> TargetMeta {
             target.width as f32,
             target.height as f32,
         )),
-        GoldenFamily::Shell | GoldenFamily::Nav => None,
+        GoldenFamily::Shell | GoldenFamily::Nav | GoldenFamily::Dropdown => None,
     };
     let border_rgb8 = match target.theme {
         ThemeVariant::GlassLight => Some(glass_border_rgb8(false)),
@@ -281,6 +301,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 nav_dock: false,
                                 long_names: false,
                                 header_variant: "default",
+                                dropdown_component: None,
                             });
                         }
                     }
@@ -316,6 +337,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 nav_dock,
                                 long_names: false,
                                 header_variant: "default",
+                                dropdown_component: None,
                             });
                         }
                     }
@@ -349,8 +371,39 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 nav_dock: false,
                                 long_names,
                                 header_variant: "default",
+                                dropdown_component: None,
                             });
                         }
+                    }
+                }
+            }
+            "dropdown" => {
+                // B05 组件场景: 组级 width/height 为组件外框逻辑尺寸,
+                // components × themes 展开; 基线图不入库, 新场景只拍 actual。
+                let width = g["width"].as_u64().expect("dropdown width") as u32;
+                let height = g["height"].as_u64().expect("dropdown height") as u32;
+                for component in g["components"].as_array().expect("components") {
+                    let component =
+                        dropdown_component_from_id(component.as_str().expect("component id"));
+                    for theme in &themes {
+                        out.push(GoldenTarget {
+                            id: leak_id(format!(
+                                "dropdown/{}/{}.png",
+                                component.slug(),
+                                theme.slug()
+                            )),
+                            family: GoldenFamily::Dropdown,
+                            theme: *theme,
+                            widget_form: None,
+                            width,
+                            height,
+                            seed: GOLDEN_SEED,
+                            tab: None,
+                            nav_dock: false,
+                            long_names: false,
+                            header_variant: "default",
+                            dropdown_component: Some(component),
+                        });
                     }
                 }
             }
@@ -376,6 +429,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 nav_dock: false,
                                 long_names: false,
                                 header_variant: leak_id(variant.to_string()),
+                                dropdown_component: None,
                             });
                         }
                     }
@@ -406,6 +460,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                     nav_dock: false,
                                     long_names: false,
                                     header_variant: leak_id(variant.to_string()),
+                                    dropdown_component: None,
                                 });
                             }
                         }
@@ -417,6 +472,15 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
     }
     out.sort_by(|a, b| a.id.cmp(b.id));
     out
+}
+
+/// scenes.json 组件 id → DropdownComponent。
+fn dropdown_component_from_id(id: &str) -> DropdownComponent {
+    match id {
+        "material_dropdown" => DropdownComponent::MaterialDropdown,
+        "glass_dropdown" => DropdownComponent::GlassDropdown,
+        other => panic!("scenes.json 未知 dropdown component: {other}"),
+    }
 }
 
 /// id 集合在进程生命周期内固定 (每目标一条, 一次性泄漏换 'static 简洁签名)。
@@ -645,6 +709,14 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
             h,
             target.header_variant,
         ),
+        GoldenFamily::Dropdown => paint_dropdown_frame(
+            ui,
+            &scheme2,
+            ui_style,
+            target.dropdown_component.expect("dropdown component"),
+            w,
+            h,
+        ),
     });
     let primitives = ctx.tessellate(output.shapes, 1.0);
     ComposedFrame {
@@ -791,6 +863,67 @@ fn paint_shell_frame(
             &nav_style,
         );
     }
+}
+
+/// B05 独立组件场景: 把通用下拉选择器直接画在整幅画布上。
+/// 画布底色 = 主题 background; 组件走 `render::choice_menu` 的真实绘制入口,
+/// 不接页面。夹具 = 三张课表, 选中第二张, 菜单展开到终态。
+fn paint_dropdown_frame(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    _ui_style: UiStyle,
+    component: DropdownComponent,
+    w: f32,
+    h: f32,
+) {
+    use sleepy_app::render::choice_menu::{
+        paint_glass_dropdown, paint_material_dropdown, ChoiceMotion, ChoiceOption, ChoiceViewport,
+    };
+    ui.painter()
+        .rect_filled(ui.max_rect(), 0.0, scheme.background);
+    let options = [
+        ChoiceOption::new("first", "第一张课表"),
+        ChoiceOption::new("second", "第二张课表"),
+        ChoiceOption::new("third", "第三张课表"),
+    ];
+    let viewport = ChoiceViewport::new(w, h);
+    let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+        ui.set_clip_rect(area);
+        ui.add_space(64.0);
+        ui.horizontal(|ui| {
+            ui.add_space(48.0);
+            ui.allocate_ui(egui::vec2(280.0, 0.0), |ui| match component {
+                DropdownComponent::MaterialDropdown => {
+                    let _ = paint_material_dropdown(
+                        ui,
+                        scheme,
+                        viewport,
+                        "选择课表",
+                        "第二张课表",
+                        &options,
+                        "second",
+                        true,
+                        true,
+                    );
+                }
+                DropdownComponent::GlassDropdown => {
+                    let motion = ChoiceMotion::settled(true);
+                    let _ = paint_glass_dropdown(
+                        ui,
+                        scheme,
+                        viewport,
+                        "选择课表",
+                        "第二张课表",
+                        &options,
+                        "second",
+                        true,
+                        Some(&motion),
+                    );
+                }
+            });
+        });
+    });
 }
 
 /// 主页 tab → 页面绘制单点 (双栏右半与单栏内容区共用)。
