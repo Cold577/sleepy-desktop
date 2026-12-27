@@ -144,3 +144,17 @@ Windows CI 使用 `windows-latest`，安装包形态为便携 ZIP，教务登录
 | 移植 PR 1 | [52092108828](https://github.com/lingion/sleepy-desktop/actions/runs/52092108828) | 八项通过 |
 
 桌面端仍缺少 SemiBold 字重档，分段切换器的文字字重与安卓存在差异。偏好批次中的 M-149 和 M-150 尚未实现。
+
+### 2026 年 12 月 27 日 B05 下拉选择器
+
+[PR 17](https://github.com/lingion/sleepy-desktop/pull/17) 已合并，移植分支 `feat/desktop-port` 从 `029eb4c` 快进到 `f67871b`。
+
+`d872c95` 新增通用下拉选择器，`4df0782` 登记截图场景，`729604a` 修正预乘颜色和展开布局断言，`00a509a` 按主题绘制收起态并保留展开样例。`4cfed5d` 同步移植记录，`f67871b` 收录八张下拉选择器基线，基线总数从 164 张增至 172 张。
+
+八张图覆盖 Material 和玻璃下拉选择器各自在经典浅色、经典深色、玻璃浅色和玻璃深色主题下的场景。每张图的 SHA-256 均与[运行 52092569332](https://github.com/lingion/sleepy-desktop/actions/runs/52092569332) 的 golden-report 产物一致。
+
+| 提交 f67871b 的验证来源 | GitHub Actions 运行 | 结果 |
+| --- | --- | --- |
+| 下拉选择器 PR 17 | [52097221992](https://github.com/lingion/sleepy-desktop/actions/runs/52097221992) | 八项通过 |
+| 移植分支推送 | [52099646285](https://github.com/lingion/sleepy-desktop/actions/runs/52099646285) | 八项通过 |
+| 移植 PR 1 | [52099652443](https://github.com/lingion/sleepy-desktop/actions/runs/52099652443) | 八项通过 |
