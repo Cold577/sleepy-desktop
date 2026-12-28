@@ -212,7 +212,8 @@ pub struct GoldenTarget {
     /// 小窗夹具有无长课名 (竖排极矮卡需长名触发截断/首字缩放)。
     pub long_names: bool,
     /// 节次头偏好变体 ("default" 不覆盖; "three_line"/"hide_time" 覆盖课表
-    /// 网格 SchedulePageEnv; "three_line"/"center" 覆盖小窗节次头 prefs)。
+    /// 网格 SchedulePageEnv (另有 "no_date" 关课表网格日头日期); "three_line"/
+    /// "center" 覆盖小窗节次头 prefs)。
     /// 其余场景一律 "default", 行为与改动前逐像素一致。
     pub header_variant: &'static str,
     /// B05 组件场景的组件族; 其余家族为 None。
@@ -1651,10 +1652,12 @@ fn paint_schedule_pane(
     let colors = course_colors(&courses, dark, neutral);
     let mut env = schedule_fixture_env();
     // 课表网格节次头变体夹具(补缺件场景): "three_line" 切三行式布局,
-    // "hide_time" 开 hideTime 单行缩字, 其余(含 "default")保持出厂默认。
+    // "hide_time" 开 hideTime 单行缩字, "no_date" 关日头日期(KEY_SHOW_DATE,
+    // CourseTableView.kt:156 showDate=false), 其余(含 "default")保持出厂默认。
     match header_variant {
         "three_line" => env.header_layout = "three_line",
         "hide_time" => env.header_hide_time = true,
+        "no_date" => env.show_date = false,
         _ => {}
     }
     let style = ScheduleCardStyle {

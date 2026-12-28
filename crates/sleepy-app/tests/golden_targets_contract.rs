@@ -306,8 +306,8 @@ fn scene_source_groups_p1_disabled_and_p0_count_matches() {
     }
     let total = golden_targets().len();
     assert_eq!(
-        total, 200,
-        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 组件8 + 选择器8 + 课表头变体4 + 分段切换器4 + 下拉组件8 + 小组件编辑页2 + 设置子页18(G13H/B06: 六路由×三主题) + 周视图整页8(G13H/B06: 两宽度×四主题)"
+        total, 208,
+        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 组件8 + 选择器8 + 课表头变体4 + 课表头无日期8(单栏/双栏×四主题) + 分段切换器4 + 下拉组件8 + 小组件编辑页2 + 设置子页18(G13H/B06: 六路由×三主题) + 周视图整页8(G13H/B06: 两宽度×四主题)"
     );
     // Cards / 导入预览 / 设置子页 P1 未接线, 不得出现在目标 id。
     for t in golden_targets() {
@@ -600,4 +600,66 @@ fn widget_edit_has_light_and_dark_scenes() {
             ("component/widget_edit/classic_dark.png", 480, 760),
         ])
     );
+}
+
+#[test]
+fn schedule_header_no_date_covers_single_and_dual_pane_in_four_themes() {
+    // 补缺件场景: 课表周视图不显示日期(KEY_SHOW_DATE=false)下的单栏/双栏 ×
+    // 经典/液态玻璃明暗四主题, 共八张以内, 与既有课表头变体组同族不同变体。
+    let all = targets::golden_targets();
+    let no_date: BTreeSet<&str> = all
+        .iter()
+        .filter(|t| t.header_variant == "no_date")
+        .map(|t| t.id)
+        .collect();
+    let mut expected = BTreeSet::new();
+    for lname in ["single_pane", "dual_pane"] {
+        for theme in [
+            ThemeVariant::ClassicLight,
+            ThemeVariant::ClassicDark,
+            ThemeVariant::GlassLight,
+            ThemeVariant::GlassDark,
+        ] {
+            expected.insert(leak(format!(
+                "shell/schedule_header/no_date/{lname}/{}.png",
+                theme.slug()
+            )));
+        }
+    }
+    assert_eq!(
+        no_date, expected,
+        "课表头无日期场景必须单栏/双栏 × 四主题齐全且无多余"
+    );
+    assert_eq!(no_date.len(), 8, "补缺件场景总数须 ≤ 8 张");
+}
+
+#[test]
+fn schedule_header_no_date_frame_differs_from_show_date_counterpart() {
+    // 课表网格日头日期开关改表头高度与文案(grid.rs day_head_height_dp/
+    // grid_day_head_has_date), 新场景必须与对应的显示日期场景画面不同
+    // (同 lname × 同 theme 的默认课表 tab 目标是显示日期的出厂态)。
+    let all = targets::golden_targets();
+    for no_date in all.iter().filter(|t| t.header_variant == "no_date") {
+        let lname = if no_date.width >= 600 {
+            "dual_pane"
+        } else {
+            "single_pane"
+        };
+        let show_date_id = format!("shell/{lname}/schedule/{}.png", no_date.theme.slug());
+        let show_date = all
+            .iter()
+            .find(|t| t.id == show_date_id.as_str())
+            .unwrap_or_else(|| panic!("show-date counterpart missing for {}", no_date.id));
+        let mut nd = targets::compose_target_frame(no_date);
+        let mut sd = targets::compose_target_frame(show_date);
+        let dump = |f: &targets::ComposedFrame| format!("{:?}", f.primitives);
+        let same = dump(&nd) == dump(&sd);
+        nd.textures_delta.clear();
+        sd.textures_delta.clear();
+        assert!(
+            !same,
+            "{}: 不显示日期场景不得与显示日期场景逐图元相同",
+            no_date.id
+        );
+    }
 }
