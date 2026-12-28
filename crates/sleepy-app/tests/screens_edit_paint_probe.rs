@@ -88,6 +88,34 @@ fn text_pos(output: &egui::FullOutput, text: &str) -> egui::Pos2 {
         })
 }
 
+/// 在 `landmark` 文本之后(y 更大, 取离它最近的一个)找同名文本 `text` 的
+/// 中心。用于页面别处可能也有同名文本(比如裸数字)时, 把查找限定在某张卡/
+/// 某一行区域内, 不靠"第一个匹配"。
+fn text_pos_after(output: &egui::FullOutput, landmark: &str, text: &str) -> egui::Pos2 {
+    let landmark_y = text_pos(output, landmark).y;
+    output
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            Shape::Text(t) if t.galley.job.text == text && t.pos.y > landmark_y => {
+                Some(t.pos + t.galley.size() / 2.0)
+            }
+            _ => None,
+        })
+        .min_by(|a: &egui::Pos2, b: &egui::Pos2| a.y.partial_cmp(&b.y).unwrap())
+        .unwrap_or_else(|| {
+            let texts: Vec<String> = output
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            panic!("在 {landmark}(y={landmark_y}) 之后找不到文本 {text}; painted={texts:?}")
+        })
+}
+
 /// 三帧点击(布局 → 按下 → 抬起), 返回抬起帧动作。
 fn click_text(c: &Context, ed: &mut OccurrenceEditor, text: &str) -> Vec<OccurrenceEditAction> {
     let scheme = light_scheme();
@@ -396,7 +424,12 @@ fn week_slider_ghost_never_paints_for_fresh_card_without_initials() {
 
 // ---- 课程级周次范围滑杆(render/edit_paint.rs week_range 卡) ----
 
+/// 半径 10 现在不止周次范围滑杆一处用: 时段卡自己的节次/周次滑杆、组色区与
+/// 每卡颜色区的 20dp 色块圆(半径同为 10)都在用。先用"周次范围"卡标题的
+/// y 坐标定位那张卡, 只取标题紧跟着的那一行(一个有限窗口内, 不写死坐标)
+/// 里的两个柄, 避免数到别处的圆。
 fn course_week_thumb_centers(out: &egui::FullOutput) -> Vec<egui::Pos2> {
+    let title_y = text_pos(out, "周次范围").y;
     let mut centers: Vec<egui::Pos2> = out
         .shapes
         .iter()
@@ -404,6 +437,7 @@ fn course_week_thumb_centers(out: &egui::FullOutput) -> Vec<egui::Pos2> {
             Shape::Circle(cs) if (cs.radius - 10.0).abs() < 0.01 => Some(cs.center),
             _ => None,
         })
+        .filter(|c| c.y > title_y && c.y < title_y + 120.0)
         .collect();
     centers.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
     centers
@@ -621,6 +655,57 @@ fn click_course_text(
     actions
 }
 
+/// 同 `click_course_text`, 但视口高度可配置(页面长到默认 900 装不下时用),
+/// 且点击目标限定在 `landmark` 文本之后最近的同名文本, 不靠"第一个匹配"
+/// (页面别处可能有同名的裸数字/文字)。
+fn click_course_text_scoped(
+    c: &Context,
+    ed: &mut CourseEditor,
+    max_week: i32,
+    viewport_height: f32,
+    landmark: &str,
+    text: &str,
+) -> Vec<CourseEditAction> {
+    let base = RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(600.0, viewport_height),
+        )),
+        ..Default::default()
+    };
+    let (mut warm, _) = course_editor_paint(c, base.clone(), ed, max_week);
+    warm.textures_delta.clear();
+    let (mut first, _) = course_editor_paint(c, base.clone(), ed, max_week);
+    first.textures_delta.clear();
+    let pos = text_pos_after(&first, landmark, text);
+    let press = RawInput {
+        events: vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+        ],
+        ..base.clone()
+    };
+    let (mut mid, _) = course_editor_paint(c, press, ed, max_week);
+    mid.textures_delta.clear();
+    let release = RawInput {
+        events: vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }],
+        ..base
+    };
+    let (mut out, actions) = course_editor_paint(c, release, ed, max_week);
+    out.textures_delta.clear();
+    actions
+}
+
 #[test]
 fn day_tile_click_toggles_saturday() {
     let c = ctx();
@@ -642,7 +727,10 @@ fn week_tile_click_emits_toggle_week_on_block() {
     let id = ed.blocks[0].id;
     ed.blocks[0].expanded = true;
     ed.blocks[0].week_type = 3;
-    let actions = click_course_text(&c, &mut ed, 16, "8");
+    // 页面变长后默认 900 视口可能装不下周次格那一行, 且裸数字"8"理论上
+    // 可能撞到别处; 加高视口并把查找限定在"按周次"(week_custom 段)之后,
+    // 只认周次格区域里的"8"。
+    let actions = click_course_text_scoped(&c, &mut ed, 16, 3000.0, "按周次", "8");
     assert!(
         actions.contains(&CourseEditAction::ToggleWeekOnBlock(id, 8)),
         "点第 8 周格应发 ToggleWeekOnBlock: {actions:?}"
@@ -668,7 +756,16 @@ fn switch_click_emits_action_exactly_once() {
     // 不展开非常规选项栏: 画面只剩自定义颜色一个开关, 拇指半径 8 唯一。
     ed.blocks[0].expanded = true;
     ed.blocks[0].irregular_options_expanded = false;
-    let base = base_input();
+    // 页面比早先版本长了不少(组色区/每卡颜色区/底部按钮等都加了内容),
+    // 默认 900 高的视口已经装不下"自定义颜色"这一行, material_switch
+    // 只在 ui.is_rect_visible 时才画, 找不到拇指圆。加高视口到 3000。
+    let base = RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(600.0, 3000.0),
+        )),
+        ..Default::default()
+    };
     let (mut warm, _) = course_editor_paint(&c, base.clone(), &mut ed, 16);
     warm.textures_delta.clear();
     let (mut first, _) = course_editor_paint(&c, base.clone(), &mut ed, 16);
@@ -953,9 +1050,19 @@ fn color_dot_row_height_bounded_and_next_control_follows_closely() {
     ed.blocks[0].expanded = true;
     ed.blocks[0].color_mode = sleepy_core::model::course_color_mode::CUSTOM;
     ed.blocks[0].color = "#FFAA0000".to_string();
-    let (mut warm, _) = course_editor_paint(&c, base_input(), &mut ed, 16);
+    // 同 switch_click_emits_action_exactly_once: 展开卡 + 自定义颜色会把
+    // 颜色点那一行推到默认 900 视口之外, 加高到 3000 避免 is_rect_visible
+    // 直接跳过绘制。
+    let tall = RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(600.0, 3000.0),
+        )),
+        ..Default::default()
+    };
+    let (mut warm, _) = course_editor_paint(&c, tall.clone(), &mut ed, 16);
     warm.textures_delta.clear();
-    let (mut out, _) = course_editor_paint(&c, base_input(), &mut ed, 16);
+    let (mut out, _) = course_editor_paint(&c, tall, &mut ed, 16);
     out.textures_delta.clear();
 
     let dots = color_dot_centers(&out);
