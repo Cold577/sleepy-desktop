@@ -14,6 +14,10 @@ const CLASSIC: SettingsStyle = SettingsStyle::resolve(false, false);
 const PANE_W: f32 = 412.0;
 const CARD_RADIUS: u8 = 16;
 const CARD_PADDING: f32 = 20.0;
+/// 图标网格外框上限 = 标称尺寸 + 1.0(两侧各半像素羽化) + 0.5(原有余量)。
+const ICON_BBOX_MAX_20: f32 = 21.5;
+const ICON_BBOX_MAX_18: f32 = 19.5;
+const ICON_BBOX_MAX_24: f32 = 25.5;
 
 fn frame(ctx: &Context, update: Option<&str>) -> Vec<ClippedShape> {
     let pane = Rect::from_min_size(pos2(0.0, 0.0), vec2(PANE_W, 1400.0));
@@ -103,7 +107,7 @@ fn update_banner_has_leading_and_trailing_icons() {
         .find(|r| r.max.x <= label.min.x + 0.5)
         .expect("leading NewReleases icon left of the label");
     assert!(
-        leading.width() <= 20.5 && leading.width() >= 14.0,
+        leading.width() <= ICON_BBOX_MAX_20 && leading.width() >= 14.0,
         "leading icon {:?}",
         leading.size()
     );
@@ -116,7 +120,7 @@ fn update_banner_has_leading_and_trailing_icons() {
         .find(|r| r.min.x >= label.max.x - 0.5)
         .expect("trailing OpenInNew icon right of the label");
     assert!(
-        trailing.width() <= 18.5 && trailing.width() >= 12.0,
+        trailing.width() <= ICON_BBOX_MAX_18 && trailing.width() >= 12.0,
         "trailing icon {:?}",
         trailing.size()
     );
@@ -151,7 +155,7 @@ fn version_card_is_an_info_card_with_a_24dp_icon_and_no_chevron() {
         1,
         "exactly one icon, no trailing chevron: {inside:?}"
     );
-    assert!(inside[0].width() <= 24.5 && inside[0].width() >= 16.0);
+    assert!(inside[0].width() <= ICON_BBOX_MAX_24 && inside[0].width() >= 16.0);
 }
 
 #[test]
