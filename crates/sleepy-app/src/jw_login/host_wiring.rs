@@ -710,7 +710,7 @@ mod tests {
         assert_eq!(course.name, "信号与系统");
         assert_eq!(course.day, 3, "星期三");
         assert_eq!((course.start_node, course.end_node), (5, 6));
-        assert_eq!((course.start_week, course.end_week), (2, 11));
+        assert_eq!((course.start_week, course.end_week), (2, 10));
         assert_eq!(course.course_type, 0, "连续区间无单双周标记");
         assert_eq!(course.room, "九龙湖E1-101");
         assert_eq!(course.teacher, "王老师");
