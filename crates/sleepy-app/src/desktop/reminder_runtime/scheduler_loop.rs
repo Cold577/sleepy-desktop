@@ -262,11 +262,17 @@ impl SchedulerLoop {
         current_table_id: Option<i64>,
         class_dnd_enabled: bool,
     ) -> TickReport {
-        if !self.armed {
-            // 懒初始化: 对位安卓冷启动"注册但不立即排程"; 真正的首次排程
-            // (对位 SleepyApp.onCreate 后首个触发 request() 的调用点) 留给
-            // 批次 8 在应用启动处显式调用一次 `recalc_due_targets`。这里只
-            // 保证"从没武装过"时不会因为缺省 `None` 而永远检测不到任何触发。
+        // 懒初始化: 对位安卓 scheduleAll (:117-145) 在 scheduleBeforeClassDaily
+        // (武装下一次 00:05 循环闹钟) 之后、无条件紧跟着调一次
+        // resyncBeforeClassLocked (:145) —— 这个立即重同步与"武装下一轮"是
+        // scheduleAll 同一次调用里的两个独立动作, 不是"等到下一次 00:05 到点
+        // 才做"。本文件没有操作系统闹钟回调, scheduleAll 这唯一一次调用点
+        // 对位的就是"从未武装过"时的第一次 `tick` (真正的首次调度留给批次 8
+        // 在应用启动处显式调一次, 但无论谁第一次调用, 效果等同于冷启动跑了
+        // 一次 scheduleAll, 必须同时做"武装"与"立即重同步"两件事, 否则课前
+        // 闹钟在应用刚启动后、下一次 00:05 到来之前的这段时间里完全排不上)。
+        let just_armed = !self.armed;
+        if just_armed {
             self.recalc_due_targets(clock, env);
         }
 
@@ -275,7 +281,15 @@ impl SchedulerLoop {
         let mut any_fired = false;
 
         // ---- 00:05 全窗口重同步 (scheduleBeforeClassDaily :230-241) ----
-        if let Some(due) = self.resync_due_epoch_ms {
+        if just_armed {
+            // 对位 scheduleAll 紧跟 scheduleBeforeClassDaily 之后的那次无条件
+            // resyncBeforeClassLocked, 与下面按 due 比较触发的周期性重同步是
+            // 两条独立路径, 不能用同一个 due 比较来判断 (届时 due 必然已经
+            // 顺延到未来, 永远不会立刻满足 now_epoch >= due)。
+            resync_before_class(clock, env, source, &mut self.alarm);
+            report.resynced = true;
+            any_fired = true;
+        } else if let Some(due) = self.resync_due_epoch_ms {
             if now_epoch >= due {
                 resync_before_class(clock, env, source, &mut self.alarm);
                 report.resynced = true;
