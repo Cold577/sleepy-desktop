@@ -65,13 +65,11 @@ pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorS
         policy,
         delete_visible,
         app.glass_available && app.repo.prefs().get_ui_style() == UiStyle::LiquidGlass,
+        app.edit_error.as_deref(),
         &mut app.edit_editor_state,
         &period_options,
         app.edit_pending_bind,
     );
-    if let Some(err) = app.edit_error.clone() {
-        styled_label(ui, &err, TypeToken::BodySmall, scheme.error);
-    }
     // P2-2: SmartPeriodEditor 拒收 Toast(SmartPeriodEditor.kt:93
     // updateConfig 拒收即 Toast, 编辑页当场可见)— 独立
     // edit_toast 槽, 本页短条上屏; 不借道 schedule_toast

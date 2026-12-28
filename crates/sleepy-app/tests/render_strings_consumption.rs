@@ -301,6 +301,7 @@ fn edit_table_form_pending_banner_modify_click_returns_modify_policy_action() {
                         SchedulePolicy::DetachCopy,
                         true,
                         false,
+                        None,
                         editor,
                         &[],
                         None,

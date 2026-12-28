@@ -698,6 +698,9 @@ pub struct TimeSlotEditorUiState {
     pub editor_rows: Option<Vec<ManualEditorRow>>,
     /// Toast 平台面候选(SmartPeriodEditor.kt:93), 壳层排入上屏槽。
     pub smart_toast: Option<String>,
+    /// 节次卡折叠态(EditTableScreen.kt timeSlotsExpanded remember): 进页重建
+    /// 默认收起(open_edit_table 用 Default::default() 重置)。
+    pub slots_expanded: bool,
 }
 
 impl TimeSlotEditorUiState {

@@ -96,7 +96,9 @@ fn edit_form_node_column_paints_readonly_baseline_label_not_dead_textedit() {
     // 基线 TimeSlotEditor.kt:455 courseNodeLabel = course_node_format(index+1)
     // 是只读 Text; 死绑定 TextEdit(row.node.to_string() 临时值) 删除。
     use egui::{Context, RawInput, Shape};
-    use sleepy_app::screens::manage::edit_table::{EditTableForm, SchedulePolicy};
+    use sleepy_app::screens::manage::edit_table::{
+        EditTableForm, SchedulePolicy, TimeSlotEditorUiState,
+    };
     use sleepy_app::theme::fonts::install_fonts;
     use sleepy_app::theme::palette::light_scheme;
     let ctx = Context::default();
@@ -127,12 +129,21 @@ fn edit_form_node_column_paints_readonly_baseline_label_not_dead_textedit() {
                     baseline_time_json: String::new(),
                     baseline_config_json: String::new(),
                 };
-                sleepy_app::render::manage::show_edit_table_form(
+                let mut editor = TimeSlotEditorUiState {
+                    slots_expanded: true,
+                    ..Default::default()
+                };
+                sleepy_app::render::manage::show_edit_table_form_with_editor(
                     ui,
                     &scheme,
                     &mut form,
                     SchedulePolicy::None,
                     false,
+                    false,
+                    None,
+                    &mut editor,
+                    &[],
+                    None,
                 );
             });
     });
@@ -149,4 +160,186 @@ fn edit_form_node_column_paints_readonly_baseline_label_not_dead_textedit() {
         texts.iter().any(|t| t == "第1节"),
         "节次列应画基线只读标签: {texts:?}"
     );
+}
+
+/// 节次卡默认收起(进页重建): 看不到节次只读标签; 点表头后展开, 能看到。
+#[test]
+fn edit_table_slots_card_collapsed_by_default_then_expands_on_header_click() {
+    use egui::{Context, Event, Modifiers, PointerButton, RawInput, Shape};
+    use sleepy_app::screens::manage::edit_table::{
+        EditTableForm, SchedulePolicy, TimeSlotEditorUiState,
+    };
+    use sleepy_app::theme::fonts::install_fonts;
+    use sleepy_app::theme::palette::light_scheme;
+
+    fn base_input() -> RawInput {
+        RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(600.0, 1400.0),
+            )),
+            ..Default::default()
+        }
+    }
+
+    fn frame(
+        c: &Context,
+        input: RawInput,
+        form: &mut EditTableForm,
+        editor: &mut TimeSlotEditorUiState,
+    ) -> egui::FullOutput {
+        let scheme = light_scheme();
+        let mut out = c.run_ui(input, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    sleepy_app::render::manage::show_edit_table_form_with_editor(
+                        ui,
+                        &scheme,
+                        form,
+                        SchedulePolicy::None,
+                        false,
+                        false,
+                        None,
+                        editor,
+                        &[],
+                        None,
+                    );
+                });
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    fn has_text(out: &egui::FullOutput, text: &str) -> bool {
+        out.shapes
+            .iter()
+            .any(|cl| matches!(&cl.shape, Shape::Text(t) if t.galley.job.text == text))
+    }
+
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let mut form = EditTableForm {
+        name: "大三上".to_owned(),
+        start_date: "2026-09-07".to_owned(),
+        max_week_text: "20".to_owned(),
+        rows: vec![sleepy_core::time_table::TimeSlotRow {
+            node: 1,
+            start: "08:00".to_owned(),
+            end: "08:45".to_owned(),
+            edge_class: None,
+        }],
+        stored_config: None,
+        baseline_time_json: String::new(),
+        baseline_config_json: String::new(),
+    };
+    let mut editor = TimeSlotEditorUiState::default();
+    let base = base_input();
+    frame(&ctx, base.clone(), &mut form, &mut editor);
+    let collapsed = frame(&ctx, base.clone(), &mut form, &mut editor);
+    assert!(
+        !has_text(&collapsed, "第1节"),
+        "默认收起不应看到节次只读标签"
+    );
+    let title_pos = collapsed
+        .shapes
+        .iter()
+        .find_map(|cl| match &cl.shape {
+            Shape::Text(t) if t.galley.job.text == "作息表" => {
+                Some(t.pos + t.galley.size() / 2.0)
+            }
+            _ => None,
+        })
+        .expect("节次卡表头应画标题「作息表」");
+    let press = RawInput {
+        events: vec![
+            Event::PointerMoved(title_pos),
+            Event::PointerButton {
+                pos: title_pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+        ],
+        ..base.clone()
+    };
+    frame(&ctx, press, &mut form, &mut editor);
+    let release = RawInput {
+        events: vec![Event::PointerButton {
+            pos: title_pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }],
+        ..base
+    };
+    frame(&ctx, release, &mut form, &mut editor);
+    assert!(editor.slots_expanded, "点表头应切到展开态");
+    let expanded = frame(&ctx, base_input(), &mut form, &mut editor);
+    assert!(has_text(&expanded, "第1节"), "展开后应看到节次只读标签");
+}
+
+/// 保存按钮在删除按钮上方(EditTableScreen.kt :506-535 顺序), 且文案是
+/// 「保存课表设置」。
+#[test]
+fn edit_table_save_button_above_delete_button_with_correct_label() {
+    use egui::{Context, RawInput, Shape};
+    use sleepy_app::screens::manage::edit_table::{EditTableForm, SchedulePolicy};
+    use sleepy_app::theme::fonts::install_fonts;
+    use sleepy_app::theme::palette::light_scheme;
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let scheme = light_scheme();
+    let input = RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(600.0, 1400.0),
+        )),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let mut form = EditTableForm {
+                    name: "大三上".to_owned(),
+                    start_date: "2026-09-07".to_owned(),
+                    max_week_text: "20".to_owned(),
+                    rows: Vec::new(),
+                    stored_config: None,
+                    baseline_time_json: String::new(),
+                    baseline_config_json: String::new(),
+                };
+                sleepy_app::render::manage::show_edit_table_form(
+                    ui,
+                    &scheme,
+                    &mut form,
+                    SchedulePolicy::None,
+                    true,
+                );
+            });
+    });
+    output.textures_delta.clear();
+    let save_text = sleepy_app::render::strings::resolve_string("edit_table_save");
+    assert_eq!(
+        "保存课表设置", save_text,
+        "保存按钮文案应是「保存课表设置」"
+    );
+    let save_y = output
+        .shapes
+        .iter()
+        .find_map(|cl| match &cl.shape {
+            Shape::Text(t) if t.galley.job.text == save_text => Some(t.pos.y),
+            _ => None,
+        })
+        .expect("保存按钮应上屏");
+    let delete_y = output
+        .shapes
+        .iter()
+        .find_map(|cl| match &cl.shape {
+            Shape::Text(t) if t.galley.job.text == "删除课表" => Some(t.pos.y),
+            _ => None,
+        })
+        .expect("删除按钮应上屏");
+    assert!(save_y < delete_y, "保存按钮应排在删除按钮上方");
 }

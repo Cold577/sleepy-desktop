@@ -13964,6 +13964,9 @@ mod app_closeout_edit_toast {
         app.open_edit_table(id);
         app.edit_editor_state.mode =
             sleepy_app::screens::manage::edit_table::TimeSlotEditorMode::Auto;
+        // 节次卡默认收起, 本例要点字段必须先展开才能上屏(EditTableScreen.kt
+        // 节次卡 timeSlotsExpanded, 与折叠态无关的拒收 Toast 行为本身)。
+        app.edit_editor_state.slots_expanded = true;
         let c = egui::Context::default();
         install_fonts(&c);
         paint_edit(&c, &mut app, Vec::new());
