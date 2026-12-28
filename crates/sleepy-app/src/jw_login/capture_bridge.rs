@@ -15,6 +15,7 @@
 use super::parsers_wiring::{parse_html_static, ParseStaticError};
 use super::protocol_detect::detect_protocol;
 use crate::host::jw_wisedu::WiseduCapture;
+use sleepy_core::format::kotlin_is_blank;
 use sleepy_jw::course::Course;
 use sleepy_jw::registry::ParserAttempt;
 
@@ -66,15 +67,19 @@ impl From<ParseStaticError> for CaptureBridgeError {
     }
 }
 
-/// 基线协议判定段 (:1121-1124): `sch.type` 优先, 为空才落
-/// `detectProtocol(html, url)`。`current_url` 由调用方传入导航态的
+/// 基线协议判定段 (`JwImportActivity.kt:1119-1122`): `rawType =
+/// sch.type`, `effectiveType = rawType?.takeIf { it.isNotBlank() } ?:
+/// detectProtocol(html, url)`。`isNotBlank` 按 Kotlin 语义全字符
+/// 空白判定 (`kotlin_is_blank`), 不是单纯判空串 — 纯空白
+/// `school.ty`(如单个空格)安卓同样落 `detectProtocol` 兜底, 本函数
+/// 对齐该判据, 不得仅查 `is_empty`。`current_url` 由调用方传入导航态的
 /// 当前 URL (对位安卓同一帧内可读的 WebView 当前地址)。
 pub fn resolve_protocol_type(capture: &WiseduCapture, current_url: &str) -> Option<String> {
     capture
         .school
         .ty
         .clone()
-        .filter(|ty| !ty.is_empty())
+        .filter(|ty| !kotlin_is_blank(ty))
         .or_else(|| detect_protocol(&capture.data, Some(current_url)))
 }
 
@@ -136,6 +141,37 @@ mod tests {
             "https://jw.example.edu.cn/jsxsd/framework/xsMain.jsp",
         );
         assert_eq!(ty.as_deref(), Some("qz"));
+    }
+
+    #[test]
+    fn whitespace_only_school_type_falls_back_like_blank() {
+        // 基线 isNotBlank() 全字符空白判定, 单个空格同样落 detectProtocol,
+        // 不是只查 school.ty 是否为空串(size==0)。
+        let capture = capture_with(Some(" "), "<html></html>");
+        let ty = resolve_protocol_type(
+            &capture,
+            "https://jw.example.edu.cn/jsxsd/framework/xsMain.jsp",
+        );
+        assert_eq!(ty.as_deref(), Some("qz"));
+    }
+
+    #[test]
+    fn classic_eams_school_type_wins_over_chaoxing_html_feature() {
+        // 本批点名场景: school.type 为 classic_eams 时即便 HTML 内容特征
+        // 命中超星(chaoxing), 仍应直用 classic_eams, 不落内容判定。
+        let html = "<html><body>Powered by ChaoXing 综合教务</body></html>";
+        // 先验证：若不给 school.type, 内容判定本会命中 chaoxing —
+        // 否则本用例无法证明"类型优先"真的覆盖了内容判定结果。
+        assert_eq!(
+            resolve_protocol_type(
+                &capture_with(None, html),
+                "https://eamis.nankai.edu.cn/eams/login"
+            ),
+            Some("chaoxing".to_string())
+        );
+        let capture = capture_with(Some("classic_eams"), html);
+        let ty = resolve_protocol_type(&capture, "https://eamis.nankai.edu.cn/eams/login");
+        assert_eq!(ty.as_deref(), Some("classic_eams"));
     }
 
     #[test]
