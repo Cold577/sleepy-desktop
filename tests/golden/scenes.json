@@ -270,6 +270,21 @@
       "fixture": "golden"
     },
     {
+      "id": "sg_interaction_dialog",
+      "batch": "jw-sg-asset",
+      "enabled": true,
+      "kind": "component",
+      "themes": ["classic_light", "classic_dark"],
+      "components": [
+        "sg_interaction_dialog_alert",
+        "sg_interaction_dialog_prompt",
+        "sg_interaction_dialog_selection"
+      ],
+      "width": 480,
+      "height": 560,
+      "fixture": "golden"
+    },
+    {
       "id": "components",
       "batch": "B03",
       "enabled": true,

@@ -306,8 +306,8 @@ fn scene_source_groups_p1_disabled_and_p0_count_matches() {
     }
     let total = golden_targets().len();
     assert_eq!(
-        total, 216,
-        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 组件16(含导入按钮空闲/抓取中两态×四主题) + 选择器8 + 课表头变体4 + 课表头无日期8(单栏/双栏×四主题) + 分段切换器4 + 下拉组件8 + 小组件编辑页2 + 设置子页18(G13H/B06: 六路由×三主题) + 周视图整页8(G13H/B06: 两宽度×四主题)"
+        total, 222,
+        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 组件16(含导入按钮空闲/抓取中两态×四主题) + 选择器8 + 课表头变体4 + 课表头无日期8(单栏/双栏×四主题) + 分段切换器4 + 下拉组件8 + 小组件编辑页2 + 设置子页18(G13H/B06: 六路由×三主题) + 周视图整页8(G13H/B06: 两宽度×四主题) + 教务脚本弹窗6(jw-sg-asset 批次2: 提示/输入/单选三场景×经典明暗两主题, 画法与经典/液态玻璃主题无关不拍 glass 两态)"
     );
     // Cards / 导入预览 / 设置子页 P1 未接线, 不得出现在目标 id。
     for t in golden_targets() {
@@ -598,6 +598,63 @@ fn widget_edit_has_light_and_dark_scenes() {
         BTreeSet::from([
             ("component/widget_edit/classic_light.png", 480, 760),
             ("component/widget_edit/classic_dark.png", 480, 760),
+        ])
+    );
+}
+
+#[test]
+fn sg_interaction_dialog_has_three_scenes_in_light_and_dark() {
+    // jw-sg-asset 批次2: 教务脚本弹窗提示框/输入框/单选列表三场景, 画法与
+    // UiStyle/glass 无关(`show_sg_interaction_dialog` 不接收该参数), 故同
+    // widget_edit 先例只拍经典明暗两态, 不拍 glass 两态。
+    use targets::ComponentFamily;
+    let scenes: BTreeSet<_> = golden_targets()
+        .into_iter()
+        .filter(|target| {
+            matches!(
+                target.component_family,
+                Some(
+                    ComponentFamily::JwSgAlertDialog
+                        | ComponentFamily::JwSgPromptDialog
+                        | ComponentFamily::JwSgSelectionDialog
+                )
+            )
+        })
+        .map(|target| (target.id, target.width, target.height))
+        .collect();
+    assert_eq!(
+        scenes,
+        BTreeSet::from([
+            (
+                "component/sg_interaction_dialog_alert/classic_light.png",
+                480,
+                560
+            ),
+            (
+                "component/sg_interaction_dialog_alert/classic_dark.png",
+                480,
+                560
+            ),
+            (
+                "component/sg_interaction_dialog_prompt/classic_light.png",
+                480,
+                560
+            ),
+            (
+                "component/sg_interaction_dialog_prompt/classic_dark.png",
+                480,
+                560
+            ),
+            (
+                "component/sg_interaction_dialog_selection/classic_light.png",
+                480,
+                560
+            ),
+            (
+                "component/sg_interaction_dialog_selection/classic_dark.png",
+                480,
+                560
+            ),
         ])
     );
 }

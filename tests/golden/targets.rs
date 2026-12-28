@@ -94,6 +94,19 @@ pub enum ComponentFamily {
     /// M-071 批次 0: 登录子页「导入此页」入口, 抓取进行中态(按钮置灰,
     /// 文案换 `jw_fetching`)。
     JwImportCaptureBarCapturing,
+    /// jw-sg-asset 批次 2: 教务脚本弹窗提示框(`show_sg_interaction_dialog`
+    /// `Kind::Alert` 分支)。`show_sg_interaction_dialog` 不接收 `UiStyle`/
+    /// glass 参数, 画法与经典/液态玻璃主题无关, 故只拍 classic_light/
+    /// classic_dark 两态(同 `WidgetEdit` 先例), 不拍 glass 两态。
+    JwSgAlertDialog,
+    /// jw-sg-asset 批次 2: 教务脚本弹窗输入框(`Kind::Prompt`), 夹具带一条
+    /// 校验失败错误文案(`error_visible = true`)。主题画法与 `JwSgAlertDialog`
+    /// 同理只拍经典明暗两态。
+    JwSgPromptDialog,
+    /// jw-sg-asset 批次 2: 教务脚本弹窗单选列表(`Kind::Selection`), 夹具
+    /// 三候选且 `default_selected_index = Some(1)`(选中第二项)。主题画法
+    /// 同理只拍经典明暗两态。
+    JwSgSelectionDialog,
 }
 
 impl ComponentFamily {
@@ -104,6 +117,9 @@ impl ComponentFamily {
             ComponentFamily::WidgetEdit => "widget_edit",
             ComponentFamily::JwImportCaptureBarIdle => "jw_import_capture_bar_idle",
             ComponentFamily::JwImportCaptureBarCapturing => "jw_import_capture_bar_capturing",
+            ComponentFamily::JwSgAlertDialog => "sg_interaction_dialog_alert",
+            ComponentFamily::JwSgPromptDialog => "sg_interaction_dialog_prompt",
+            ComponentFamily::JwSgSelectionDialog => "sg_interaction_dialog_selection",
         }
     }
 }
@@ -804,6 +820,9 @@ fn component_family_from_id(id: &str) -> ComponentFamily {
         "widget_edit" => ComponentFamily::WidgetEdit,
         "jw_import_capture_bar_idle" => ComponentFamily::JwImportCaptureBarIdle,
         "jw_import_capture_bar_capturing" => ComponentFamily::JwImportCaptureBarCapturing,
+        "sg_interaction_dialog_alert" => ComponentFamily::JwSgAlertDialog,
+        "sg_interaction_dialog_prompt" => ComponentFamily::JwSgPromptDialog,
+        "sg_interaction_dialog_selection" => ComponentFamily::JwSgSelectionDialog,
         other => panic!("scenes.json 未知 component: {other}"),
     }
 }
@@ -1022,6 +1041,9 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
     if matches!(
         target.component_family,
         Some(ComponentFamily::JwImportCaptureBarCapturing)
+            | Some(ComponentFamily::JwSgAlertDialog)
+            | Some(ComponentFamily::JwSgPromptDialog)
+            | Some(ComponentFamily::JwSgSelectionDialog)
     ) {
         let mut warmup_input = final_input.clone();
         // jw-capture-behavior 批续: `show_import_message` 的 `egui::Area`
@@ -1038,6 +1060,14 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
         // Area 记下 `last_became_visible_at`, 最终帧跳到 t=1.0(远超过
         // 0.2s), 让 Area 落在淡入结束后的稳定不透明度, 不改动生产界面
         // 的动画逻辑本身, 只改测试夹具喂给 egui 的时间。
+        //
+        // jw-sg-asset 批次 2 续: `show_sg_interaction_dialog` 同样用
+        // `egui::Area`(`.anchor(Align2::CENTER_CENTER, ..)`, 未关闭
+        // 默认 `fade_in`), 首帧还要靠 `AreaState.size` 记忆才能在 `anchor`
+        // 分支算出居中位置(area.rs:516-551, 首帧 `size` 为 `None` 时会强制
+        // `sizing_pass = true` 且整帧 `invisible()`), 两点都与
+        // `jw_import_capture_bar_capturing` 同理, 故三个弹窗场景并入同一套
+        // 热身帧 + 钉死时间处理, 不单独另写一套。
         warmup_input.time = Some(0.0);
         final_input.time = Some(1.0);
         let mut warmup = ctx.run_ui(warmup_input, |ui| {
@@ -1045,7 +1075,9 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
                 ui,
                 &scheme2,
                 ui_style,
-                ComponentFamily::JwImportCaptureBarCapturing,
+                target
+                    .component_family
+                    .expect("热身分支只匹配携带 component_family 的目标"),
                 w,
                 h,
             );
@@ -1399,6 +1431,62 @@ fn paint_picker_frame(
 /// 主题映射: classic → Classic 容器形态; glass → LiquidGlass 容器形态
 /// (SettingsStyle::resolve(liquid_glass, glass_host_present=true), 与 picker 场景
 /// 同口径把 glass 主题视为 glass_host_present=true)。
+
+/// jw-sg-asset 批次 2 夹具: 教务脚本弹窗提示框(`Kind::Alert`), 合成请求
+/// 不对应任何真实抓包存档, 只核验布局分支与动作编码(同模块内 `#[cfg(test)]`
+/// 的既有合成样本口径)。
+fn sg_dialog_alert_request() -> sleepy_jw::parsers::sg_bridge::interaction::InteractionRequest {
+    use sleepy_jw::parsers::sg_bridge::interaction::{InteractionRequest, Kind};
+    InteractionRequest {
+        session_id: "golden".to_string(),
+        id: 1,
+        kind: Kind::Alert,
+        title: "提示".to_string(),
+        content: "即将结束当前登录会话, 未提交的内容不会保存。".to_string(),
+        confirm_text: String::new(),
+        tip: String::new(),
+        default_text: String::new(),
+        items: Vec::new(),
+        default_selected_index: None,
+    }
+}
+
+/// jw-sg-asset 批次 2 夹具: 教务脚本弹窗输入框(`Kind::Prompt`); 画面场景
+/// 额外在 `SgDialogEditState` 上钉死一条校验失败错误文案(见调用方)。
+fn sg_dialog_prompt_request() -> sleepy_jw::parsers::sg_bridge::interaction::InteractionRequest {
+    use sleepy_jw::parsers::sg_bridge::interaction::{InteractionRequest, Kind};
+    InteractionRequest {
+        session_id: "golden".to_string(),
+        id: 2,
+        kind: Kind::Prompt,
+        title: "请输入学号".to_string(),
+        content: String::new(),
+        confirm_text: "提交".to_string(),
+        tip: "请输入学号后六位".to_string(),
+        default_text: "2021".to_string(),
+        items: Vec::new(),
+        default_selected_index: None,
+    }
+}
+
+/// jw-sg-asset 批次 2 夹具: 教务脚本弹窗单选列表(`Kind::Selection`), 三候选
+/// 且默认选中第二项(`default_selected_index = Some(1)`)。
+fn sg_dialog_selection_request() -> sleepy_jw::parsers::sg_bridge::interaction::InteractionRequest {
+    use sleepy_jw::parsers::sg_bridge::interaction::{InteractionRequest, Kind};
+    InteractionRequest {
+        session_id: "golden".to_string(),
+        id: 3,
+        kind: Kind::Selection,
+        title: "选择校区".to_string(),
+        content: String::new(),
+        confirm_text: String::new(),
+        tip: String::new(),
+        default_text: String::new(),
+        items: vec!["南区".to_string(), "北区".to_string(), "东区".to_string()],
+        default_selected_index: Some(1),
+    }
+}
+
 fn paint_component_frame(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -1492,6 +1580,40 @@ fn paint_component_frame(
                     scheme,
                     &sleepy_app::render::strings::resolve_string("jw_fetching"),
                 );
+            }
+            ComponentFamily::JwSgAlertDialog => {
+                use sleepy_app::render::sg_interaction_dialog::{
+                    show_sg_interaction_dialog, SgDialogEditState,
+                };
+                let request = sg_dialog_alert_request();
+                let mut state = SgDialogEditState::initial(&request);
+                let dialog_ctx = ui.ctx().clone();
+                let _ =
+                    show_sg_interaction_dialog(&dialog_ctx, scheme, &request, &mut state, "zh-CN");
+            }
+            ComponentFamily::JwSgPromptDialog => {
+                use sleepy_app::render::sg_interaction_dialog::{
+                    show_sg_interaction_dialog, SgDialogEditState,
+                };
+                let request = sg_dialog_prompt_request();
+                let mut state = SgDialogEditState::initial(&request);
+                // 夹具: 校验失败后的错误文案常驻可见(对位 :59-67
+                // handleAcknowledged false 分支写回的服务端错误)。
+                state.error_text = "学号格式不正确, 请输入 6 位数字".to_string();
+                state.error_visible = true;
+                let dialog_ctx = ui.ctx().clone();
+                let _ =
+                    show_sg_interaction_dialog(&dialog_ctx, scheme, &request, &mut state, "zh-CN");
+            }
+            ComponentFamily::JwSgSelectionDialog => {
+                use sleepy_app::render::sg_interaction_dialog::{
+                    show_sg_interaction_dialog, SgDialogEditState,
+                };
+                let request = sg_dialog_selection_request();
+                let mut state = SgDialogEditState::initial(&request);
+                let dialog_ctx = ui.ctx().clone();
+                let _ =
+                    show_sg_interaction_dialog(&dialog_ctx, scheme, &request, &mut state, "zh-CN");
             }
         }
     });
