@@ -279,7 +279,9 @@ enum Subpage {
     /// B00 预埋位: 作息表专属提醒整页, 真实实现与接线归 C07g, 当前无入口可达。
     #[allow(dead_code)]
     TableReminder,
-    /// B00 预埋位: 节假日与调休整页, 真实实现与接线归 C08a, 当前无入口可达。
+    /// 节假日与调休整页, 从「我的」以外的入口打开(无携带课表), 等价
+    /// android `initialTableId == null`。入口按钮留给后续批次接线,
+    /// 当前仍无入口可达。
     #[allow(dead_code)]
     Holiday,
     /// B00 预埋位: 自定义主题编辑器整页, 真实实现与接线归 C09e, 当前无入口可达。
@@ -294,9 +296,12 @@ enum Subpage {
     /// B00 预埋位: 小组件配置整页, 真实实现与接线归 H01, 当前无入口可达。
     #[allow(dead_code)]
     WidgetSettings,
-    /// B00 预埋位: 单表节假日子页, 真实实现与接线归 K01, 当前无入口可达。
+    /// 单表节假日子页 (安卓 `SleepyNavHost.kt:436-443`
+    /// `TableHoliday(tableId)`): 携带课表编号, 类型与
+    /// `ShellApp::pipeline::selected_table_id()` 一致。入口按钮留给
+    /// 后续批次接线, 当前仍无入口可达。
     #[allow(dead_code)]
-    TableHoliday,
+    TableHoliday(i64),
     /// B00 预埋位: 新建作息表整页, 真实实现与接线归 G01, 当前无入口可达。
     #[allow(dead_code)]
     CreatePeriodTable,
@@ -3726,14 +3731,16 @@ impl ShellApp {
                 }
                 Subpage::Export => route_seam::export::paint(self, ui, scheme),
                 Subpage::TableReminder => route_seam::table_reminder::paint(self, ui, scheme),
-                Subpage::Holiday => route_seam::holiday_page::paint(self, ui, scheme),
+                Subpage::Holiday => route_seam::holiday_page::paint(self, ui, scheme, settings_style),
                 Subpage::CustomThemeEditor => {
                     route_seam::custom_theme_editor::paint(self, ui, scheme)
                 }
                 Subpage::PeriodEdit => route_seam::period_edit::paint(self, ui, scheme),
                 Subpage::HeaderSettings => route_seam::header_settings::paint(self, ui, scheme),
                 Subpage::WidgetSettings => route_seam::widget_settings::paint(self, ui, scheme),
-                Subpage::TableHoliday => route_seam::table_holiday::paint(self, ui, scheme),
+                Subpage::TableHoliday(table_id) => {
+                    route_seam::table_holiday::paint(self, ui, scheme, settings_style, table_id)
+                }
                 Subpage::CreatePeriodTable => {
                     route_seam::create_period_table::paint(self, ui, scheme)
                 }
@@ -3852,7 +3859,9 @@ impl ShellApp {
             MineRoute::Reminder => {
                 route_seam::mine_reminder::paint(self, ui, scheme, settings_style)
             }
-            MineRoute::Holiday => route_seam::mine_holiday::paint(self, ui, scheme, settings_style),
+            MineRoute::Holiday => {
+                route_seam::mine_holiday::paint(self, ui, scheme, settings_style, None)
+            }
             MineRoute::Widget => route_seam::mine_widget::paint(self, ui, scheme, settings_style),
             MineRoute::General => route_seam::mine_general::paint(self, ui, scheme, settings_style),
             MineRoute::Backup => route_seam::mine_backup::paint(self, ui, scheme, settings_style),
@@ -5703,7 +5712,7 @@ fn subpage_title(page: Subpage) -> &'static str {
         Subpage::PeriodEdit => "作息表编辑",
         Subpage::HeaderSettings => "节次表头设置",
         Subpage::WidgetSettings => "小组件设置",
-        Subpage::TableHoliday => "节假日与调休",
+        Subpage::TableHoliday(_) => "节假日与调休",
         Subpage::CreatePeriodTable => "作息表",
         Subpage::JwWebViewLogin => "教务登录",
     }

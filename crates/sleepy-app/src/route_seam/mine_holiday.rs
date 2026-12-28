@@ -44,8 +44,17 @@ use sleepy_app::screens::mine::settings::layout::{group_corner_dp, SettingsStyle
 use sleepy_app::theme::palette::WakeUpColorScheme;
 use sleepy_core::prefs::holiday::TYPE_PUBLIC_HOLIDAY;
 
-fn year_id(ui: &egui::Ui) -> egui::Id {
-    ui.scope_id().with("holiday_settings_year")
+fn year_id(ui: &egui::Ui, page_key: Option<i64>) -> egui::Id {
+    ui.scope_id().with(("holiday_settings_year", page_key))
+}
+
+/// 页面当前显示课表 id 的暂存位: 仅本页自己的状态, 换表下拉只改这里,
+/// 不改全局 `pipeline.selected_table_id()`。以 `page_key`(打开时携带的
+/// `initial_table_id`)为 salt, 因此换一张课表重新打开本页
+/// (`page_key` 不同)时自然落到一个全新的 key, 不会残留上一次打开时
+/// 页内切换留下的状态。
+fn active_table_state_id(ui: &egui::Ui, page_key: Option<i64>) -> egui::Id {
+    ui.scope_id().with(("holiday_settings_active_table", page_key))
 }
 
 /// 映射卡展开集 id (:144-147 `remember(year, activeTableId)`): 换年/换表
@@ -57,8 +66,8 @@ fn transfer_expansion_id(ui: &egui::Ui, year: i32, active_table_id: Option<i64>)
 
 /// 批次F起: 日期管理组行点击/新增按钮产出的编辑目标暂存位; H 批起由本文件
 /// 接棒每帧调用 `paint_holiday_edit_dialog` 消费并处理 Save/Delete/Cancel。
-fn editing_target_id(ui: &egui::Ui) -> egui::Id {
-    ui.scope_id().with("holiday_settings_editing_target")
+fn editing_target_id(ui: &egui::Ui, page_key: Option<i64>) -> egui::Id {
+    ui.scope_id().with(("holiday_settings_editing_target", page_key))
 }
 
 /// 卡片外框 (SettingsLayout.groupShape)。
@@ -179,20 +188,16 @@ fn paint_data_source_card(
 
 /// 调休说明卡 (:352-391): 标题 + 副标题(按是否有活跃课表二选一) + 正文 +
 /// 课表切换下拉(仅 activeTableId!=null && tables.size>1 时出现, :379)。
+/// `active_table_id` 是本页自己当前显示的课表(不是全局选中课表); 下拉
+/// 选中只把新值返回给调用方落到页面自己的暂存位, 不改全局选中课表。
 fn paint_makeup_info_card(
-    app: &mut ShellApp,
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     settings_style: SettingsStyle,
     string: &impl Fn(&str) -> String,
-) {
-    let tables: Vec<(i64, String)> = app
-        .pipeline
-        .tables()
-        .iter()
-        .map(|t| (t.id, t.name.clone()))
-        .collect();
-    let active_table_id = app.pipeline.selected_table_id();
+    tables: &[(i64, String)],
+    active_table_id: Option<i64>,
+) -> Option<i64> {
     let show_dropdown = active_table_id.is_some() && tables.len() > 1;
     let subtitle_key = if active_table_id.is_none() {
         "holiday_makeup_no_table"
@@ -217,11 +222,11 @@ fn paint_makeup_info_card(
                 );
                 if show_dropdown {
                     ui.add_space(4.0);
-                    let current = active_table_name(&tables, active_table_id);
+                    let current = active_table_name(tables, active_table_id);
                     egui::ComboBox::from_id_salt("holiday_table_switch")
                         .selected_text(current.unwrap_or_default())
                         .show_ui(ui, |ui| {
-                            for (id, name) in &tables {
+                            for (id, name) in tables {
                                 let chosen = active_table_id == Some(*id);
                                 if ui.selectable_label(chosen, name).clicked() {
                                     select = Some(*id);
@@ -231,10 +236,7 @@ fn paint_makeup_info_card(
                 }
             });
         });
-    if let Some(id) = select {
-        let now = app.data_now();
-        app.pipeline.select_table(&mut app.repo, id, now);
-    }
+    select
 }
 
 pub(crate) fn paint(
@@ -242,11 +244,12 @@ pub(crate) fn paint(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     settings_style: SettingsStyle,
+    initial_table_id: Option<i64>,
 ) {
     let locale = app.repo.prefs().get_language();
     let string = |key: &str| resolve_string_locale(key, &locale);
     let default_year = app.data_now().date().year();
-    let year_id = year_id(ui);
+    let year_id = year_id(ui, initial_table_id);
     let mut year = ui
         .ctx()
         .data(|d| d.get_temp::<i32>(year_id))
@@ -277,7 +280,25 @@ pub(crate) fn paint(
     }
 
     ui.add_space(CARD_GAP_DP);
-    paint_makeup_info_card(app, ui, scheme, settings_style, &string);
+    let table_state_id = active_table_state_id(ui, initial_table_id);
+    let global_active_table_id = app.pipeline.selected_table_id();
+    let mut active_table_id = ui
+        .ctx()
+        .data(|d| d.get_temp::<Option<i64>>(table_state_id))
+        .unwrap_or_else(|| initial_table_id.or(global_active_table_id));
+    let tables: Vec<(i64, String)> = app
+        .pipeline
+        .tables()
+        .iter()
+        .map(|t| (t.id, t.name.clone()))
+        .collect();
+    if let Some(picked) =
+        paint_makeup_info_card(ui, scheme, settings_style, &string, &tables, active_table_id)
+    {
+        // 页内切换课表 (:118 `initialTableId ?: tableId` 消费点之一): 只改
+        // 本页自己的暂存位, 不调 `pipeline.select_table`, 不改全局选中课表。
+        active_table_id = Some(picked);
+    }
 
     // parity100 批次E/F(plan_HOLIDAY_DATA.md): 放假日段映射卡 (:386-411 起卡,
     // :634-708 HolidayTransferCard) 与日期管理组 (:413-455)。`merged` 就地重
@@ -285,7 +306,6 @@ pub(crate) fn paint(
     // `expandedGroups` 展开集(:144-147 换年/换表重置), 不以 holidaySegments
     // 是否为空为条件——安卓 :413 的日期管理组是 `merged != null` 下的平级块,
     // 与 :398 的 `if (holidaySegments.isNotEmpty())` 互不嵌套。
-    let active_table_id = app.pipeline.selected_table_id();
     let overrides = app.repo.prefs_mut().get_holiday_ranges();
     let user_range_ids: HashSet<String> = overrides.iter().map(|r| r.id.clone()).collect();
     let merged = sleepy_core::prefs::holiday::merge_segments(&entries, &overrides);
@@ -349,7 +369,7 @@ pub(crate) fn paint(
         &merged.active,
         &user_range_ids,
     );
-    let editing_id = editing_target_id(ui);
+    let editing_id = editing_target_id(ui, initial_table_id);
     if let Some(target) = editing {
         // `Option<EditingTarget>` 作为 temp 存值类型(而非裸 `EditingTarget`):
         // `HolidayRange` 含 `NaiveDate` 无 `Default`, 借 `Option<T>: Default`
@@ -428,4 +448,6 @@ pub(crate) fn paint(
     ui.ctx()
         .data_mut(|d| d.insert_temp(expansion_id, expansion));
     ui.ctx().data_mut(|d| d.insert_temp(year_id, year));
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(table_state_id, active_table_id));
 }

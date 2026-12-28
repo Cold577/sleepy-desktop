@@ -1,10 +1,17 @@
-//! B00 路由接缝预埋: `Subpage::TableHoliday` 占位实现。
-//! 安卓 SleepyNavHost.kt:436-443 `TableHoliday(tableId)` → HolidaySettingsScreen
-//! (带初始表 id), 桌面等价页归 K01, 本批只预埋变体与分派点, 无入口可达。
+//! `Subpage::TableHoliday(table_id)` 分派点: 复用 `mine_holiday` 的共用
+//! 页面主体, 携带打开时的课表编号 (对位安卓 `SleepyNavHost.kt:436-443`
+//! `TableHoliday(tableId)` → `HolidaySettingsScreen(initialTableId)`)。
+//! 入口按钮接线留给后续批次。
 use crate::ShellApp;
 use sleepy_app::theme::palette::WakeUpColorScheme;
+use sleepy_app::screens::mine::settings::layout::SettingsStyle;
 
-#[allow(unused_variables)]
-pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
-    ui.label("TableHoliday: 待实现 (K01)");
+pub(crate) fn paint(
+    app: &mut ShellApp,
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    settings_style: SettingsStyle,
+    table_id: i64,
+) {
+    super::mine_holiday::paint(app, ui, scheme, settings_style, Some(table_id));
 }

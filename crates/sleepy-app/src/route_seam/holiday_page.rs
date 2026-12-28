@@ -1,10 +1,15 @@
-//! B00 路由接缝预埋: `Subpage::Holiday` 占位实现。
-//! 本批次(B00)只预埋枚举变体与分派点, 当前无任何入口可以 push 到
-//! 这个 Subpage, 真实实现与入口接线留给 C08a。
+//! `Subpage::Holiday` 分派点: 复用 `mine_holiday` 的共用页面主体,
+//! 不携带初始课表 (对位 android `initialTableId == null`), 页内以
+//! 当前选中课表为准。入口按钮接线留给后续批次。
 use crate::ShellApp;
 use sleepy_app::theme::palette::WakeUpColorScheme;
+use sleepy_app::screens::mine::settings::layout::SettingsStyle;
 
-#[allow(unused_variables)]
-pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
-    ui.label("Holiday: 待实现 (C08a)");
+pub(crate) fn paint(
+    app: &mut ShellApp,
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    settings_style: SettingsStyle,
+) {
+    super::mine_holiday::paint(app, ui, scheme, settings_style, None);
 }
