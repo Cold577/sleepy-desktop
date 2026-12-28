@@ -18,6 +18,7 @@ pub mod diagnostics;
 pub mod frames;
 pub mod host_wiring;
 pub mod open_request;
+pub mod outcome;
 pub mod parsers_wiring;
 pub mod protocol_detect;
 pub mod runtime;
