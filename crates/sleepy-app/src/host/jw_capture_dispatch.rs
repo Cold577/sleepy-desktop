@@ -45,6 +45,18 @@
 //! 落回 Frame。shsmu 分支回传数据缺 `semesterStartDate`/
 //! `semesterStartBasis` 的已知缺口见 `parsers::json_school_capture`
 //! 模块头, 不在本接线范围内补齐。
+//!
+//! `CaptureRoute::Nuit`/`Kust`/`Yethan`/`Whut` 各自单类型固定脚本(对应
+//! 安卓 `JwWebViewLoginScreen.kt` 内 `NUIT_FETCH_JS`/`KUST_FETCH_JS`/
+//! `YETHAN_FETCH_JS`/`WHUT_FETCH_JS`), 脚本来自 `parsers::nuit_capture`/
+//! `parsers::kust_capture`/`parsers::yethan_capture`/`parsers::whut_capture`
+//! 的 `script_for`, 均已是 `'static` 常量, 直接进 `script_template_for_route`
+//! 的表(与 `ChaoxingShare`/`Neu` 等六个路由同一做法)。本批
+//! (jw-tail-scripts 第二步)落地, 命中时不再落回 Frame。四校脚本回传的
+//! `data` 均可直接喂给既有解析器, 无需宿主另外补数据(yethan 的
+//! `ytoken` 在 WebView JS 上下文内读 `document.cookie`/`localStorage`,
+//! whut 的 `sleepyWhutSectionMap` 就地写进同一个回传对象, 均不涉及额外
+//! 桥接方法)。
 
 use sleepy_jw::jw_capture_router::CaptureRoute;
 
@@ -60,6 +72,10 @@ pub fn script_template_for_route(route: CaptureRoute) -> Option<&'static str> {
         CaptureRoute::Wisedu => Some(sleepy_jw::parsers::wisedu::FETCH_JS),
         CaptureRoute::CfNew => Some(sleepy_jw::parsers::cf_new::FETCH_JS),
         CaptureRoute::Ustc => sleepy_jw::parsers::ustc_capture::script_for(Some("ustc")),
+        CaptureRoute::Nuit => sleepy_jw::parsers::nuit_capture::script_for(Some("nuit")),
+        CaptureRoute::Kust => sleepy_jw::parsers::kust_capture::script_for(Some("kust")),
+        CaptureRoute::Yethan => sleepy_jw::parsers::yethan_capture::script_for(Some("yethan")),
+        CaptureRoute::Whut => sleepy_jw::parsers::whut_capture::script_for(Some("whut")),
         _ => None,
     }
 }
@@ -262,12 +278,58 @@ mod tests {
 
     #[test]
     fn protocols_without_desktop_script_fall_back_to_frame() {
-        for ty in [
-            "sues", "nuit", "kust", "yethan", "whut", "boya_pp", "qz_app", "bjtu",
-        ] {
+        for ty in ["sues", "boya_pp", "qz_app", "bjtu"] {
             let d = dispatch_capture(Some(ty), "https://x.example", false, "");
             assert_eq!(d, CaptureDispatch::Frame, "type={ty}");
         }
+    }
+
+    #[test]
+    fn nuit_dispatches_script() {
+        let d = dispatch_capture(Some("nuit"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::nuit_capture::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn kust_dispatches_script() {
+        let d = dispatch_capture(Some("kust"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::kust_capture::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn yethan_dispatches_script() {
+        let d = dispatch_capture(Some("yethan"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::yethan_capture::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn whut_dispatches_script() {
+        let d = dispatch_capture(Some("whut"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::whut_capture::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
     }
 
     #[test]
