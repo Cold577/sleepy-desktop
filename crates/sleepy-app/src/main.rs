@@ -12115,6 +12115,19 @@ mod host_import_preview_wiring {
         }
     }
 
+    /// 等待后台线程把重绘回调标志置真；5 秒截止，每次 sleep 1 毫秒，
+    /// 超时才断言失败。失败文案由调用方传入。
+    fn wait_for_repaint_flag(flag: &std::sync::Arc<std::sync::atomic::AtomicBool>, msg: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if flag.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "{}", msg);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     #[test]
     fn file_row_valid_selection_enters_preview() {
         let mut app = import_app();
@@ -12218,21 +12231,20 @@ mod host_import_preview_wiring {
         });
         app.open_import_file_picker(&ctx);
         drain_file_pick_until_done(&mut app);
-        assert!(
-            repainted.load(std::sync::atomic::Ordering::SeqCst),
-            "选中文件后应请求重绘"
-        );
+        wait_for_repaint_flag(&repainted, "选中文件后应请求重绘");
         let _ = std::fs::remove_file(&path);
 
         app.push_import_entry(false);
         app.import_file_picker = std::sync::Arc::new(FakeFilePicker(std::sync::Mutex::new(None)));
-        repainted.store(false, std::sync::atomic::Ordering::SeqCst);
-        app.open_import_file_picker(&ctx);
+        let ctx2 = egui::Context::default();
+        let repainted2 = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag2 = repainted2.clone();
+        ctx2.set_request_repaint_callback(move |_info| {
+            flag2.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        app.open_import_file_picker(&ctx2);
         drain_file_pick_until_done(&mut app);
-        assert!(
-            repainted.load(std::sync::atomic::Ordering::SeqCst),
-            "取消选择后也应请求重绘"
-        );
+        wait_for_repaint_flag(&repainted2, "取消选择后也应请求重绘");
     }
 
     #[test]
