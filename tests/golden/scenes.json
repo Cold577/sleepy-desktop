@@ -284,7 +284,9 @@
         "expandable_card",
         "subpage_shell",
         "jw_import_capture_bar_idle",
-        "jw_import_capture_bar_capturing"
+        "jw_import_capture_bar_capturing",
+        "jw_glass_toolbar_collapsed",
+        "jw_glass_toolbar_expanded"
       ],
       "width": 480,
       "height": 320,
