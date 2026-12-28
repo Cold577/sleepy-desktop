@@ -371,7 +371,7 @@ pub fn show_course_editor(
         } else {
             corner_radius(ShapeToken::Large)
         };
-        egui::Frame::new()
+        let card_frame = egui::Frame::new()
             .corner_radius(card_corner)
             .fill(fill_color)
             .inner_margin(egui::Margin::same(14))
@@ -895,6 +895,15 @@ pub fn show_course_editor(
                     styled_label(ui, issue, TypeToken::LabelSmall, scheme.error);
                 }
             });
+        // 落地滚动(安卓 :472-486 animateScrollToItem, 对齐列表顶部): 卡片刚
+        // 展开的第一帧高度可能还没稳定, 所以用卡片外框 Frame 的响应矩形(整张
+        // 卡的顶边位置), 不依赖卡内内容高度; 滚一次就清空, 不会被新增时段
+        // 再次触发(land() 只在命中新卡时才写入这个字段)。
+        if editor.pending_scroll_block_id == Some(id) {
+            ui.scroll_to_rect(card_frame.response.rect, Some(egui::Align::TOP));
+            ui.ctx().request_repaint();
+            editor.pending_scroll_block_id = None;
+        }
         ui.add_space(12.0);
     }
     let _ = ids;

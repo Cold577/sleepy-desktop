@@ -1224,3 +1224,241 @@ fn detail_summary_stays_within_two_lines_with_long_teacher_and_room() {
         "老师和地点都很长时, 详情摘要不应超过两行: {detail_rows:?}"
     );
 }
+
+// ---- 打开编辑页滚到目标时段卡(render/edit_paint.rs: land() 登记的
+// pending_scroll_block_id, 安卓 AddCourseScreen.kt:472-486 animateScrollToItem) ----
+
+/// 挑出时段卡外框 Frame 画的背景矩形: 圆角 Large(16, 经典主题)、底色
+/// surface_container_high(无校验错误时), 且明显比按钮/色块高得多; 按
+/// 顶边排序, 对应卡在列表里的先后顺序。
+fn block_card_rects(
+    out: &egui::FullOutput,
+    surface_container_high: egui::Color32,
+) -> Vec<egui::Rect> {
+    let mut rects: Vec<egui::Rect> = out
+        .shapes
+        .iter()
+        .filter_map(|cl| match &cl.shape {
+            Shape::Rect(r)
+                if r.fill == surface_container_high
+                    && r.corner_radius.nw == 16
+                    && r.rect.height() > 100.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    rects.sort_by(|a, b| a.top().partial_cmp(&b.top()).unwrap());
+    rects
+}
+
+fn three_block_editor_landing_on_third(scheme_id: i64) -> (CourseEditor, i32, i32) {
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    ed.blocks[0].expanded = false;
+    let mut second = ed.blocks[0].clone();
+    second.id = ed.blocks[0].id + 1;
+    second.expanded = false;
+    let mut third = ed.blocks[0].clone();
+    third.id = ed.blocks[0].id + 2;
+    third.source_ids = vec![scheme_id];
+    third.expanded = false; // land() 会把命中的落地卡重新展开。
+    ed.blocks.push(second);
+    ed.blocks.push(third);
+    ed.editing_course = Some(Course {
+        id: scheme_id,
+        ..Course::default()
+    });
+    ed.land();
+    let target_id = ed.blocks[2].id;
+    let first_id = ed.blocks[0].id;
+    (ed, target_id, first_id)
+}
+
+#[test]
+fn opening_editor_scrolls_target_block_to_top() {
+    let c = ctx();
+    c.all_styles_mut(|style| style.animation_time = 0.0);
+    let scheme = light_scheme();
+    let (mut ed, target_id, _first_id) = three_block_editor_landing_on_third(999);
+    assert_eq!(
+        ed.pending_scroll_block_id,
+        Some(target_id),
+        "land() 命中新落地卡应登记待滚动"
+    );
+    assert!(ed.blocks[2].expanded, "落地卡应展开");
+
+    let base = RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(600.0, 400.0),
+        )),
+        ..Default::default()
+    };
+    let mut rects = Vec::new();
+    // 空画几帧, 给 scroll_to_rect 的滚动动画(默认 0.1-0.3s)足够的时间走完;
+    // 显式推进 time, 不依赖真实墙钟速度。
+    for frame in 0..8 {
+        let input = RawInput {
+            time: Some(frame as f64 * 0.1),
+            predicted_dt: 0.1,
+            ..base.clone()
+        };
+        let mut out = c.run_ui(input, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    show_course_editor(
+                        ui,
+                        &scheme,
+                        &mut ed,
+                        true,
+                        false,
+                        "",
+                        DEFAULT_TIME_JSON,
+                        16,
+                        false,
+                    );
+                });
+        });
+        out.textures_delta.clear();
+        rects = block_card_rects(&out, scheme.surface_container_high);
+    }
+    assert_eq!(rects.len(), 3, "应画出三张时段卡: {rects:?}");
+    let third_top = rects[2].top();
+    let scrolled_to_bottom = (rects[2].bottom() - 400.0).abs() <= 2.0;
+    assert!(
+        third_top.abs() <= 2.0 || scrolled_to_bottom,
+        "第三张卡顶边应贴视口顶部(误差2以内), 或内容不够长时滚到底: top={third_top} rects={rects:?}"
+    );
+    assert_eq!(
+        ed.pending_scroll_block_id, None,
+        "滚过一次后应清空待滚动字段, 不会反复触发"
+    );
+}
+
+#[test]
+fn manual_scroll_after_landing_is_not_pulled_back() {
+    let c = ctx();
+    c.all_styles_mut(|style| style.animation_time = 0.0);
+    let scheme = light_scheme();
+    let (mut ed, _target_id, _first_id) = three_block_editor_landing_on_third(888);
+
+    let base = RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(600.0, 400.0),
+        )),
+        ..Default::default()
+    };
+    let paint = |c: &Context, ed: &mut CourseEditor, input: RawInput| -> egui::FullOutput {
+        let mut out = c.run_ui(input, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    show_course_editor(
+                        ui,
+                        &scheme,
+                        ed,
+                        true,
+                        false,
+                        "",
+                        DEFAULT_TIME_JSON,
+                        16,
+                        false,
+                    );
+                });
+        });
+        out.textures_delta.clear();
+        out
+    };
+    // 落地滚动走完(清空 pending_scroll_block_id)。
+    for frame in 0..8 {
+        paint(
+            &c,
+            &mut ed,
+            RawInput {
+                time: Some(frame as f64 * 0.1),
+                predicted_dt: 0.1,
+                ..base.clone()
+            },
+        );
+    }
+    assert_eq!(ed.pending_scroll_block_id, None, "落地滚动应已走完并清空");
+
+    // 用户手动把列表滚回顶部(鼠标滚轮, 正值表示内容往下移、显示更早的内容)。
+    let hover = egui::pos2(300.0, 200.0);
+    let scroll_input = RawInput {
+        time: Some(0.9),
+        predicted_dt: 0.1,
+        events: vec![
+            Event::PointerMoved(hover),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 2000.0),
+                phase: egui::TouchPhase::Move,
+            },
+        ],
+        ..base.clone()
+    };
+    let out = paint(&c, &mut ed, scroll_input);
+    let after_scroll_top = block_card_rects(&out, scheme.surface_container_high)[2].top();
+
+    // 再空画几帧: 不应再被拉回视口顶部, pending 已清空, 不会重新触发滚动。
+    let mut last_top = after_scroll_top;
+    for frame in 10..14 {
+        let out = paint(
+            &c,
+            &mut ed,
+            RawInput {
+                time: Some(frame as f64 * 0.1),
+                predicted_dt: 0.1,
+                ..base.clone()
+            },
+        );
+        last_top = block_card_rects(&out, scheme.surface_container_high)[2].top();
+    }
+    assert!(
+        (last_top - after_scroll_top).abs() <= 2.0,
+        "手动滚开后不应再被拉回去: after_scroll={after_scroll_top} later={last_top}"
+    );
+    assert_eq!(ed.pending_scroll_block_id, None);
+}
+
+#[test]
+fn new_course_has_no_pending_scroll_and_offset_stays_zero() {
+    let c = ctx();
+    c.all_styles_mut(|style| style.animation_time = 0.0);
+    let scheme = light_scheme();
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    ed.land();
+    assert_eq!(
+        ed.pending_scroll_block_id, None,
+        "新建课程没有落地目标(下标<0), 不登记待滚动"
+    );
+
+    let mut out = c.run_ui(base_input(), |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                show_course_editor(
+                    ui,
+                    &scheme,
+                    &mut ed,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    16,
+                    false,
+                );
+            });
+    });
+    out.textures_delta.clear();
+    let rects = block_card_rects(&out, scheme.surface_container_high);
+    assert_eq!(rects.len(), 1, "新建课程只有一张默认时段卡: {rects:?}");
+    assert!(
+        rects[0].top().abs() <= 2.0,
+        "新建课程未发生任何滚动, 唯一一张卡应仍在视口顶部附近: {rects:?}"
+    );
+}
