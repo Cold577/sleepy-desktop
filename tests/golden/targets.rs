@@ -1011,6 +1011,27 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
         ..Default::default()
     };
     let scheme2 = scheme;
+    // jw-capture-behavior 批: `jw_import_capture_bar_capturing` 场景在
+    // 绘制层之外额外叠一条 `show_import_message` 悬浮提示条——`egui::Area`
+    // 的锚定位置要靠上一帧记忆的内容尺寸才能落在正确坐标, 本函数平时只
+    // `run_ui` 一次(静态首帧快照), Area 首帧没有记忆尺寸会定位到视口外,
+    // 导致截图里什么都看不到(已用 compare.py 产物核验到这一点)。只给
+    // 这一个场景单独补一次热身帧, 不改变其余场景一贯的单帧快照约定。
+    if matches!(
+        target.component_family,
+        Some(ComponentFamily::JwImportCaptureBarCapturing)
+    ) {
+        let _ = ctx.run_ui(input.clone(), |ui| {
+            paint_component_frame(
+                ui,
+                &scheme2,
+                ui_style,
+                ComponentFamily::JwImportCaptureBarCapturing,
+                w,
+                h,
+            );
+        });
+    }
     let output = ctx.run_ui(input, |ui| match target.family {
         GoldenFamily::Shell | GoldenFamily::Nav => paint_shell_frame(
             ui,
