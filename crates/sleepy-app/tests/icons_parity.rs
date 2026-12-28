@@ -651,12 +651,44 @@ fn opaque_bounds(mesh: &egui::epaint::Mesh) -> Rect {
     bounds
 }
 
+/// 三角形面积按三顶点 alpha 均值加权, 求网格覆盖率field 的积分。重心坐标
+/// 插值对仿射函数成立"三角形内积分 = 面积 * 三顶点均值"这一恒等式(质心
+/// 等于三顶点均值, 仿射函数在质心处的值即为面积平均值), 而 Mesh 顶点色
+/// 正是按重心坐标仿射插值的, 所以这里对每个三角形取 alpha 均值乘面积再
+/// 求和, 得到的就是覆盖率场的精确积分, 与三角形是否跨在转角、是否属于
+/// 羽化条带无关, 不是近似值。用它对整张网格求和, 理论上应精确等于未羽化
+/// 前的原始多边形面积(羽化只是把"轮廓线"替换成"从 1 线性降到 0 的窄带",
+/// 线性降没有改变积分, 只是把阶跃函数换成了分段线性函数)。
+fn weighted_area(mesh: &egui::epaint::Mesh) -> f32 {
+    let mut area = 0.0;
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let (p, q, r) = (
+            mesh.vertices[tri[0] as usize].pos,
+            mesh.vertices[tri[1] as usize].pos,
+            mesh.vertices[tri[2] as usize].pos,
+        );
+        let avg_alpha = (mesh.vertices[tri[0] as usize].color.a() as f32
+            + mesh.vertices[tri[1] as usize].color.a() as f32
+            + mesh.vertices[tri[2] as usize].color.a() as f32)
+            / (3.0 * 255.0);
+        let tri_area = ((q.x - p.x) * (r.y - p.y) - (r.x - p.x) * (q.y - p.y)).abs() * 0.5;
+        area += tri_area * avg_alpha;
+    }
+    area
+}
+
 /// icons.rs ICON_AA_FEATHER 羽化在 effective_scale=1(本测试 rect/viewport
 /// 等比且 pixels_per_point=1)下, 外缘相对真实轮廓向外扩张的量: 单侧
 /// 半物理像素。tessellate_geometry 直接透传 icon_mesh 的完整网格(含羽化
 /// 透明顶点), 其 calc_bounds() 比真实轮廓整体大了两侧各一份, 需要按此量
 /// 折算期望值, 而不是放宽容差。
 const SQUARE_AA_OUTER_MARGIN: f32 = 0.5;
+
+/// 覆盖率积分(weighted_area)与未羽化原始面积比较时的容差。重心坐标插值
+/// 恒等式对任意三角形精确成立, 与转角数、转角是凸是凹都无关(不是近似
+/// 公式, 不需要按转角数放大), 唯一误差来源是本文件里其余面积断言同样
+/// 存在的浮点累加误差, 故沿用与之相同的量级, 不额外加大。
+const AA_COVERAGE_AREA_TOLERANCE: f32 = 1e-2;
 
 #[test]
 fn android_renderer_triangle_counts_and_bounds_square() {
@@ -696,7 +728,14 @@ fn android_renderer_triangle_counts_and_bounds_square() {
 
 #[test]
 fn android_renderer_concave_polygon_triangulates_to_n_minus_2() {
-    // L 形凹多边形 6 顶点 → 4 三角形; 总面积 = 12(3x4 缺一角)。
+    // L 形凹多边形 6 顶点 → 4 三角形; 原始(羽化前)总面积 = 12(4x4 缺
+    // 2x2 一角)。但 mesh_triangles/本测试只累加不透明三角形, 其面积是
+    // 羽化后向内收缩 0.5 物理像素的内核面积, 不再是 12。
+    //
+    // 内核面积按六条边各自内移 0.5、在相邻内移直线的交点处精确重建新
+    // 顶点算出(轴对齐直角多边形的 miter 内缩在直角处是精确的, 不是近似
+    // 公式): 新顶点为 (0.5,0.5) (3.5,0.5) (3.5,1.5) (1.5,1.5) (1.5,3.5)
+    // (0.5,3.5), 鞋带公式算出面积=5.0, 与线上实测 5 一致。
     let icon = Icon {
         name: "test",
         viewport_width: 24.0,
@@ -729,13 +768,28 @@ fn android_renderer_concave_polygon_triangulates_to_n_minus_2() {
         );
         area += ((q.x - p.x) * (r.y - p.y) - (r.x - p.x) * (q.y - p.y)).abs() * 0.5;
     }
-    assert!((area - 12.0).abs() < 1e-3, "凹多边形面积守恒: {area}");
+    assert!((area - 5.0).abs() < 1e-3, "凹多边形内缩后内核面积: {area}");
+    // 覆盖率积分应等于(或极接近)羽化前的原始面积 12: 羽化只是把阶跃
+    // 边界换成线性渐变条带, 没有改变积分, 见 weighted_area 的恒等式
+    // 说明。若这里不成立, 说明羽化条带没有准确覆盖"内缩线到真实轮廓"
+    // 之间的区域(例如反向拐角处理有误), 是真实 bug, 不应该放宽这条
+    // 断言去迁就。
+    let covered = weighted_area(&mesh);
+    assert!(
+        (covered - 12.0).abs() < AA_COVERAGE_AREA_TOLERANCE,
+        "凹多边形羽化覆盖率积分应守恒为原始面积 12, 实测 {covered}"
+    );
 }
 
 #[test]
 fn android_renderer_ring_has_hole_evenodd_and_nonzero() {
     // 环: 外方 0..8。nonzero 孔必须反向绕(M2,2V6H6V2Z), 同向孔按 SVG 语义
-    // 实心; evenodd 与方向无关。两规则渲染一致(孔 16, 环面积 48)。
+    // 实心; evenodd 与方向无关。两规则渲染一致(原始孔 16, 原始环面积 48)。
+    //
+    // 不透明内核面积(本测试只累加不透明三角形)按 0.5 内缩折算: 外方
+    // 8x8 向内收缩到 7x7=49; 孔边缘的"内缩"方向是朝孔外扩张(孔越大,
+    // 实心区越小), 4x4 孔外扩到 5x5=25; 内核环面积 = 49-25=24, 与线上
+    // 实测一致。
     const NZ: &[ic::IconPath] = &[ic::IconPath {
         d: "M0,0H8V8H0Z M2,2V6H6V2Z",
         fill_rule: "nonzero",
@@ -773,15 +827,24 @@ fn android_renderer_ring_has_hole_evenodd_and_nonzero() {
             area += ((q.x - p.x) * (r.y - p.y) - (r.x - p.x) * (q.y - p.y)).abs() * 0.5;
         }
         assert!(
-            (area - 48.0).abs() < 1e-2,
-            "{rule}: 环面积 64-16=48, 实测 {area}"
+            (area - 24.0).abs() < 1e-2,
+            "{rule}: 内核环面积 7*7-5*5=24, 实测 {area}"
+        );
+        // 覆盖率积分守恒到羽化前的原始环面积 48。
+        let covered = weighted_area(&mesh);
+        assert!(
+            (covered - 48.0).abs() < AA_COVERAGE_AREA_TOLERANCE,
+            "{rule}: 羽化覆盖率积分应守恒为原始环面积 48, 实测 {covered}"
         );
     }
 }
 
 #[test]
 fn android_renderer_evenodd_disjoint_solids_and_nested_hole() {
-    // evenodd 分离两方块: 64+36=100 面积。
+    // evenodd 分离两方块: 原始(羽化前)64+36=100 面积。
+    //
+    // 不透明内核面积按两方块各自独立内缩 0.5 折算: 8x8 到 7x7=49,
+    // 6x6(10..16, 0..6)到 5x5=25, 内核合计 49+25=74, 与线上实测一致。
     let icon = Icon {
         name: "test",
         viewport_width: 24.0,
@@ -813,8 +876,14 @@ fn android_renderer_evenodd_disjoint_solids_and_nested_hole() {
         area += ((q.x - p.x) * (r.y - p.y) - (r.x - p.x) * (q.y - p.y)).abs() * 0.5;
     }
     assert!(
-        (area - 100.0).abs() < 1e-2,
-        "两方块面积 64+36=100, 实测 {area}"
+        (area - 74.0).abs() < 1e-2,
+        "内核两方块面积 49+25=74, 实测 {area}"
+    );
+    // 覆盖率积分守恒到羽化前的原始面积 100。
+    let covered = weighted_area(&mesh);
+    assert!(
+        (covered - 100.0).abs() < AA_COVERAGE_AREA_TOLERANCE,
+        "羽化覆盖率积分应守恒为原始两方块面积 100, 实测 {covered}"
     );
 }
 
