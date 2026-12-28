@@ -3055,6 +3055,15 @@ impl eframe::App for ShellApp {
         // M-071 批次 3: 教务登录壳宿主每帧推进一次。
         if let Some(host) = self.jw_login_host.as_mut() {
             host.pump();
+            // jw-sg-asset 第 3 步: 脚本弹窗(alert/prompt/singleSelection)
+            // 接线, pump 之后立刻画一帧, 让回答在同一帧内随 pump 产出的
+            // 脚本尽快回灌网页(对位安卓弹窗与 WebView 同 Activity 窗口
+            // 同步, 不跨帧滞留)。
+            host.paint_sg_interaction_dialog(
+                ui.ctx(),
+                &theme.scheme,
+                &self.repo.prefs().get_language(),
+            );
         }
         // 断点 E: pump 之后立刻取走终态结果——与安卓 onHtmlCaptured 协程里
         // parseHtml 成功/失败同一拍进下一 Stage 同序, 不跨帧滞留。

@@ -56,10 +56,14 @@ use crate::jw_login::shell::{
     drain_login_shell_commands, open_login_webview, request_frame_capture, LoginCaptureState,
     LoginShellCommand, LoginShellConfig, LoginShellEvent,
 };
+use crate::render::sg_interaction_dialog::{
+    show_sg_interaction_dialog, SgDialogAction, SgDialogEditState,
+};
 use crate::render::strings::resolve_string;
 use crate::screens::import::thu_warning::thu_parser_warning;
 use sleepy_jw::catalog::School;
 use sleepy_jw::parsers::sg_bridge;
+use sleepy_jw::parsers::sg_bridge::interaction::Kind as SgInteractionKind;
 use sleepy_jw::registry::ParserOutput;
 
 /// sg_bridge::manifest 的缓存键(对位安卓 `context.applicationInfo.dataDir
@@ -138,6 +142,14 @@ pub struct LoginHost<F: Fn() -> i64 + Clone> {
     webview: Option<WebView>,
     context: Option<WebContext>,
     result: LoginHostResult,
+    /// jw-sg-asset 第 3 步: 跨帧持有的弹窗编辑态(输入框文本/选中项/
+    /// 错误文案), 键身份按当前待答请求的 `id` 换新(`paint_sg_interaction_
+    /// dialog` 内部据 `active_request_id` 判定, 本字段只存值不存键)。
+    sg_dialog_state: Option<SgDialogEditState>,
+    /// jw-sg-asset 第 3 步: 弹窗占用期间临时隐藏的 WebView 原生层——
+    /// `set_visible` 调用失败(平台不支持等)时退化为"弹窗可能被网页盖住"
+    /// 而非 panic, 本字段记最近一次是否已隐藏, 避免每帧重复调用。
+    webview_hidden_for_dialog: bool,
 }
 
 impl<F: Fn() -> i64 + Clone> LoginHost<F> {
@@ -162,6 +174,8 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             webview: None,
             context: None,
             result: LoginHostResult::Pending,
+            sg_dialog_state: None,
+            webview_hidden_for_dialog: false,
         }
     }
 
@@ -245,6 +259,85 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
         if let Some(webview) = &self.webview {
             let _ = drain_login_shell_commands(&self.commands_rx, webview);
         }
+    }
+
+    /// jw-sg-asset 第 3 步接线: `pump` 之后每帧调用一次。对位
+    /// `JwSgAssetInteraction` 的原生 `AlertDialog`——安卓侧弹窗与
+    /// `WebView` 同一个 Activity 窗口原生叠加, 系统层级天然盖住网页;
+    /// 桌面的登录网页是独立原生 wry 子 WebView(`build_as_child`, 整窗
+    /// 覆盖), 弹窗若只画在 egui 层会被网页原生层盖住、点不到, 这里借
+    /// `WebView::set_visible` 在弹窗占用期间临时隐藏网页、无请求时恢复
+    /// 显示——这一处平台差异只换了"盖住"的载体, 不改变用户可见的
+    /// 弹窗/网页互斥语义, 记档为桌面特有处理。
+    ///
+    /// 确认/取消按钮走 `SgInteraction` 已有回答接口
+    /// (`click_positive`/`click_negative`), 回灌脚本经下一次 `pump` 里的
+    /// `drain_scripts`(读 `sg_interaction().scripts()` 未读尾段)自然带
+    /// 出、经已有命令通道 `EvaluateScript` 回灌网页——本方法不直接碰
+    /// `commands_tx`。输入框/单选的编辑态每帧先用 `SgInteraction` 当前
+    /// 值初始化, 绘制内发生的改动(打字/选项点击)随即写回
+    /// `set_input_text`/`click_item`, 确保确认时 `submit` 用到的是帧内
+    /// 最新值(对位安卓同一个 `EditText`/`RadioGroup` 控件本身就是单一
+    /// 数据源, 没有这一步的必要, 桌面因绘制态与状态机分离而补上)。
+    ///
+    /// 页面跳转/取消抓取/关闭登录页三种收尾(基线 JwWebViewLoginScreen.kt
+    /// :170-230、:290-310、:860-935 对应新会话/新抓取发起或窗口销毁)
+    /// 都已经落在"换会话即重置 `SgInteraction`"或"`LoginHost` 整体销毁"
+    /// 这两条既有路径上——`active_request()` 下一帧自然读到 `None`,
+    /// 本方法据此自动收起弹窗并恢复网页可见, 不需要为这三种收尾单独
+    /// 补收口代码。
+    pub fn paint_sg_interaction_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        scheme: &crate::theme::palette::WakeUpColorScheme,
+        locale: &str,
+    ) {
+        let Some(request) = self
+            .session
+            .runtime()
+            .sg_interaction()
+            .active_request()
+            .cloned()
+        else {
+            if self.webview_hidden_for_dialog {
+                if let Some(webview) = &self.webview {
+                    let _ = webview.set_visible(true);
+                }
+                self.webview_hidden_for_dialog = false;
+            }
+            self.sg_dialog_state = None;
+            return;
+        };
+        if !self.webview_hidden_for_dialog {
+            if let Some(webview) = &self.webview {
+                let _ = webview.set_visible(false);
+            }
+            self.webview_hidden_for_dialog = true;
+        }
+        let mut state = self
+            .sg_dialog_state
+            .take()
+            .unwrap_or_else(|| SgDialogEditState::initial(&request));
+        let action = show_sg_interaction_dialog(ctx, scheme, &request, &mut state, locale);
+        let interaction = self.session.runtime_mut().sg_interaction_mut();
+        if request.kind == SgInteractionKind::Prompt
+            && interaction.input_text().as_deref() != Some(state.input_text.as_str())
+        {
+            interaction.set_input_text(&state.input_text);
+        }
+        if request.kind == SgInteractionKind::Selection
+            && Some(interaction.checked_item()) != state.selected_index
+        {
+            if let Some(index) = state.selected_index {
+                interaction.click_item(index);
+            }
+        }
+        match action {
+            SgDialogAction::Confirmed(_) => interaction.click_positive(),
+            SgDialogAction::Cancelled => interaction.click_negative(),
+            SgDialogAction::None => {}
+        }
+        self.sg_dialog_state = Some(state);
     }
 
     /// `LoginShellEvent::FrameSnapshot` 消费点 (基线 captureOnce 回调
