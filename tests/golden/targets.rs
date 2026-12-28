@@ -1442,13 +1442,6 @@ fn paint_picker_frame(
     });
 }
 
-/// B03 独立组件场景: 把可展开分组卡 / 子页通用外壳直接画在整幅画布上。
-/// 画布底色 = 主题 background; 组件走 `render::expandable_card` /
-/// `render::subpage_shell` 的真实绘制入口, 不接页面。
-/// 主题映射: classic → Classic 容器形态; glass → LiquidGlass 容器形态
-/// (SettingsStyle::resolve(liquid_glass, glass_host_present=true), 与 picker 场景
-/// 同口径把 glass 主题视为 glass_host_present=true)。
-
 /// jw-sg-asset 批次 2 夹具: 教务脚本弹窗提示框(`Kind::Alert`), 合成请求
 /// 不对应任何真实抓包存档, 只核验布局分支与动作编码(同模块内 `#[cfg(test)]`
 /// 的既有合成样本口径)。
@@ -1504,6 +1497,12 @@ fn sg_dialog_selection_request() -> sleepy_jw::parsers::sg_bridge::interaction::
     }
 }
 
+/// B03 独立组件场景: 把可展开分组卡 / 子页通用外壳直接画在整幅画布上。
+/// 画布底色 = 主题 background; 组件走 `render::expandable_card` /
+/// `render::subpage_shell` 的真实绘制入口, 不接页面。
+/// 主题映射: classic → Classic 容器形态; glass → LiquidGlass 容器形态
+/// (SettingsStyle::resolve(liquid_glass, glass_host_present=true), 与 picker 场景
+/// 同口径把 glass 主题视为 glass_host_present=true)。
 fn paint_component_frame(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
