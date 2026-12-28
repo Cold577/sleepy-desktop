@@ -329,10 +329,20 @@ pub fn paint_dial(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, state: &mut Tim
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(remaining_ms.max(1)));
     }
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(DIAL_DIAMETER_DP, DIAL_DIAMETER_DP),
-        egui::Sense::click_and_drag(),
-    );
+    // 表盘水平居中：与上方时/分色块行同一条中线（安卓 `VerticalTimePicker` 是水平
+    // 居中的 `Column`）。容器比表盘窄时 pad 夹到 0，不产生负边距。
+    let avail = ui.available_width();
+    let pad = ((avail - DIAL_DIAMETER_DP) / 2.0).max(0.0);
+    let (rect, response) = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(pad);
+            ui.allocate_exact_size(
+                egui::vec2(DIAL_DIAMETER_DP, DIAL_DIAMETER_DP),
+                egui::Sense::click_and_drag(),
+            )
+        })
+        .inner;
     let center = rect.center();
     let painter = ui.painter();
     painter.circle_filled(
@@ -955,10 +965,47 @@ mod tests {
                 .fixed_pos(Pos2::ZERO)
                 .title_bar(false)
                 .resizable(false)
+                // 固定宽度等于表盘直径：容器宽度即表盘宽度，水平居中 pad 为 0，
+                // 维持既有角度/半径测试假设的 (128,128) 中心坐标系不变。
+                .fixed_size(egui::vec2(DIAL_DIAMETER_DP, DIAL_DIAMETER_DP))
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| {
                     paint_dial(ui, scheme, state);
                 });
+        })
+    }
+
+    /// 跑一帧：固定宽度 `width` 的容器里，按真实布局顺序画时/分色块行 + 36dp
+    /// 间距 + 表盘，供“表盘随容器变宽水平居中、与色块行同一中线”的断言使用。
+    fn run_header_and_dial_frame(
+        ctx: &egui::Context,
+        scheme: &WakeUpColorScheme,
+        state: &mut TimePickerState,
+        input: egui::RawInput,
+        width: f32,
+    ) -> egui::FullOutput {
+        ctx.run_pass(input, |ctx| {
+            egui::Window::new("tp_wide_dial_test")
+                .id(egui::Id::unique("tp_wide_dial_test"))
+                .fixed_pos(Pos2::ZERO)
+                .title_bar(false)
+                .resizable(false)
+                .fixed_size(egui::vec2(width, 480.0))
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    paint_time_header(ui, scheme, state);
+                    ui.add_space(36.0);
+                    paint_dial(ui, scheme, state);
+                });
+        })
+    }
+
+    fn find_circle_by_radius(output: &egui::FullOutput, radius: f32) -> Option<Pos2> {
+        output.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Circle(circle) if (circle.radius - radius).abs() < 1e-3 => {
+                Some(circle.center)
+            }
+            _ => None,
         })
     }
 
@@ -1122,5 +1169,76 @@ mod tests {
         let pos = point_at_degrees(37.0 * 6.0, OUTER_RADIUS_DP);
         tap_dial_at(&ctx, &scheme, &mut state, pos, 0.0);
         assert_eq!(state.minute, 35, "点选分钟就近吸附到 5 的倍数");
+    }
+
+    #[test]
+    fn dial_centers_on_same_midline_as_time_header_in_wide_container() {
+        // 容器宽 480（> 表盘 256）：表盘应随可用宽度水平居中，和上方时/分
+        // 色块行（本身已居中）落在同一条中线上，而不是贴在左边。
+        let ctx = no_animation_ctx();
+        let scheme = crate::theme::palette::light_scheme();
+        let mut state = TimePickerState::new(9, 0);
+        let width = 480.0;
+        let base = timed_input(0.0, vec![]);
+        // 首帧是 sizing pass；第二帧窗口尺寸落定，矩形/圆形位置才可信。
+        run_header_and_dial_frame(&ctx, &scheme, &mut state, base.clone(), width);
+        let second = run_header_and_dial_frame(&ctx, &scheme, &mut state, base, width);
+
+        let hour_rect =
+            find_rect_by_fill(&second, scheme.primary_container).expect("选中(时)色块矩形");
+        let minute_rect = find_rect_by_fill(&second, scheme.surface_container_highest)
+            .expect("未选中(分)色块矩形（也是表盘底色，取第一个即色块，因为色块行先画）");
+        let header_midline = (hour_rect.left() + minute_rect.right()) / 2.0;
+
+        let dial_center =
+            find_circle_by_radius(&second, DIAL_DIAMETER_DP / 2.0).expect("表盘底色圆形");
+        assert!(
+            (dial_center.x - header_midline).abs() < 0.5,
+            "表盘中心 x={} 应与色块行中线 x={} 对齐（<0.5dp）",
+            dial_center.x,
+            header_midline
+        );
+        // 容器更宽不应产生负边距：表盘左边缘不应超出容器左边界。
+        assert!(dial_center.x - DIAL_DIAMETER_DP / 2.0 >= -0.5);
+    }
+
+    #[test]
+    fn clicking_centered_dial_hour_in_wide_container_selects_correct_hour() {
+        // 鼠标命中用的圆心必须跟着居中后的实际绘制位置走，不能按旧的左上角算。
+        let ctx = no_animation_ctx();
+        let scheme = crate::theme::palette::light_scheme();
+        let mut state = TimePickerState::new(9, 0);
+        let width = 480.0;
+        let base = timed_input(0.0, vec![]);
+        run_header_and_dial_frame(&ctx, &scheme, &mut state, base.clone(), width);
+        let second = run_header_and_dial_frame(&ctx, &scheme, &mut state, base, width);
+        let dial_center =
+            find_circle_by_radius(&second, DIAL_DIAMETER_DP / 2.0).expect("表盘底色圆形");
+
+        // 正右方外圈 = 3 点，位置随居中后的表盘圆心计算，而非固定 (128,128)。
+        let pos = Pos2::new(dial_center.x + OUTER_RADIUS_DP, dial_center.y);
+        let move_input = timed_input(0.0, vec![egui::Event::PointerMoved(pos)]);
+        run_header_and_dial_frame(&ctx, &scheme, &mut state, move_input, width);
+        let press_input = timed_input(
+            0.0,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        run_header_and_dial_frame(&ctx, &scheme, &mut state, press_input, width);
+        let release_input = timed_input(
+            0.0,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        run_header_and_dial_frame(&ctx, &scheme, &mut state, release_input, width);
+        assert_eq!(state.hour, 3, "居中后点正右方外圈应选中 3 点");
     }
 }
