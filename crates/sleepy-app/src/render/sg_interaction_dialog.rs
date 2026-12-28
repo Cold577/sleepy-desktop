@@ -488,6 +488,11 @@ mod tests {
     fn app_ctx() -> Context {
         let ctx = Context::default();
         crate::theme::fonts::install_fonts(&ctx);
+        // Area 淡入动画按 `animation_time` 把颜色乘透明度(egui 0.38.0
+        // containers/area.rs :696-711): 第一帧是量尺寸帧不出图形, 第二帧起
+        // 若动画时长不为 0 颜色仍会被打折, 按原色找矩形/线段会落空。这里把
+        // 动画时长钉为 0, 第二帧起颜色即是原色, 不改弹窗生产代码。
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
         ctx
     }
 
@@ -950,14 +955,8 @@ mod tests {
             let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
         });
         primed.textures_delta.clear();
-        let unfocused = underline_stroke(&primed);
-        assert_eq!(unfocused.width, 1.0, "未聚焦底线应为 1 宽");
-        assert_eq!(
-            unfocused.color, scheme.on_surface_variant,
-            "未聚焦底线色应为 on_surface_variant"
-        );
-
-        // 首帧内已 request_focus, 第二帧起输入框才真正聚焦, 底线应变粗变色。
+        // 首帧是 Area 的量尺寸帧, 不出图形, 不能拿来断言未聚焦态; 首帧内已
+        // request_focus, 第二帧起输入框才真正聚焦, 底线应是粗 primary。
         let mut focused = ctx.run_ui(base_input(), |ui| {
             let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
         });
@@ -967,6 +966,23 @@ mod tests {
         assert_eq!(
             focused_stroke.color, scheme.primary,
             "聚焦底线色应为 primary"
+        );
+
+        // 让输入框失去焦点(找不到生产代码同名 id 时退而取当前聚焦 id),
+        // 再跑一帧, 底线应变回细 on_surface_variant。
+        let input_id = ctx
+            .memory(|mem| mem.focused())
+            .expect("聚焦帧后应有一个控件处于聚焦状态");
+        ctx.memory_mut(|mem| mem.surrender_focus(input_id));
+        let mut unfocused_frame = ctx.run_ui(base_input(), |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        unfocused_frame.textures_delta.clear();
+        let unfocused_stroke = underline_stroke(&unfocused_frame);
+        assert_eq!(unfocused_stroke.width, 1.0, "未聚焦底线应为 1 宽");
+        assert_eq!(
+            unfocused_stroke.color, scheme.on_surface_variant,
+            "未聚焦底线色应为 on_surface_variant"
         );
     }
 
