@@ -37,6 +37,12 @@ use sleepy_app::screens::mine::settings::display::{
 use sleepy_app::screens::mine::settings::layout::SettingsStyle;
 use sleepy_app::screens::schedule::float_drag::CourseFloatState;
 // course_detail 只在 cfg(test) 模块经 use super::* 使用, 同条件门控。
+use sleepy_app::desktop::notify::{DesktopNotification, NotificationSink};
+use sleepy_app::desktop::platform::notify::NotifyRustSink;
+use sleepy_app::desktop::reminder_runtime::alarm_port::ProductionBeforeClassEnv;
+use sleepy_app::desktop::reminder_runtime::courses_source::ProductionCoursesSource;
+use sleepy_app::desktop::reminder_runtime::facade::ReminderRuntime;
+use sleepy_app::desktop::reminder_runtime::host::{HostAction, ReminderHost};
 #[cfg(test)]
 use sleepy_app::screens::today::detail::course_detail;
 use sleepy_app::screens::today::detail::{detail_time_string, CourseDetailSheet};
@@ -49,7 +55,7 @@ use sleepy_app::theme::fonts::install_fonts;
 use sleepy_app::theme::mode::{resolve_theme, resolve_theme_scheme};
 use sleepy_app::theme::palette::WakeUpColorScheme;
 use sleepy_app::theme::type_scale::{text_format, TypeToken};
-use sleepy_core::prefs::store::{AppPrefs, JsonFilePrefs, UiStyle};
+use sleepy_core::prefs::store::{AppPrefs, JsonFilePrefs, PrefsStore, UiStyle};
 use sleepy_glass::pipeline::decide::PipelineTier;
 
 mod route_seam;
@@ -112,6 +118,377 @@ fn repo_now_ms() -> i64 {
 /// 归属渲染批: 只用于 rect 分配; 双栏内容几何仍走 locked split_geometry,
 /// 入参 = 去掉 Rail 后的剩余宽 (基线 Row{Rail, weight(1f) Row})。
 const RAIL_WIDTH_DP: f32 = 80.0;
+
+/// 批次 8 接线: `NotifyRustSink::show` 可能阻塞 (dbus/系统通知 IPC 往返),
+/// 不能直接在 UI 线程里调——每次 `show`/`show_muted` 另起一次性线程发送,
+/// 失败只记日志 (`eprintln`), 不回传给调用方 (`SchedulerLoop` 的幂等判断
+/// 本就不依赖发送是否真正成功, 见 `scheduler_loop.rs` 模块文档), 调用方
+/// 恒收到 `Ok(())`。
+struct ThreadedNotifySink;
+
+impl NotificationSink for ThreadedNotifySink {
+    fn show(&mut self, notification: &DesktopNotification) -> Result<(), String> {
+        let notification = notification.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = NotifyRustSink.show(&notification) {
+                eprintln!("sleepy: 系统通知发送失败: {e}");
+            }
+        });
+        Ok(())
+    }
+
+    fn show_muted(&mut self, notification: &DesktopNotification) -> Result<(), String> {
+        let notification = notification.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = NotifyRustSink.show_muted(&notification) {
+                eprintln!("sleepy: 系统通知发送失败(静音): {e}");
+            }
+        });
+        Ok(())
+    }
+}
+
+/// 数据库一侧版本探针: 每次 `poll` 现读 `total_changes()` + `PRAGMA
+/// data_version`, 不持有连接 (`Repo::connection()` 只借出 `&Connection`)。
+struct RepoDbProbe<'a> {
+    conn: &'a rusqlite::Connection,
+}
+
+impl sleepy_app::desktop::reminder_runtime::host::DbVersionProbe for RepoDbProbe<'_> {
+    fn db_version(&self) -> sleepy_app::desktop::reminder_runtime::host::DbVersion {
+        let data_version: i64 = self
+            .conn
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+            .unwrap_or(0);
+        sleepy_app::desktop::reminder_runtime::host::DbVersion {
+            total_changes: self.conn.total_changes() as i64,
+            data_version,
+        }
+    }
+}
+
+/// 偏好一侧版本探针: 对提醒/免打扰/节假日相关设置取值拍一份快照。
+struct RepoPrefsProbe<'a> {
+    prefs: &'a AppPrefs<JsonFilePrefs>,
+    /// 当前选中课表 (界面状态, 不是偏好项; 批次 8 整改点 2: 两侧探针原先
+    /// 都没覆盖它的变化, 这里一并纳入, 复用同一条 300ms 合并路径)。
+    current_table_id: Option<i64>,
+}
+
+/// 调休记录 (`holiday_transfer_<table_id>`) 与节假日年度缓存
+/// (`holiday_entries_<year>`) 的原始快照 (批次 8 整改点 2): 两者都是按
+/// 课表/年份分键的动态键, 数量不定, `RepoPrefsProbe` 固定字段集合覆盖
+/// 不到, 直接从 `PrefsStore::all()` 按键前缀过滤、排序、逐项 Debug
+/// 格式化成字符串比较 (`PrefValue` 含 `f32` 不是 `Eq`, 转 `String` 绕开)。
+fn holiday_dynamic_snapshot(p: &AppPrefs<JsonFilePrefs>) -> Vec<(String, String)> {
+    let mut entries: Vec<(String, String)> = p
+        .store()
+        .all()
+        .into_iter()
+        .filter(|(k, _)| k.starts_with("holiday_transfer_") || k.starts_with("holiday_entries_"))
+        .map(|(k, v)| (k, format!("{v:?}")))
+        .collect();
+    entries.sort();
+    entries
+}
+
+impl sleepy_app::desktop::reminder_runtime::host::PrefsVersionProbe for RepoPrefsProbe<'_> {
+    fn prefs_version(&self) -> sleepy_app::desktop::reminder_runtime::host::PrefsSnapshot {
+        let p = self.prefs;
+        sleepy_app::desktop::reminder_runtime::host::PrefsSnapshot {
+            reminder_enabled: p.is_reminder_enabled(),
+            daily_reminder_enabled: p.is_daily_reminder_enabled(),
+            daily_reminder_time: p.get_daily_reminder_time(),
+            today_reminder_enabled: p.is_today_reminder_enabled(),
+            tomorrow_reminder_enabled: p.is_tomorrow_reminder_enabled(),
+            tomorrow_reminder_time: p.get_tomorrow_reminder_time(),
+            before_class_enabled: p.is_before_class_enabled(),
+            before_class_minutes: p.get_before_class_minutes(),
+            class_dnd_enabled: p.is_class_dnd_enabled(),
+            holiday_grey_holiday: p.is_holiday_grey_holiday(),
+            holiday_grey_weekend: p.is_holiday_grey_weekend(),
+            holiday_ignore_workday: p.is_holiday_ignore_workday(),
+            holiday_reminder_rules_enabled: p.is_holiday_reminder_rules_enabled(),
+            holiday_reminder_public_holiday_enabled: p.is_holiday_reminder_public_holiday_enabled(),
+            holiday_reminder_transfer_holiday_enabled: p
+                .is_holiday_reminder_transfer_holiday_enabled(),
+            holiday_reminder_makeup_workday_enabled: p.is_holiday_reminder_makeup_workday_enabled(),
+            holiday_reminder_ordinary_weekend_enabled: p
+                .is_holiday_reminder_ordinary_weekend_enabled(),
+            holiday_dynamic_entries: holiday_dynamic_snapshot(p),
+            current_table_id: self.current_table_id,
+        }
+    }
+}
+
+type ReminderRuntimeProd = ReminderRuntime<
+    ProductionClock,
+    JsonFilePrefs,
+    ProductionBeforeClassEnv<JsonFilePrefs>,
+    ProductionCoursesSource<
+        sleepy_app::host::holiday_network::ReqwestHolidayHttp,
+        sleepy_app::host::holiday_fetch_pipeline::ThreadFetchSpawner,
+        JsonFilePrefs,
+    >,
+    ThreadedNotifySink,
+>;
+
+/// 批次 8 接线: 提醒宿主 (ShellApp 字段 `reminder` 的具体类型)。持有
+/// [`ReminderHost`] (变更检测 + 300ms 合并) 与真正做排程/发通知的
+/// [`ReminderRuntime`], 外加重建课程来源/课前环境所需的落盘路径。
+struct ReminderWiring {
+    host: ReminderHost,
+    runtime: ReminderRuntimeProd,
+    ledger_path: Option<std::path::PathBuf>,
+    /// 批次 9②: 上一次同步时, 提醒侧克隆偏好里 `holiday_entries_` 各键
+    /// 的取值快照 (不是正式偏好里的值)。`sync_holiday_disk_cache` 只拿
+    /// 这份基线与"这一帧的提醒侧克隆偏好"比较, 判定"提醒侧自己是不是
+    /// 真的拉到了新数据"; 绝不拿正式偏好当基线——正式偏好可能被设置页
+    /// 手动刷新写入了更新的值, 若拿它当基线来比较, 提醒侧下一帧会把
+    /// 自己这份更旧的克隆值错误地判定为"变了"而覆盖回去, 吞掉设置页
+    /// 写入的新数据。构造/重建时与新克隆偏好的当前值一起重置, 之后每次
+    /// 真正写入正式偏好后原地更新为已写的值。
+    holiday_disk_cache_baseline: HashMap<String, sleepy_core::prefs::codec::PrefValue>,
+}
+
+impl ReminderWiring {
+    /// 宿主每帧调用 [`ReminderRuntime::tick`] 允许的节流间隔 (任务书点名
+    /// "宿主应以节流计时器(例如每 30-60 秒)反复调用", 取 30 秒; 与
+    /// [`ReminderHost`] 自身的变更检测节流 (250ms)/合并窗口 (300ms) 是两条
+    /// 独立的节流, 互不替代: 这一个决定"多久真正检查一次到点该不该发通知",
+    /// 那一个决定"数据/设置变了多久后才重建快照")。
+    const MIN_TICK_INTERVAL_MS: i64 = 30_000;
+
+    /// 从真实偏好复制一份独立快照 (批次 8 整改点 1): 原先从磁盘重新打开
+    /// 文件 (`JsonFilePrefs::open`), 但设置改动先落到内存里的
+    /// `repo.prefs()`, 磁盘上那份在下一次显式落盘前可能还是旧值, 导致
+    /// 重建用的课前环境/课程来源读到过期设置。改为直接从
+    /// `repo.prefs().store().all()` 把当前内存态整份拷进一个
+    /// `JsonFilePrefs::in_memory()`, 不碰磁盘; 这份副本只 `entries_mut()`
+    /// 写入一次、随后不再被写回主偏好文件 (`persist()` 对 `path = None`
+    /// 的纯内存实例是空操作), 保证它既读的是最新内存值、也永远不会污染
+    /// 主偏好文件。
+    fn clone_prefs(source: &AppPrefs<JsonFilePrefs>) -> AppPrefs<JsonFilePrefs> {
+        let mut store = JsonFilePrefs::in_memory();
+        for (key, value) in source.store().all() {
+            store.entries_mut().insert(key, value);
+        }
+        AppPrefs::new(store)
+    }
+
+    /// 批次 9②: 把某个 [`ProductionCoursesSource`] 当前
+    /// [`ProductionCoursesSource::holiday_disk_cache_entries`] 的结果拍平
+    /// 成 `HashMap`, 供设为/比对 [`Self::holiday_disk_cache_baseline`] 用。
+    fn snapshot_holiday_disk_cache<H, Sp>(
+        source: &ProductionCoursesSource<H, Sp, JsonFilePrefs>,
+    ) -> HashMap<String, sleepy_core::prefs::codec::PrefValue>
+    where
+        H: sleepy_app::host::holiday_network::HolidayHttp + Clone,
+        Sp: sleepy_app::host::holiday_fetch_pipeline::FetchSpawner<H>,
+    {
+        source.holiday_disk_cache_entries().into_iter().collect()
+    }
+
+    fn new_production(
+        repo: &sleepy_app::host::repo::Repo<JsonFilePrefs, fn() -> i64>,
+        data: Option<&DataPaths>,
+        current_table_id: Option<i64>,
+        class_dnd_enabled: bool,
+    ) -> Self {
+        let ledger_path = data.map(|d| d.alarm_ledger());
+        let clock = ProductionClock::new();
+        let today = clock.today();
+        let tables = repo.get_all_tables();
+        let mut courses = Vec::new();
+        for table in &tables {
+            courses.extend(repo.get_courses(table.id));
+        }
+        let period_tables = repo.get_all_period_tables();
+        let source = ProductionCoursesSource::new(
+            tables,
+            courses,
+            period_tables,
+            current_table_id,
+            today,
+            sleepy_app::host::holiday_fetch_pipeline::HolidayFetchPipeline::new(
+                sleepy_app::host::holiday_network::ReqwestHolidayHttp,
+                sleepy_app::host::holiday_fetch_pipeline::ThreadFetchSpawner,
+            ),
+            Self::clone_prefs(repo.prefs()),
+        );
+        let holiday_disk_cache_baseline = Self::snapshot_holiday_disk_cache(&source);
+        let env_prefs = Self::clone_prefs(repo.prefs());
+        let env = match &ledger_path {
+            Some(path) => ProductionBeforeClassEnv::with_ledger_path(env_prefs, path.clone()),
+            None => ProductionBeforeClassEnv::new(env_prefs),
+        };
+        let (runtime, _first_report) = ReminderRuntime::new(
+            clock,
+            env,
+            source,
+            ThreadedNotifySink,
+            current_table_id,
+            class_dnd_enabled,
+            Self::MIN_TICK_INTERVAL_MS,
+        );
+        Self {
+            host: ReminderHost::new(),
+            runtime,
+            ledger_path,
+            holiday_disk_cache_baseline,
+        }
+    }
+
+    /// 每帧调用: 先带节流转发一次 `tick` (到点真正发通知), 再喂数据库/
+    /// 偏好版本探针给 [`ReminderHost::poll`]; 决定重建时重新从仓库取课表/
+    /// 课程/作息表快照 + 重开一份 `AppPrefs`, 换入 `source_mut`/`env_mut`
+    /// 后调一次 `request_recalc`。
+    fn poll(
+        &mut self,
+        repo: &mut sleepy_app::host::repo::Repo<JsonFilePrefs, fn() -> i64>,
+        current_table_id: Option<i64>,
+        class_dnd_enabled: bool,
+    ) {
+        self.runtime.tick(current_table_id, class_dnd_enabled);
+        // 批次 9: 把这一次 `tick` (若恰好到点, 内部会经
+        // `CoursesSource::allows_reminder` → `HolidayFetchPipeline::
+        // get_year_data` 调用 `drain_results` 落槽) 新落进内部克隆偏好的
+        // 节假日年度磁盘缓存同步回正式偏好, 必须排在读探针快照之前:
+        // 这样如果这帧确有新值写入, `RepoPrefsProbe` 读到的就是已经同步
+        // 过的最新状态, 按"数据真的变了"走一次正常的 300ms 合并重建,
+        // 而不是下一帧才发现、又隔一帧才同步, 徒增一轮延迟。
+        self.sync_holiday_disk_cache(repo);
+        let clock = ProductionClock::new();
+        let db_probe = RepoDbProbe {
+            conn: repo.connection(),
+        };
+        let prefs_probe = RepoPrefsProbe {
+            prefs: repo.prefs(),
+            current_table_id,
+        };
+        if self.host.poll(&clock, &db_probe, &prefs_probe) == HostAction::Rebuild {
+            self.rebuild(repo, current_table_id);
+        }
+    }
+
+    /// 批次 9: 见 [`ProductionCoursesSource::holiday_disk_cache_entries`]
+    /// 文档——那份克隆偏好里的节假日磁盘缓存永远不会自己落到正式偏好
+    /// 文件, 这里按键逐个比较、值不同才写, 只碰
+    /// `holiday_entries_<year>`/`_loaded` 这一个前缀, 不影响其它任何
+    /// 偏好项, 也不触碰设置页自己独立的 `ShellApp::holiday_pipeline`。
+    /// 批次 9②整改: 比较对象是 [`Self::holiday_disk_cache_baseline`]
+    /// (提醒侧自己上一次同步后的取值), 不是正式偏好当前的值——正式偏好
+    /// 可能已经被设置页手动刷新写入了更新的数据, 若拿它当比较基准,
+    /// 这里会把提醒侧这份更旧的克隆值错误地判定为"变了"而覆盖回去,
+    /// 吞掉设置页刚写入的新数据; 设置页写入的更新本方法一律不碰、不读。
+    /// 另外, 判定阶段只用只读的 [`ProductionCoursesSource::
+    /// holiday_disk_cache_entries`] 与内存里的 `holiday_disk_cache_baseline`
+    /// 比较, 确认确有要写的键才取一次 `entries_mut()`; 没有变化的帧完全
+    /// 不碰可变接口, 避免 PR 127 的自动保存误把"什么都没变的帧"标记成
+    /// "有改动"而每帧整份序列化落盘。
+    fn sync_holiday_disk_cache(
+        &mut self,
+        repo: &mut sleepy_app::host::repo::Repo<JsonFilePrefs, fn() -> i64>,
+    ) {
+        let fresh = self.runtime.source().holiday_disk_cache_entries();
+        if fresh.is_empty() {
+            return;
+        }
+        let changed = Self::diff_holiday_disk_cache(&self.holiday_disk_cache_baseline, fresh);
+        if changed.is_empty() {
+            return;
+        }
+        let dest = repo.prefs_mut().store_mut().entries_mut();
+        for (key, value) in changed {
+            dest.insert(key.clone(), value.clone());
+            self.holiday_disk_cache_baseline.insert(key, value);
+        }
+    }
+
+    /// 批次 9②: 从 [`Self::sync_holiday_disk_cache`] 抽出的纯比较逻辑,
+    /// 便于直接单测——只比较"这一帧提醒侧克隆偏好的取值"与"基线",
+    /// 不接触正式偏好, 也不分配/借用任何可变状态, 返回判定为"变了"
+    /// (因而要写入正式偏好并更新基线) 的键值对。
+    fn diff_holiday_disk_cache(
+        baseline: &HashMap<String, sleepy_core::prefs::codec::PrefValue>,
+        fresh: Vec<(String, sleepy_core::prefs::codec::PrefValue)>,
+    ) -> Vec<(String, sleepy_core::prefs::codec::PrefValue)> {
+        fresh
+            .into_iter()
+            .filter(|(key, value)| baseline.get(key) != Some(value))
+            .collect()
+    }
+
+    fn rebuild(
+        &mut self,
+        repo: &mut sleepy_app::host::repo::Repo<JsonFilePrefs, fn() -> i64>,
+        current_table_id: Option<i64>,
+    ) {
+        let today = ProductionClock::new().today();
+        let tables = repo.get_all_tables();
+        let mut courses = Vec::new();
+        for table in &tables {
+            courses.extend(repo.get_courses(table.id));
+        }
+        let period_tables = repo.get_all_period_tables();
+        // 批次 8 整改点 3: 不新建 `HolidayFetchPipeline` (那会把内存/磁盘
+        // 缓存和 `is_year_fetch_failed` 失败标记一起清零, 等价于每次重建
+        // 都重新联网、失败后也无条件立刻重试); 这里给新快照先塞一个临时
+        // 占位管线 (构造本身不发起任何网络调用, 纯粹是满足构造函数签名),
+        // 换入 `source_mut` 后立刻把旧快照那份真正用过的管线原样移交
+        // 过来, 占位管线随旧快照一起被丢弃。
+        let placeholder_pipeline =
+            sleepy_app::host::holiday_fetch_pipeline::HolidayFetchPipeline::new(
+                sleepy_app::host::holiday_network::ReqwestHolidayHttp,
+                sleepy_app::host::holiday_fetch_pipeline::ThreadFetchSpawner,
+            );
+        let new_source = ProductionCoursesSource::new(
+            tables,
+            courses,
+            period_tables,
+            current_table_id,
+            today,
+            placeholder_pipeline,
+            Self::clone_prefs(repo.prefs()),
+        );
+        // 批次 9②: 新快照的提醒侧克隆偏好是这一刻 `repo.prefs()` 的整份
+        // 拷贝 (可能已经含有之前同步过的节假日磁盘缓存), 重建时必须把
+        // `holiday_disk_cache_baseline` 重置成这份新克隆的当前取值,
+        // 否则重建后第一帧会拿旧快照留下的基线跟新克隆比, 把"只是因为
+        // 重建换了一份新克隆"误判为"数据变了"而多写一次。
+        let holiday_disk_cache_baseline = Self::snapshot_holiday_disk_cache(&new_source);
+        let old_source = std::mem::replace(self.runtime.source_mut(), new_source);
+        let real_pipeline = old_source.into_holiday_pipeline();
+        self.runtime
+            .source_mut()
+            .set_holiday_pipeline(real_pipeline);
+        self.holiday_disk_cache_baseline = holiday_disk_cache_baseline;
+        let env_prefs = Self::clone_prefs(repo.prefs());
+        *self.runtime.env_mut() = match &self.ledger_path {
+            Some(path) => ProductionBeforeClassEnv::with_ledger_path(env_prefs, path.clone()),
+            None => ProductionBeforeClassEnv::new(env_prefs),
+        };
+        self.runtime.request_recalc();
+    }
+
+    /// 批次 8 整改点 5: 空闲时的唤醒时刻不再无条件"每 250ms 醒一次"。
+    /// 优先级: 本帧探测被节流跳过 (或仍有在等待中的 300ms 合并) 时听
+    /// `ReminderHost` 的意见 (必须按时醒来继续探测/判定是否重建); 否则
+    /// 取"下一次到点" (课前闹钟/每日/明日/00:05 重同步四者最早的一个)
+    /// 与"30 秒后"两者中较早的时刻 (对位 `MIN_TICK_INTERVAL_MS` 节流本身
+    /// 的粒度, 没有任何到点目标时至少 30 秒后也该醒来再看一眼)。
+    fn next_wake_epoch_ms(&self) -> Option<i64> {
+        if let Some(host_wake) = self.host.next_wake_epoch_ms() {
+            return Some(host_wake);
+        }
+        let now = ProductionClock::new().now_epoch_ms();
+        let throttle_fallback = now + Self::MIN_TICK_INTERVAL_MS;
+        Some(match self.runtime.next_due_epoch_ms() {
+            Some(due) => due.min(throttle_fallback),
+            None => throttle_fallback,
+        })
+    }
+}
 
 fn main() -> eframe::Result {
     // 数据目录修复: 先解析并建出每用户数据根目录。库、主偏好、WebDAV 文档、备份链偏好
@@ -192,6 +569,17 @@ fn main() -> eframe::Result {
             // 批次D: 后台预取节假日数据对位 SleepyApp.kt:83-85, 仅生产
             // main() 路径真实外呼, 测试构造零网络。
             app.start_holiday_preload();
+            // 批次 8 接线: 提醒宿主只在生产 main() 路径注入 (test_now/测试/
+            // 截图构造路径的 with_repo 恒 None), 避免真的弹系统通知; 用
+            // reload_data 之后的真实选中课表/免打扰开关播种首次全量排程。
+            let current_table_id = app.pipeline.selected_table_id();
+            let class_dnd_enabled = app.repo.prefs().is_class_dnd_enabled();
+            app.reminder = Some(ReminderWiring::new_production(
+                &app.repo,
+                data.as_ref(),
+                current_table_id,
+                class_dnd_enabled,
+            ));
             app.channel_rx = Some(channel_rx);
             Ok(Box::new(app))
         }),
@@ -563,6 +951,10 @@ struct ShellApp {
     /// WebDAV 端点信封文档(WebDavCredentialStore PREFERENCES="sleepy_webdav",
     /// 桌面台账裁决: 端点独立 prefs 文件, 与迁移链 PrefsFiles 同型)。
     webdav_prefs: JsonFilePrefs,
+    /// 批次 8 接线: 提醒宿主 (变更检测 + 300ms 合并 + `ReminderRuntime`)。
+    /// `None` = 测试/截图构造路径 (`with_repo` 等) 不启用, 避免线上检查/
+    /// 本机测试真的弹系统通知; 生产 `main()` 完成 `reload_data` 后注入。
+    reminder: Option<ReminderWiring>,
     /// 义务 11: 分享弹层展开态(ScheduleScreen.kt:309 showShareSheet)。
     show_share_sheet: bool,
     /// 最近分享载荷(系统分享通道/剪贴板平台面归 CI, 本机保留产物)。
@@ -869,6 +1261,7 @@ impl ShellApp {
             // 降级面, 与 import_transport None 先例同型, 报告记档)。
             webdav: None,
             webdav_prefs: JsonFilePrefs::in_memory(),
+            reminder: None,
             show_share_sheet: false,
             calendar_save: None,
             last_share_payload: None,
@@ -3058,6 +3451,28 @@ impl ShellApp {
 }
 
 impl eframe::App for ShellApp {
+    // 批次 8 整改点 6: eframe 0.38 窗口隐藏(最小化)时只调 `App::logic`,
+    // 不调 `App::ui` (epi.rs:168-184 "While the window is hidden, eframe
+    // runs no egui pass at all...calls this via egui::Context::run_logic
+    // instead")。提醒轮询原先挂在 `ui` 里, 窗口一旦最小化就彻底停摆、
+    // 到点也不会发通知; 挪到 `logic` 里, 窗口最小化时仍会被定期调用
+    // (eframe 靠 `request_repaint_after`/`request_repaint` 驱动, 不依赖
+    // 可见的 egui pass)。重绘请求改用本方法传入的 `ctx`, 不用
+    // `ui.ctx()` (`ui` 这里压根拿不到)。测试/截图构造路径 (`self.reminder
+    // == None`) 不受影响, 仍然什么都不做。
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(reminder) = self.reminder.as_mut() {
+            let current_table_id = self.pipeline.selected_table_id();
+            let class_dnd_enabled = self.repo.prefs().is_class_dnd_enabled();
+            reminder.poll(&mut self.repo, current_table_id, class_dnd_enabled);
+            if let Some(wake_epoch_ms) = reminder.next_wake_epoch_ms() {
+                let now_epoch_ms = ProductionClock::new().now_epoch_ms();
+                let delay_secs = ((wake_epoch_ms - now_epoch_ms).max(0) as f64) / 1000.0;
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay_secs));
+            }
+        }
+    }
+
     // eframe 0.38 契约: App::ui(&mut egui::Ui, &mut Frame)(epi.rs:197)。
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // 主题注入 (义务8): prefs + OS 深浅 → ThemeResolution → egui Style,
@@ -13568,6 +13983,453 @@ mod app_closeout_diag_host {
     }
 }
 
+/// 批次 8 接线: main.rs 真正使用的生产 `ProductionBeforeClassEnv` (含
+/// `AppPrefs`/账本适配) 接进 `ReminderRuntime` 后, 从构造推进到到点应该
+/// 照常发出一条课前提醒, 文案 (标题=课名, 正文 "HH:mm 开始 · 教室" 紧凑行,
+/// 对位 `CourseNotificationScheduler.kt` :792-794) 与安卓一致。通知出口/
+/// 课程来源用假的 (`RecordingSink`/`FakeCoursesSource`, 不碰真实平台通知/
+/// 仓库/节假日网络), 只有 `BeforeClassEnv` 这一侧是本批接的真实生产类型
+/// (`ReminderRuntime::sink`/`clock` 等字段在库 crate 内私有, 本文件是单独
+/// 的二进制 crate 拿不到, 因此用 `Rc<RefCell<_>>` 包一层可从外部观察的
+/// sink句柄, 时钟同理用内部可变性从外部推进, 而不是直接读字段)。
+#[cfg(test)]
+mod reminder_wiring_tests {
+    use super::*;
+    use sleepy_app::desktop::reminder::{
+        Clock as ReminderClock, CoursesSource, CHANNEL_BEFORE_CLASS,
+    };
+    use sleepy_core::model::{Course, TimeTable};
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+
+    /// 可从测试外部推进的时钟 (`ReminderRuntime::new` 按值吃掉时钟, 测试侧
+    /// 留一份 `Rc<Cell<i64>>` 共享句柄才能在构造后继续拨动)。
+    #[derive(Clone)]
+    struct SharedClock(Rc<Cell<i64>>);
+
+    impl SharedClock {
+        fn new(epoch_ms: i64) -> Self {
+            Self(Rc::new(Cell::new(epoch_ms)))
+        }
+        fn set(&self, epoch_ms: i64) {
+            self.0.set(epoch_ms);
+        }
+    }
+
+    impl ReminderClock for SharedClock {
+        fn now_epoch_ms(&self) -> i64 {
+            self.0.get()
+        }
+        fn today(&self) -> chrono::NaiveDate {
+            self.now_local().date()
+        }
+    }
+
+    /// 可从测试外部读取的通知出口 (`ReminderRuntime::sink` 私有, 库/
+    /// 二进制跨 crate 拿不到, 用共享句柄旁路)。
+    #[derive(Clone, Default)]
+    struct RecordingSink {
+        shown: Rc<RefCell<Vec<DesktopNotification>>>,
+    }
+
+    impl NotificationSink for RecordingSink {
+        fn show(&mut self, notification: &DesktopNotification) -> Result<(), String> {
+            self.shown.borrow_mut().push(notification.clone());
+            Ok(())
+        }
+    }
+
+    fn rw8_today() -> chrono::NaiveDate {
+        // 星期三, 与 facade.rs/scheduler_loop.rs 现有测试同一固定基准日。
+        chrono::NaiveDate::from_ymd_opt(2026, 10, 7).unwrap()
+    }
+
+    fn rw8_epoch(date: chrono::NaiveDate, h: u32, m: u32) -> i64 {
+        use chrono::TimeZone;
+        chrono::Utc
+            .from_utc_datetime(&date.and_hms_opt(h, m, 0).unwrap())
+            .timestamp_millis()
+    }
+
+    fn rw8_table(id: i64, start_date: chrono::NaiveDate, max_week: i32) -> TimeTable {
+        TimeTable {
+            id,
+            name: "t".into(),
+            start_date: start_date.format("%Y-%m-%d").to_string(),
+            max_week,
+            reminder_enabled: true,
+            ..TimeTable::default()
+        }
+    }
+
+    fn rw8_course(id: i64, day: i32, start_node: i32) -> Course {
+        Course {
+            id,
+            group_id: format!("g{id}"),
+            table_id: 1,
+            course_name: format!("课{id}"),
+            teacher: "师".into(),
+            room: "101".into(),
+            day,
+            start_node,
+            step: 1,
+            start_week: 1,
+            end_week: 20,
+            week_type: 0,
+            ..Course::default()
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeCoursesSource {
+        tables: Vec<TimeTable>,
+        by_day: BTreeMap<i32, Vec<Course>>,
+    }
+
+    impl CoursesSource for FakeCoursesSource {
+        fn reminder_tables(&self) -> Vec<TimeTable> {
+            self.tables.clone()
+        }
+        fn courses_for_day(&self, _table_id: i64, day_of_week: i32) -> Vec<Course> {
+            self.by_day.get(&day_of_week).cloned().unwrap_or_default()
+        }
+        fn all_course_ids(&self) -> Vec<i64> {
+            self.by_day.values().flatten().map(|c| c.id).collect()
+        }
+        fn course_date_for_date(
+            &self,
+            _table_id: i64,
+            date: chrono::NaiveDate,
+        ) -> Option<chrono::NaiveDate> {
+            Some(date)
+        }
+        fn allows_reminder(&self, _table_id: i64, _date: chrono::NaiveDate) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn due_time_fires_once_with_android_matching_text() {
+        use chrono::Datelike;
+
+        let day = rw8_today().weekday().number_from_monday() as i32;
+        let mut prefs_store = AppPrefs::new(JsonFilePrefs::in_memory());
+        prefs_store.set_reminder_enabled(true);
+        prefs_store.set_daily_reminder_enabled(false);
+        prefs_store.set_before_class_enabled(true);
+        prefs_store.set_before_class_minutes(10);
+        // 批次 8 接的生产类型: 账本用内存降级路径 (等价于 `with_ledger_path`
+        // 落真实文件的行为, 只是不碰磁盘, 避免测试间共享/残留状态)。
+        let env = ProductionBeforeClassEnv::new(prefs_store);
+
+        let source = FakeCoursesSource {
+            tables: vec![rw8_table(1, rw8_today() - chrono::Duration::days(7), 20)],
+            by_day: BTreeMap::from([(day, vec![rw8_course(7, day, 1)])]),
+        };
+        let clock = SharedClock::new(rw8_epoch(rw8_today(), 0, 6));
+        let clock_handle = clock.clone();
+        let sink = RecordingSink::default();
+        let shown = sink.shown.clone();
+        let (mut runtime, first) = ReminderRuntime::new(clock, env, source, sink, None, false, 0);
+        assert!(first.resynced, "构造时首次全量排程应该做一次重同步");
+        assert_eq!(
+            runtime.pending_before_class_alarms(),
+            1,
+            "首次排程应该武装恰好一个课前闹钟"
+        );
+
+        // 第一节课到点前尚早, 不应该提前发出。
+        clock_handle.set(rw8_epoch(rw8_today(), 7, 0));
+        let early = runtime
+            .tick(None, false)
+            .expect("节流间隔为 0, 应该真正执行");
+        assert!(early.before_class_sent.is_empty(), "未到课前窗口不该提前发");
+        assert!(shown.borrow().is_empty());
+
+        // 推进到当天较晚时刻 (覆盖默认节次表下第一节课的课前提醒窗口); 只
+        // 断言"到点确实发了、文案是安卓那一套紧凑行格式", 不断言具体分钟数,
+        // 避免和默认节次表耦合。
+        clock_handle.set(rw8_epoch(rw8_today(), 23, 0));
+        let due = runtime
+            .tick(None, false)
+            .expect("节流间隔为 0, 应该真正执行");
+        assert_eq!(due.before_class_sent.len(), 1, "到点应该恰好发一条课前提醒");
+        assert_eq!(shown.borrow().len(), 1);
+        let notification = shown.borrow()[0].clone();
+        assert_eq!(
+            notification.channel, CHANNEL_BEFORE_CLASS,
+            "非流体云横幅渠道"
+        );
+        assert_eq!(
+            notification.title, "课7",
+            "标题=课名, 对位安卓 extras.courseName"
+        );
+        assert!(
+            notification.body.contains("开始") && notification.body.contains("101"),
+            "正文应为安卓同款紧凑行 \"HH:mm 开始 · 教室\", 实得 {:?}",
+            notification.body
+        );
+        assert!(!notification.ongoing, "非流体云形态不是常驻通知");
+
+        // 同一时刻再 tick 一次: 已消费的闹钟不应重复触发 (SchedulerLoop 幂等)。
+        let r2 = runtime
+            .tick(None, false)
+            .expect("节流间隔为 0, 应该真正执行");
+        assert!(
+            r2.before_class_sent.is_empty(),
+            "已触发过的闹钟不应重复发送"
+        );
+        assert_eq!(shown.borrow().len(), 1);
+    }
+}
+
+/// 批次 8 整改点 2: 偏好版本探针 (`RepoPrefsProbe`) 应该把调休记录/节假日
+/// 年度缓存动态键、以及界面侧的"当前选中课表"一并纳入比较, 两者原先都
+/// 不在固定开关字段集合里, 漏判会导致调休改动/切课表后提醒宿主永远不
+/// 重建。本模块只验证探针这一步的快照比较, 不跑完整的 `ReminderHost`
+/// 300ms 合并 (那部分在 `host.rs` 自己的单测里已覆盖)。
+#[cfg(test)]
+mod reminder_prefs_probe_tests {
+    use super::*;
+    use sleepy_app::desktop::reminder_runtime::host::PrefsVersionProbe;
+    use sleepy_core::prefs::holiday::HolidayTransferEntry;
+
+    fn base_prefs() -> AppPrefs<JsonFilePrefs> {
+        AppPrefs::new(JsonFilePrefs::in_memory())
+    }
+
+    #[test]
+    fn holiday_transfer_change_is_visible_in_snapshot() {
+        let mut p = base_prefs();
+        let before = RepoPrefsProbe {
+            prefs: &p,
+            current_table_id: Some(1),
+        }
+        .prefs_version();
+
+        p.set_holiday_transfers(
+            1,
+            vec![HolidayTransferEntry {
+                source_date: "2026-10-01".parse().unwrap(),
+                target_date: "2026-10-05".parse().unwrap(),
+                segment_id: "s1".into(),
+            }],
+        );
+        let after = RepoPrefsProbe {
+            prefs: &p,
+            current_table_id: Some(1),
+        }
+        .prefs_version();
+
+        assert_ne!(before, after, "新增调休记录后, 偏好版本快照应该随之变化");
+    }
+
+    #[test]
+    fn current_table_id_change_is_visible_in_snapshot() {
+        let p = base_prefs();
+        let before = RepoPrefsProbe {
+            prefs: &p,
+            current_table_id: Some(1),
+        }
+        .prefs_version();
+        let after = RepoPrefsProbe {
+            prefs: &p,
+            current_table_id: Some(2),
+        }
+        .prefs_version();
+
+        assert_ne!(
+            before, after,
+            "切换当前选中课表后, 偏好版本快照应该随之变化(即便偏好本身没变)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod reminder_holiday_disk_cache_sync_tests {
+    //! 批次 9②复审: `ReminderWiring::sync_holiday_disk_cache` 两处整改的
+    //! 单测——(1) 判定基准改成 `holiday_disk_cache_baseline` (提醒侧自己
+    //! 上一次同步后的取值) 而不是正式偏好当前值, 设置页手动刷新写入的
+    //! 新数据不会被提醒侧这份更旧的克隆覆盖回去; (2) 没有变化的帧不触碰
+    //! 可变接口。不接触真实网络: 节假日取数管线类型与 `ReminderWiring`
+    //! 生产接线保持一致 (`ReqwestHolidayHttp`/`ThreadFetchSpawner`), 但
+    //! 本模块所有用例都不调用会触发取数的方法 (`allows_reminder`/
+    //! `tick` 的到点分支), 只直接构造/替换
+    //! [`ProductionCoursesSource`] 的内存偏好快照来模拟"提醒侧已经有
+    //! 某份数据", 不发起任何请求。
+
+    use super::*;
+    use sleepy_app::desktop::reminder_runtime::courses_source::ProductionCoursesSource;
+    use sleepy_app::host::holiday_fetch_pipeline::{HolidayFetchPipeline, ThreadFetchSpawner};
+    use sleepy_app::host::holiday_network::ReqwestHolidayHttp;
+    use sleepy_core::prefs::codec::PrefValue;
+
+    const YEAR_KEY: &str = "holiday_entries_2026";
+
+    fn today() -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 9, 7).unwrap()
+    }
+
+    fn pipeline() -> HolidayFetchPipeline<ReqwestHolidayHttp, ThreadFetchSpawner> {
+        HolidayFetchPipeline::new(ReqwestHolidayHttp, ThreadFetchSpawner)
+    }
+
+    /// 造一份只装了 `YEAR_KEY` (有值则塞, 否则留空) 的提醒侧课程来源,
+    /// 表格/课程/作息表都留空, 保证构造与后续不触发任何提醒判定/网络
+    /// 调用。
+    fn source_with_cache(
+        value: Option<&str>,
+    ) -> ProductionCoursesSource<ReqwestHolidayHttp, ThreadFetchSpawner, JsonFilePrefs> {
+        let mut store = JsonFilePrefs::in_memory();
+        if let Some(v) = value {
+            store
+                .entries_mut()
+                .insert(YEAR_KEY.to_owned(), PrefValue::string(v));
+        }
+        ProductionCoursesSource::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            today(),
+            pipeline(),
+            AppPrefs::new(store),
+        )
+    }
+
+    fn repo_with_cache(
+        value: Option<&str>,
+    ) -> sleepy_app::host::repo::Repo<JsonFilePrefs, fn() -> i64> {
+        let conn = sleepy_core::db::open_memory().unwrap();
+        let mut store = JsonFilePrefs::in_memory();
+        if let Some(v) = value {
+            store
+                .entries_mut()
+                .insert(YEAR_KEY.to_owned(), PrefValue::string(v));
+        }
+        sleepy_app::host::repo::Repo::new(conn, AppPrefs::new(store), || 1_700_000_000_000)
+    }
+
+    /// 造一个最小 `ReminderWiring`: 课前环境留空偏好, `baseline` 由调用方
+    /// 显式给定 (对应构造/重建那一刻真正取的快照), 表格为空保证
+    /// `ReminderRuntime::new` 内部那次首次 `tick` 不会命中任何到点分支、
+    /// 不发通知、不碰节假日管线。
+    fn wiring_with(
+        source: ProductionCoursesSource<ReqwestHolidayHttp, ThreadFetchSpawner, JsonFilePrefs>,
+        baseline: HashMap<String, PrefValue>,
+    ) -> ReminderWiring {
+        let env = ProductionBeforeClassEnv::new(AppPrefs::new(JsonFilePrefs::in_memory()));
+        let (runtime, _first_report) = ReminderRuntime::new(
+            ProductionClock::new(),
+            env,
+            source,
+            ThreadedNotifySink,
+            None,
+            false,
+            ReminderWiring::MIN_TICK_INTERVAL_MS,
+        );
+        ReminderWiring {
+            host: ReminderHost::new(),
+            runtime,
+            ledger_path: None,
+            holiday_disk_cache_baseline: baseline,
+        }
+    }
+
+    fn year_value(
+        repo: &sleepy_app::host::repo::Repo<JsonFilePrefs, fn() -> i64>,
+    ) -> Option<String> {
+        repo.prefs().store().get_string_opt(YEAR_KEY)
+    }
+
+    /// 整改点 1: 设置页手动刷新把正式偏好写成新值之后, 提醒侧这份更旧的
+    /// 内部克隆 (基线与克隆取值一致, 说明提醒侧自己没有拉到任何新东西)
+    /// 连续跑三帧 `sync_holiday_disk_cache`, 正式偏好必须保持设置页写入
+    /// 的新值, 不被提醒侧的旧值覆盖回去——对位整改要求"设置页写入的更新
+    /// 一律不碰"。
+    #[test]
+    fn settings_page_update_survives_reminder_side_stale_clone() {
+        let old_value = "old-from-before-settings-refresh";
+        let settings_new_value = "new-from-settings-page-manual-refresh";
+
+        let source = source_with_cache(Some(old_value));
+        let baseline = HashMap::from([(YEAR_KEY.to_owned(), PrefValue::string(old_value))]);
+        let mut wiring = wiring_with(source, baseline);
+
+        // 这一步模拟"设置页独立管线手动刷新成功, 直接写正式偏好"——
+        // 不经过 ReminderWiring, 与提醒侧的克隆完全无关。
+        let mut repo = repo_with_cache(Some(old_value));
+        repo.prefs_mut()
+            .store_mut()
+            .entries_mut()
+            .insert(YEAR_KEY.to_owned(), PrefValue::string(settings_new_value));
+
+        for _ in 0..3 {
+            wiring.sync_holiday_disk_cache(&mut repo);
+            assert_eq!(
+                year_value(&repo).as_deref(),
+                Some(settings_new_value),
+                "提醒侧没有新数据时, 正式偏好必须保持设置页写入的新值"
+            );
+        }
+    }
+
+    /// 整改点 1 的另一面: 提醒侧自己真的拉到了新数据 (用直接替换内部
+    /// 课程来源模拟一次成功取数, 不发真实网络请求) 之后, 必须能正确写
+    /// 进正式偏好, 且基线随之更新为已写的值。
+    #[test]
+    fn reminder_side_new_fetch_is_written_into_official_prefs() {
+        let fetched_value = "fetched-by-reminder-side";
+
+        let source = source_with_cache(None);
+        let mut wiring = wiring_with(source, HashMap::new());
+        let mut repo = repo_with_cache(None);
+
+        // 没有任何变化的一帧: 不应该写入。
+        wiring.sync_holiday_disk_cache(&mut repo);
+        assert_eq!(year_value(&repo), None, "提醒侧还没有数据时不该凭空写入");
+
+        // 模拟提醒侧这条管线独立取数成功落进内部克隆偏好 (对位真实流程里
+        // `allows_reminder` 到点触发取数之后的状态), 不替换 baseline。
+        *wiring.runtime.source_mut() = source_with_cache(Some(fetched_value));
+
+        wiring.sync_holiday_disk_cache(&mut repo);
+        assert_eq!(
+            year_value(&repo).as_deref(),
+            Some(fetched_value),
+            "提醒侧真的拉到新数据后应该写进正式偏好"
+        );
+        assert_eq!(
+            wiring.holiday_disk_cache_baseline.get(YEAR_KEY),
+            Some(&PrefValue::string(fetched_value)),
+            "写入后基线应该更新为已写的值, 否则下一帧会被判定为又变了一次"
+        );
+
+        // 再跑一帧, 数据没有继续变化, 不应该再次判定为变化 (幂等)。
+        wiring.sync_holiday_disk_cache(&mut repo);
+        assert_eq!(year_value(&repo).as_deref(), Some(fetched_value));
+    }
+
+    /// 整改点 2: 没有变化时, 判定阶段只读, 不应该产生任何"要写入"的键——
+    /// 这正是 `sync_holiday_disk_cache` 在拿到空 `changed` 列表后提前
+    /// `return`、从不调用 `entries_mut()` 的前提条件。直接单测抽出来的
+    /// 纯函数 [`ReminderWiring::diff_holiday_disk_cache`], 不依赖
+    /// `Repo`/网络层, 断言"基线与新鲜值完全一致时, 没有任何键被判定为
+    /// 变化"。
+    #[test]
+    fn diff_is_empty_when_fresh_matches_baseline_so_no_mutable_access_is_needed() {
+        let baseline = HashMap::from([(YEAR_KEY.to_owned(), PrefValue::string("same"))]);
+        let fresh = vec![(YEAR_KEY.to_owned(), PrefValue::string("same"))];
+
+        let changed = ReminderWiring::diff_holiday_disk_cache(&baseline, fresh);
+
+        assert!(
+            changed.is_empty(),
+            "基线与新鲜值一致时不应判定任何键变化, 调用方据此跳过 entries_mut()"
+        );
+    }
+}
 #[cfg(test)]
 mod holiday_route_wiring {
     //! parity100 批次 I 测试: `Subpage::Holiday`/`Subpage::TableHoliday` 分派到
