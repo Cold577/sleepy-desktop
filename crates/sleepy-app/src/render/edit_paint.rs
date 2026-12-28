@@ -699,6 +699,8 @@ pub fn show_course_editor(
             .show(ui.ctx(), |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(360.0)
+                    .min_scrolled_height(360.0)
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for c in &candidates {
                             let label = if c.exists {

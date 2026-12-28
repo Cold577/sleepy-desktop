@@ -1586,12 +1586,23 @@ impl ShellApp {
                             // 修复轮 P3-1: 内容列 heightIn(max=520.dp)+verticalScroll
                             // (:214), 标题/按钮行在滚动域外(AlertDialog 槽位)。
                             // :214 heightIn(max=520.dp) 对位: 上限 520dp;
-                            // Area 内 available 无界, 不另做视口折算(弹窗
-                            // 平台窗自适配面归窗口层)。
+                            // Area 首帧 available 被 Spacing::default_area_size
+                            // 限到 400(egui 0.38.0 containers/area.rs:524-529),
+                            // ScrollArea::max_height 只做 at_most 上限裁剪
+                            // (scroll_area.rs:845 outer_size =
+                            // available_outer.size().at_most(max_size)), 不会把
+                            // 400 撑到 520, 导致内容被裁。min_scrolled_height
+                            // 会在 inner_size[d].max(min_scrolled_size[d])
+                            // (scroll_area.rs:850-856) 处强制抬高到上限; 高度
+                            // 本身是否滚动交给 auto_shrink[1]=true 按内容收缩
+                            // (scroll_area.rs:1291 一带)。上限取安卓值与屏幕
+                            // 可用高度中较小者, 避免小窗口按钮出屏(此处对话框
+                            // 内容定长, 暂无需要再取 min)。
                             egui::ScrollArea::vertical()
                                 .id_salt("webdav_settings_content")
                                 .max_height(520.0)
-                                .auto_shrink([false, false])
+                                .min_scrolled_height(520.0)
+                                .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     ui.spacing_mut().item_spacing.y = 12.0;
                                     // :216-224 serverUrl 单行。
@@ -1924,7 +1935,8 @@ impl ShellApp {
                                 egui::ScrollArea::vertical()
                                     .id_salt("webdav_remote_list")
                                     .max_height(400.0)
-                                    .auto_shrink([false, false])
+                                    .min_scrolled_height(400.0)
+                                    .auto_shrink([false, true])
                                     .show(ui, |ui| {
                                         for row in &view.rows {
                                             // 修复轮 P3-2: 单 TextButton 内
@@ -4388,6 +4400,8 @@ impl ShellApp {
                             }
                             egui::ScrollArea::vertical()
                                 .max_height(320.0)
+                                .min_scrolled_height(320.0)
+                                .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     ui.label(resolve_string("time_slot_rows"));
                                     for (index, row) in self.confirm_rows.iter_mut().enumerate() {
@@ -4819,6 +4833,8 @@ impl ShellApp {
                             });
                             egui::ScrollArea::vertical()
                                 .max_height(420.0)
+                                .min_scrolled_height(420.0)
+                                .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     for group in &self.selection_groups {
                                         let mut checked =
@@ -7555,6 +7571,102 @@ mod host_backup_wiring {
         out.textures_delta.clear();
     }
 
+    /// 对尾部图标按钮(filled_text_field 的 trailing_icon, 无文字锚)做真实
+    /// 鼠标点击:表意标签已无单独文字(图标按钮替换,:268-269), 用同一字段
+    /// 的 `label` 文字(如 "密码(可选)")定位所在行, 再用字段背景色块
+    /// (surface_container_highest, filled_text_field.rs:142
+    /// `painter.rect_filled`)求出该字段矩形, 图标触区宽 48
+    /// (filled_text_field.rs:43 TRAILING_TOUCH_TARGET, 位于框右端,
+    /// filled_text_field.rs:267-269 touch_rect), 中心即为图标点击坐标。
+    /// AccessKit 节点树默认未开(egui 0.38.0 context.rs:458
+    /// `is_accesskit_enabled` 缺省 false, 需显式 `enable_accesskit()`),
+    /// 单测未启用该集成, 故不走无障碍树查找, 改用几何推算定位。
+    /// 返回抬起帧的 `FullOutput`, 调用方可读其 `platform_output.events` 里的
+    /// `OutputEvent::Clicked(WidgetInfo{label,..})` 核对节点名称
+    /// (`Response::output_event` 在 egui 0.38.0 response.rs:1001-1009 里
+    /// 无条件 `ctx.output_mut(|o| o.events.push(event))`, 不依赖
+    /// AccessKit 是否启用)。
+    fn click_backup_trailing_icon(
+        c: &egui::Context,
+        app: &mut ShellApp,
+        field_label_text: &str,
+    ) -> egui::FullOutput {
+        const TRAILING_TOUCH_TARGET: f32 = 48.0;
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let first = paint_backup_route(c, app);
+        let label_pos = first
+            .shapes
+            .iter()
+            .filter_map(|cl| match &cl.shape {
+                egui::Shape::Text(t) if t.galley.job.text == field_label_text => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .next()
+            .unwrap_or_else(|| panic!("找不到字段标签文本 {field_label_text}"));
+        let field_rect = first
+            .shapes
+            .iter()
+            .filter_map(|cl| match &cl.shape {
+                egui::Shape::Rect(r)
+                    if r.fill == scheme.surface_container_highest
+                        && (r.rect.height()
+                            - sleepy_app::render::filled_text_field::MIN_HEIGHT)
+                            .abs()
+                            < 0.5
+                        && r.rect.y_range().contains(label_pos.y) =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .next()
+            .unwrap_or_else(|| panic!("找不到字段 {field_label_text} 所在的输入框矩形"));
+        let pos = egui::Pos2::new(
+            field_rect.right() - TRAILING_TOUCH_TARGET / 2.0,
+            field_rect.center().y,
+        );
+        let style = app.settings_style(UiStyle::Classic);
+        let base = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(600.0, 1400.0),
+            )),
+            ..Default::default()
+        };
+        let press = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            ..base.clone()
+        };
+        let mut mid = c.run_ui(press, |ui| {
+            app.paint_mine_route(ui, MineRoute::Backup, &scheme, style);
+        });
+        mid.textures_delta.clear();
+        let release = egui::RawInput {
+            events: vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            ..base
+        };
+        let mut out = c.run_ui(release, |ui| {
+            app.paint_mine_route(ui, MineRoute::Backup, &scheme, style);
+        });
+        out.textures_delta.clear();
+        out
+    }
+
     fn backup_texts(out: &egui::FullOutput) -> Vec<String> {
         out.shapes
             .iter()
@@ -7884,19 +7996,34 @@ mod host_backup_wiring {
         install_fonts(&c);
         click_backup_text(&c, &mut app, "WebDAV 备份", 0);
         assert!(!app.webdav.as_ref().unwrap().dialog.password_visible);
-        click_backup_text(&c, &mut app, "显示密码", 0);
+        // 密码可见切换现在是尾部图标按钮(filled_text_field trailing_icon),
+        // 不再有可点文字, 改用 click_backup_trailing_icon 按字段标签
+        // "密码(可选)"定位该行输入框, 对图标触区做真实鼠标点击。
+        let out = click_backup_trailing_icon(&c, &mut app, "密码（可选）");
         assert!(
             app.webdav.as_ref().unwrap().dialog.password_visible,
             ":271 取反"
         );
-        let out = paint_backup_route(&c, &mut app);
-        let texts = backup_texts(&out);
         assert!(
-            texts.iter().any(|t| t == "隐藏密码"),
-            ":268-269 可见态换隐藏文案"
+            out.platform_output.events.iter().any(|e| matches!(
+                e,
+                egui::output::OutputEvent::Clicked(info)
+                    if info.label.as_deref() == Some("隐藏密码")
+            )),
+            ":268-269 可见态换隐藏态节点名称, events={:?}",
+            out.platform_output.events
         );
-        click_backup_text(&c, &mut app, "隐藏密码", 0);
+        let out = click_backup_trailing_icon(&c, &mut app, "密码（可选）");
         assert!(!app.webdav.as_ref().unwrap().dialog.password_visible);
+        assert!(
+            out.platform_output.events.iter().any(|e| matches!(
+                e,
+                egui::output::OutputEvent::Clicked(info)
+                    if info.label.as_deref() == Some("显示密码")
+            )),
+            "隐藏态再点回显示密码, events={:?}",
+            out.platform_output.events
+        );
     }
 
     /// 修复轮 P3-1: 设置弹窗内容列 heightIn(max=520.dp)+verticalScroll
@@ -11603,7 +11730,10 @@ mod app_closeout_delete_entry {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
-                egui::vec2(600.0, 1400.0),
+                // 填充式输入框 MIN_HEIGHT=56 比旧版更高, 编辑页测试屏高从
+                // 1400 改为 2600, 容纳"删除课表"按钮不被裁到屏外
+                // (:521-526); 真实界面本身可滚动到, 这里只改测试视口。
+                egui::vec2(600.0, 2600.0),
             )),
             ..Default::default()
         };
@@ -11634,7 +11764,7 @@ mod app_closeout_delete_entry {
         let base = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
-                egui::vec2(600.0, 1400.0),
+                egui::vec2(600.0, 2600.0),
             )),
             ..Default::default()
         };
