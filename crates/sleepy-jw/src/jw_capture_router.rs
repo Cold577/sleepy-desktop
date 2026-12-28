@@ -14,6 +14,11 @@
 //! 末尾 `Frame` 兜底之间, 顺序与安卓逐项对齐。G05-084(classic_eams/
 //! eams5/AHU/正方终判)留给下一提交。
 //!
+//! 本提交落 G05-084: classic_eams(仅 school.enableFetch 为真时启用)、
+//! eams5(含 AHU 专用脚本切换)、T5 新版正方兜底(shouldUseZfNewFetch, 已
+//! 排除强智 ieas)。至此末尾一律落 `Frame` 帧抓取(T7 DFS, 已有调用点实
+//! 现, 本模块不重复)。三批合计覆盖 :601-833 整条判定链。
+//!
 //! 已知缺口: sg_asset 分支安卓侧依赖会话态(候选适配器列表 sgAdapters、
 //! 已选适配器 sgAdapterChoice、文档是否已用过 sgDocumentUsed), 这些状态
 //! 桌面仍未落地到本模块可读的纯输入里; 本模块只产出"应走 sg_asset 分
@@ -27,6 +32,9 @@
 //! current_url)、`school.enable_fetch`、`school.url` 四项传入
 //! `jw_capture_router::route(..)`, 按返回的 `CaptureRoute` 取出对应脚本模
 //! 板字符串后再调用 `evaluate_fetch_with_timeout(script, decision.timeout_ms, ...)`。
+
+use fancy_regex::Regex;
+use std::sync::OnceLock;
 
 use crate::parsers::chaoxing_share::is_share_url;
 
@@ -55,6 +63,46 @@ const JSON_SCHOOL_TYPES: [&str; 4] = ["sustech", "shsmu", "ygu", "zju_post"];
 /// JwSchoolApiCapture.scriptFor(:7-10): sues 走独立脚本(JwSuesCaptureScript),
 /// 其余三校共享 SCHOOL_API_FETCH_JS 模板, 路由判定上二者同归一个分支。
 const SCHOOL_API_TYPES: [&str; 4] = ["sues", "ccibe", "cppu", "jlu_post"];
+
+/// WEBVPN_HTTP_HEX(JwFetchRouting.kt:5): `/http/<4-8 位十六进制>/`。
+fn webvpn_http_hex_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"/http/[0-9a-f]{4,8}/").expect("webvpn hex 正则逐字固定"))
+}
+
+fn regex_contains(re: &Regex, haystack: &str) -> bool {
+    re.is_match(haystack).unwrap_or(false)
+}
+
+/// Kotlin `String.contains(other, ignoreCase = true)` 对位 — 安卓侧大小
+/// 写不敏感匹配, 不假定输入已归一化。
+fn current_url_contains_ci(haystack: &str, needle: &str) -> bool {
+    haystack
+        .to_ascii_lowercase()
+        .contains(&needle.to_ascii_lowercase())
+}
+
+/// shouldUseZfNewFetch(JwFetchRouting.kt:7-14) 直译。T5: 新版正方兜底,
+/// 仅在排除强智 ieas 后判定。
+fn should_use_zf_new_fetch(school_type: Option<&str>, current_url: &str) -> bool {
+    let is_ieas =
+        school_type == Some("qz_ieas") || current_url_contains_ci(current_url, "/ieas2.1/");
+    if is_ieas {
+        return false;
+    }
+    school_type == Some("zf_new")
+        || current_url_contains_ci(current_url, "/jwglxt/")
+        || current_url_contains_ci(current_url, "/kbcx/")
+        || regex_contains(webvpn_http_hex_regex(), current_url)
+}
+
+/// 安卓 `school.url.contains("ahu.edu.cn", ignoreCase = true) ||
+/// (wv.url ?: "").contains("ahu.edu.cn", ignoreCase = true)` (:798-800)
+/// 直译。
+fn is_ahu(school_url: &str, current_url: &str) -> bool {
+    current_url_contains_ci(school_url, "ahu.edu.cn")
+        || current_url_contains_ci(current_url, "ahu.edu.cn")
+}
 
 /// 路由判定结果应走的抓取路径(不含脚本内容)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,8 +139,17 @@ pub enum CaptureRoute {
     BoyaPp,
     QzApp,
     Bjtu,
-    /// 本提交暂未实现的其余分支(G05-083/G05-084)一律落在这里兜底; 后续
-    /// 提交会把真正命中的分支插在此兜底之前。
+    /// type == classic_eams 且 school.enableFetch 为真(48 校默认关闭)。
+    ClassicEams,
+    /// type == eams5 且学校地址或当前地址命中 ahu.edu.cn — 切安徽大学专
+    /// 用脚本(JwAhuCapture), 模板前缀仍按 eamsPathPrefixFor 推断替换。
+    Eams5Ahu,
+    /// type == eams5 且非 AHU — 常规 EAMS5(合工大等)。
+    Eams5,
+    /// T5 新版正方兜底(:826 shouldUseZfNewFetch), 已排除强智 ieas。
+    ZfNew,
+    /// T7: 其余一律落到帧抓取(JwWebViewFrameCapture, 已由现有调用点实
+    /// 现, 本模块不重复)。
     Frame,
 }
 
@@ -114,10 +171,10 @@ impl CaptureRouteDecision {
 /// - `school_type`: school.type(即 `School.ty`)。
 /// - `current_url`: 当前 WebView 地址(wv.url), 对位
 ///   `JwFetchRuntime::current_url`, 非学校目录里登记的 `school.url`。
-/// - `enable_fetch`: school.enableFetch, 本提交暂未消费(classic_eams 分支
-///   在后续提交加入)。
-/// - `school_url`: 学校目录登记地址(School.url), 本提交暂未消费(EAMS5/AHU
-///   分支在后续提交加入)。
+/// - `enable_fetch`: school.enableFetch, 仅 classic_eams 分支消费。
+/// - `school_url`: 学校目录登记地址(School.url), 仅 EAMS5/AHU 分支消费
+///   (安卓对该分支同时看 school.url 与 wv.url 两处, 其余分支只看 type 或
+///   当前地址, 不看 school.url)。
 pub fn route(
     school_type: Option<&str>,
     current_url: &str,
@@ -125,7 +182,6 @@ pub fn route(
     school_url: &str,
 ) -> CaptureRouteDecision {
     use CaptureRoute::*;
-    let _ = (enable_fetch, school_url);
 
     // :613-614 — type 或 URL 正则任一命中即走分享接口, 优先级最高(可覆盖
     // 任意已选学校, 因为分享链接本就与当前选校无关)。
@@ -196,6 +252,19 @@ pub fn route(
         if ty == "bjtu" {
             return CaptureRouteDecision::new(Bjtu, DEFAULT_TIMEOUT_MS);
         }
+        if ty == "classic_eams" && enable_fetch {
+            return CaptureRouteDecision::new(ClassicEams, DEFAULT_TIMEOUT_MS);
+        }
+        if ty == "eams5" {
+            return if is_ahu(school_url, current_url) {
+                CaptureRouteDecision::new(Eams5Ahu, DEFAULT_TIMEOUT_MS)
+            } else {
+                CaptureRouteDecision::new(Eams5, DEFAULT_TIMEOUT_MS)
+            };
+        }
+    }
+    if should_use_zf_new_fetch(school_type, current_url) {
+        return CaptureRouteDecision::new(ZfNew, DEFAULT_TIMEOUT_MS);
     }
     CaptureRouteDecision::new(Frame, DEFAULT_TIMEOUT_MS)
 }
@@ -322,6 +391,112 @@ mod tests {
     }
 
     #[test]
+    fn classic_eams_requires_enable_fetch() {
+        // 48 校 enableFetch 恒 false → 零影响, 不进入 ClassicEams 分支,
+        // 落到末尾帧抓取 fallback。
+        assert_eq!(
+            route(Some("classic_eams"), "https://x.example", false, ""),
+            d(&CaptureRoute::Frame, DEFAULT_TIMEOUT_MS),
+        );
+        assert_eq!(
+            route(Some("classic_eams"), "https://x.example", true, ""),
+            d(&CaptureRoute::ClassicEams, DEFAULT_TIMEOUT_MS),
+        );
+    }
+
+    #[test]
+    fn eams5_ahu_by_school_url() {
+        assert_eq!(
+            route(
+                Some("eams5"),
+                "https://portal.example/x",
+                false,
+                "https://jw.ahu.edu.cn/eams5-student",
+            ),
+            d(&CaptureRoute::Eams5Ahu, DEFAULT_TIMEOUT_MS),
+        );
+    }
+
+    #[test]
+    fn eams5_ahu_by_current_url_case_insensitive() {
+        // :798-800 两处 contains 均 ignoreCase=true, school.url 可为空
+        // (比如直接从登录页跳转到 AHU 域名)。
+        assert_eq!(
+            route(
+                Some("eams5"),
+                "https://JW.AHU.EDU.CN/eams5-student",
+                false,
+                ""
+            ),
+            d(&CaptureRoute::Eams5Ahu, DEFAULT_TIMEOUT_MS),
+        );
+    }
+
+    #[test]
+    fn eams5_plain_when_not_ahu() {
+        assert_eq!(
+            route(
+                Some("eams5"),
+                "https://portal.example/x",
+                false,
+                "https://portal.example",
+            ),
+            d(&CaptureRoute::Eams5, DEFAULT_TIMEOUT_MS),
+        );
+    }
+
+    #[test]
+    fn zf_new_by_type_or_url_patterns() {
+        assert_eq!(
+            route(Some("zf_new"), "https://x.example", false, ""),
+            d(&CaptureRoute::ZfNew, DEFAULT_TIMEOUT_MS),
+        );
+        assert_eq!(
+            route(
+                None,
+                "https://portal.example/jwglxt/xskbcx/xskbcx_cxxskbcxIndex.html",
+                false,
+                "",
+            ),
+            d(&CaptureRoute::ZfNew, DEFAULT_TIMEOUT_MS),
+        );
+        assert_eq!(
+            route(None, "https://portal.example/kbcx/student", false, ""),
+            d(&CaptureRoute::ZfNew, DEFAULT_TIMEOUT_MS),
+        );
+        assert_eq!(
+            route(
+                None,
+                "https://webvpn.example/http/77ab12cd/jw.example.edu.cn/",
+                false,
+                "",
+            ),
+            d(&CaptureRoute::ZfNew, DEFAULT_TIMEOUT_MS),
+        );
+    }
+
+    #[test]
+    fn zf_new_excludes_qz_ieas_even_with_matching_url() {
+        // shouldUseZfNewFetch(:7-14): isIeas 为真时整体短路返回 false,
+        // 即使 URL 同时命中 /jwglxt/ 等正方特征, 强智 ieas 仍不得落到
+        // zf_new, 必须落到帧抓取 fallback(强智自身走其专属解析器, 不在
+        // 本批抓取路由范围内新增分支)。
+        assert_eq!(
+            route(
+                Some("qz_ieas"),
+                "https://portal.example/jwglxt/x",
+                false,
+                ""
+            ),
+            d(&CaptureRoute::Frame, DEFAULT_TIMEOUT_MS),
+        );
+        assert_eq!(
+            route(None, "https://portal.example/ieas2.1/jwglxt/x", false, ""),
+            d(&CaptureRoute::Frame, DEFAULT_TIMEOUT_MS),
+        );
+    }
+
+    #[test]
     fn frame_fallback_when_nothing_matches() {
         assert_eq!(
             route(Some("urp"), "https://portal.example/urp/x", false, ""),
@@ -330,6 +505,56 @@ mod tests {
         assert_eq!(
             route(None, "https://portal.example/login", false, ""),
             d(&CaptureRoute::Frame, DEFAULT_TIMEOUT_MS),
+        );
+    }
+
+    #[test]
+    fn priority_order_locked_protocol_types_are_disjoint() {
+        // 顺序测试: 各协议类型字符串集合两两不相交, 锁定判定顺序本身不
+        // 会因为集合重叠而产生歧义 — 任何一个类型字符串最多落在一个分
+        // 支判定里。
+        let mut all: Vec<&str> = Vec::new();
+        all.extend(TREEWISE_TYPES);
+        all.extend(PAGED_TYPES);
+        all.extend(JSON_SCHOOL_TYPES);
+        all.extend(SCHOOL_API_TYPES);
+        all.extend([
+            "chaoxing_share",
+            "buaa",
+            "ustc",
+            "fdu",
+            "sg_asset",
+            "wisedu",
+            "neu",
+            "seu",
+            "nuit",
+            "kust",
+            "yethan",
+            "cqu",
+            "cf_new",
+            "whut",
+            "chaoxing",
+            "boya_pp",
+            "qz_app",
+            "bjtu",
+            "classic_eams",
+            "eams5",
+            "zf_new",
+            "qz_ieas",
+        ]);
+        let unique: std::collections::HashSet<&str> = all.iter().copied().collect();
+        assert_eq!(all.len(), unique.len(), "协议类型集合必须两两不相交");
+    }
+
+    #[test]
+    fn priority_order_locked_share_url_beats_zf_new_pattern() {
+        // 顺序测试: :613-614 的分享链接 URL 正则在判定链最前, 即使当前地
+        // 址同时命中 zf_new 的 /jwglxt/ 特征(理论上不会真实出现, 但用来
+        // 锁定"先判分享、再判新版正方"的先后关系不因巧合 URL 而反转)。
+        let url = "https://kb.chaoxing.com/jwglxt/share.html?a=1";
+        assert_eq!(
+            route(None, url, false, ""),
+            d(&CaptureRoute::ChaoxingShare, DEFAULT_TIMEOUT_MS),
         );
     }
 }
