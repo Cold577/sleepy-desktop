@@ -1529,6 +1529,10 @@ fn paint_week_view_face(
 /// 参数只为与其余三种形态同签名而保留。
 /// 估窗的行高、量宽与 statusH 在本函数内按安卓 WeekViewWidget.kt:67-88 求, 与 paint_week_view_face
 /// 画课名同源, 不由调用方传入; 由调用方另传一套行高与量宽时, 估出的窗口会和画出来的对不上。
+/// WeekView 族绘制: 按安卓 renderWeekView(:1183-1204) SMALL 变体 + 容器宽度 <150dp 走紧凑档
+/// (renderWeekViewCompact :1186-1204), 用 compact_shown_days(单一口径, 与 WeekList 共用)换日列,
+/// keepDateOrder=true 保真实日期序(规避周日窗口跨 dayOfWeek 边界重排); REGULAR 或 SMALL 被拖大
+/// ≥150dp 仍走星序全量排版(renderWeekViewRegular 函数体逐字节不变, 只换 shown 的来源)。
 #[allow(clippy::too_many_arguments)]
 pub fn show_week_view_widget(
     ui: &mut egui::Ui,
@@ -1542,7 +1546,12 @@ pub fn show_week_view_widget(
     use_alias: bool,
 ) {
     use crate::widgets::models::{SemesterStatus, WeekDisplayStatus};
-    let shown: Vec<DayData> = {
+    let rect = ui.available_rect_before_wrap();
+    let is_compact = matches!(family, WidgetFamily::WeekViewSmall) && rect.width() < 150.0;
+    let shown: Vec<DayData> = if is_compact {
+        let today_dow = today.weekday().number_from_monday() as i32;
+        compact_shown_days(data, &data.visible_days, today_dow)
+    } else {
         let mut d = data
             .days
             .iter()
@@ -1552,7 +1561,6 @@ pub fn show_week_view_widget(
         d.sort_by_key(|d| d.day_of_week);
         d
     };
-    let rect = ui.available_rect_before_wrap();
     let col_w = week_family_column_rects(rect, shown.len(), 1.0, false)
         .first()
         .map_or(rect.width(), |c| c.width());

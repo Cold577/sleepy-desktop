@@ -370,6 +370,73 @@ fn week_list_small_under_150_uses_injected_compact_window_in_date_order() {
     );
 }
 
+/// 不变量(M-064): renderWeekView(:1183-1204) SMALL 变体 + 容器宽度 <150dp 走紧凑档
+/// (renderWeekViewCompact :1186-1204), 用 compact_shown_days(与 WeekList 共用单一口径)换列
+/// (本例注入周一/周二/周三三天真实窗口, 日期序与星序一致, 便于用列数与填色双重断言);
+/// ≥150dp 或非 SMALL 变体仍走全量 7 列星序排版(升档后恢复全量)。
+#[test]
+fn week_view_small_under_150_uses_injected_compact_window_in_date_order() {
+    let mut week = standard_week();
+    let monday = d("2026-12-07");
+    let tuesday = d("2026-12-08");
+    let wednesday = d("2026-12-09");
+    week.compact_window = week
+        .days
+        .iter()
+        .filter(|d| d.day_of_week == 1 || d.day_of_week == 2 || d.day_of_week == 3)
+        .cloned()
+        .collect();
+
+    let narrow = week_list_column_fills(&form_frame_with_today(
+        WidgetFamily::WeekViewSmall,
+        &week,
+        100.0,
+        110.0,
+        tuesday,
+    ));
+    assert_eq!(
+        narrow.len(),
+        3,
+        "SMALL 档宽 100(<150) 应只画注入窗口的 3 列"
+    );
+    let scheme = light_scheme();
+    assert_eq!(
+        narrow,
+        vec![
+            scheme.surface_container,
+            scheme.primary_container,
+            scheme.surface_container,
+        ],
+        "三列应按日期序(周一、周二、周三)排布, 今天(周二)居中高亮"
+    );
+
+    let wide = week_list_column_fills(&form_frame_with_today(
+        WidgetFamily::WeekViewSmall,
+        &week,
+        300.0,
+        250.0,
+        wednesday,
+    ));
+    assert_eq!(
+        wide.len(),
+        7,
+        "SMALL 档被拖大到 300(>=150) 应升档回全量 7 列排版"
+    );
+
+    let regular = week_list_column_fills(&form_frame_with_today(
+        WidgetFamily::WeekView,
+        &week,
+        100.0,
+        110.0,
+        monday,
+    ));
+    assert_eq!(
+        regular.len(),
+        7,
+        "REGULAR 档(非 SMALL)即使宽 100 也不走紧凑档, 仍画全量 7 列"
+    );
+}
+
 /// 不变量: 紧凑网格每次绘制的第一个图元都是整幅容器底, 矩形永远等于窗口矩形,
 /// 圆角 18dp, 无外观时取 surfaceContainer; 表头与课卡都画在它之后。
 /// 安卓 WeekGridWidgetProvider.kt:228 bgContainer、:305-308 drawRoundRect(0, 0, wPx, hPx, 18dp)。
@@ -732,13 +799,14 @@ fn bitmap_forms_paint_window_sized_backdrop_first_in_every_tier() {
                 bg.fill, scheme.surface,
                 "{family:?} {w}x{h}: 无外观时整幅底取 surface"
             );
-            // 临时豁免, 只限周列表/周视图宽小于 150: 安卓 WidgetBitmapRenderers.kt:1194-1196 与
-            // WeekListWidget.kt:46 在 SMALL 变体且宽小于 150 时都走各自的 Compact 渲染器
-            // (紧凑三天窗口 + Regular 渲染器缩小版), 真实应用对小档传 WeekListSmall/WeekViewSmall;
-            // 本测试矩阵固定传 WidgetFamily::WeekList/WeekView(REGULAR 档), 不是真实宿主在容器
-            // <150dp 时会传的族, 维持豁免; WeekListSmall 的 compact 分支见
-            // week_list_compact_window_* 系列测试(本批新增), 不复用本矩阵的 standard_week 夹具
-            // (其 compact_window 恒为全周七天, 不适合断言 3 天紧凑窗)。
+            // 临时豁免, 只限周列表/周视图宽小于 150(110x110 这档): 本矩阵固定传 REGULAR 族
+            // (WidgetFamily::WeekList/WeekView, 非 Small), 在该族 7 列等分挤到 110dp 宽时
+            // (week_family_column_rects 产生的列已窄于课名文字量宽), 列内课名/标题有时会
+            // 画出列卡左沿一点点(非 M-064 紧凑档问题, Small<150 的紧凑档走 compact_shown_days
+            // 换列后列少了、列更宽, 不复现; 此豁免是 REGULAR 族窄列几何的既有行为, 留待几何
+            // 批次收紧, 非本批范围)。Small<150 的紧凑档分支见 week_list_small_under_150_*
+            // 与 week_view_small_under_150_* 系列测试(M-063/M-064), 不复用本矩阵的
+            // standard_week 夹具(其 compact_window 恒为全周七天, 不适合断言 3 天紧凑窗)。
             if matches!(family, WidgetFamily::WeekView | WidgetFamily::WeekList) && w < 150.0 {
                 continue;
             }
