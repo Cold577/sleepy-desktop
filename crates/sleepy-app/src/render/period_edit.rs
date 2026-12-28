@@ -1,31 +1,31 @@
 //! 作息表编辑页(PeriodTableEditScreen.kt:95-513)绘制层。
-//! 冻结基线 b356e2349。纯逻辑消费 `screens::manage::periods`(G10-068/G10-069),
-//! 本文件只补绘制面与动作出口, 不新增任何决策/校验逻辑。
+//! 冻结基线 b356e2349。节次区复用 `TimeSlotEditor` 等价消费面
+//! (render::manage::show_time_slot_editor, 与编辑课表页同款组件), 本页
+//! period_options 传空 / selected_bind 传 None — 本页没有「作息表」第三
+//! Tab(2026-09-20 用户拍板, aa23a443: 绑定只存在于课表→作息表单向)。
 //!
-//! 批次 10(parity-periods-editor): 台账 G10-068 判定为"整页缺失", G10-069(并入
-//! G10-068)记录的是折叠初值差异 —— PeriodTableEditScreen.kt:118
-//! `timeSlotsExpanded = remember { true }`, 与 EditTableScreen.kt:134 的
-//! `rememberSaveable { false }` 不同源(两页各自初值, 互不派生)。
+//! 批次 10(parity-periods-editor)历史记录保留: G10-068/G10-069 判定 +
+//! 折叠初值差异(:118 timeSlotsExpanded 默认 true, 与编辑课表页 :134 默认
+//! false 不同源, 互不派生)。
 //!
-//! 本批不改 `main.rs`: 这里只导出 [`PeriodEditState`]、[`PeriodEditAction`] 与
-//! [`draw_period_edit_page`] 绘制入口。接入 `main.rs` 需要之后的批次补三处:
-//! 1. `Subpage` 枚举新增 `PeriodTableEdit(i64, bool)` 分支(id + is_new_unsaved);
-//! 2. 路由分派处调用 `draw_period_edit_page` 并把返回的 [`PeriodEditAction`]
-//!    接到现有的 `periods.rs` 纯函数(`prepare_period_save` /
-//!    `period_delete_dialog` / `period_back_decision` / `period_copy_navigation`
-//!    等, 全部已就绪)与仓库写入副作用;
-//! 3. 作息表管理列表/编辑课表页的"进入编辑"动作改为导航到该 Subpage(当前仍是
-//!    空白, 待接线批次处理)。
+//! C09g 第 3 步接线完: 节次编辑(手动/自动两 Tab)、保存前预览
+//! (`screens::manage::periods::{preview_scope_course_ids}` +
+//! `sleepy_core::time_table::preview_period_table_change`)、删除三处的纯
+//! 绘制/状态面在本文件; 仓库写入与弹窗 Modal 包裹留给 `route_seam::period_edit`
+//! (main.rs 新增的 period_edit_* 方法持有 repo 访问权)。
 //!
 //! 分享(`PeriodTableShareSheet`, v1.0.56 T11)依赖平台级分享能力, 桌面尚无对应
 //! 通道, 本批只保留 [`PeriodEditAction::Share`] 动作出口, 不绘制底部弹窗内容。
+//! 复制(Copy)本批不接, `show_copy_dialog`/`copy_name` 字段保留供后续批次。
 
 use egui::Color32;
 use sleepy_core::model::PeriodTable;
 use sleepy_core::time_table::{PeriodTablePreview, PeriodValidationResult, TimeSlotRow};
 use sleepy_jw::pipeline::smart_config::SmartPeriodConfig;
 
-use crate::render::manage::show_period_preview;
+use crate::render::manage::{show_period_preview, show_time_slot_editor};
+use crate::render::strings::resolve_string;
+use crate::screens::manage::edit_table::{EditTableForm, TimeSlotEditorUiState};
 use crate::screens::manage::periods::{
     check_period_copy_name, period_back_decision, period_delete_dialog, period_preview_display,
     prepare_period_save, PeriodBackDecision, PeriodCopyCheck, PeriodDeleteDialog,
@@ -38,13 +38,16 @@ use crate::theme::shape::{corner_radius, ShapeToken};
 /// 页面状态(PeriodTableEditScreen.kt:106-135 remember 群)。
 /// `time_slots_expanded` 默认 `true`(:118), 与编辑课表页的折叠默认 `false`
 /// 语义不同, 两者互不共享初值(G10-069)。
+/// 节次区复用编辑课表页同款 `EditTableForm`/`TimeSlotEditorUiState`
+/// (C09g 第 3 步接线): 本页只用得上 `form.name`/`form.rows`/
+/// `form.stored_config` 三个字段, `start_date`/`max_week_text`/
+/// `baseline_*` 对作息表无意义, 恒留空。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeriodEditState {
     pub table: PeriodTable,
-    pub name: String,
+    pub form: EditTableForm,
+    pub editor: TimeSlotEditorUiState,
     pub time_slots_expanded: bool,
-    pub rows: Vec<TimeSlotRow>,
-    pub smart_config: Option<SmartPeriodConfig>,
     pub error: Option<String>,
     pub unsaved_new: bool,
     pub saving: bool,
@@ -57,15 +60,40 @@ pub struct PeriodEditState {
 impl PeriodEditState {
     /// 以既有表进入编辑(:106-135); `unsaved_new`=true 对应"新建后直接进入"
     /// (管理页保证已存在于仓库, 本层不负责新建写库)。
+    /// 智能配置从 `table.smart_config_json` 解码, 能 derive 当前行则原样
+    /// 保留(issue#23 Task 4), 否则按行重推断; 不可推断留给调用方兜底
+    /// (此处用最简默认: 总节数=行数下限 1, 起点取首行 start 或 08:00)。
     pub fn new(table: PeriodTable, rows: Vec<TimeSlotRow>, unsaved_new: bool) -> Self {
         let name = table.name.clone();
+        let stored: Option<SmartPeriodConfig> = serde_json::from_str(&table.smart_config_json)
+            .ok()
+            .filter(|_| !table.smart_config_json.is_empty());
+        let resolved =
+            sleepy_jw::pipeline::smart_config::resolve_auto_period_config(&rows, stored.as_ref())
+                .unwrap_or_else(|| SmartPeriodConfig {
+                    total_periods: (rows.len() as i32).max(1),
+                    start_time: rows
+                        .first()
+                        .map(|r| r.start.clone())
+                        .filter(|s| !sleepy_core::format::kotlin_is_blank(s))
+                        .unwrap_or_else(|| "08:00".to_owned()),
+                    ..Default::default()
+                });
+        let form = EditTableForm {
+            name,
+            start_date: String::new(),
+            max_week_text: String::new(),
+            rows,
+            stored_config: Some(resolved),
+            baseline_time_json: String::new(),
+            baseline_config_json: String::new(),
+        };
         Self {
             table,
-            name,
+            form,
+            editor: TimeSlotEditorUiState::default(),
             // :118 — 本页折叠默认展开, 与编辑课表页相反。
             time_slots_expanded: true,
-            rows,
-            smart_config: None,
             error: None,
             unsaved_new,
             saving: false,
@@ -105,7 +133,9 @@ pub enum PeriodEditAction {
 }
 
 /// 整页绘制入口(main.rs 之外的消费面)。返回本帧产生的全部动作, 由调用方
-/// (未来的 main.rs 接线批次)按顺序应用到 [`PeriodEditState`] 与仓库副作用。
+/// (main.rs 的 `period_edit_*` 方法)按顺序应用到 [`PeriodEditState`] 与
+/// 仓库副作用。节次区直接复用 `show_time_slot_editor`(写回 `state.form`
+/// 内部完成, 本函数不用再单独产出 `RowsChanged`)。
 pub fn draw_period_edit_page(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -119,8 +149,9 @@ pub fn draw_period_edit_page(
             ui.spacing_mut().item_spacing.y = 12.0;
 
             // 名称卡(:222-234)。
-            ui.label("作息表名称");
-            let mut name = state.name.clone();
+            let name_label = resolve_string("period_table_name_label");
+            ui.label(&name_label);
+            let mut name = state.form.name.clone();
             if ui.add(egui::TextEdit::singleline(&mut name)).changed() {
                 actions.push(PeriodEditAction::NameChanged(name));
             }
@@ -129,12 +160,12 @@ pub fn draw_period_edit_page(
 
             // 节次折叠卡(:238-285)。
             let header_label = format!(
-                "共 {} 节 · {}",
-                state.rows.len(),
+                "{} · {}",
+                resolve_string("n_periods").replacen("%1$d", &state.form.rows.len().to_string(), 1),
                 if state.time_slots_expanded {
-                    "收起"
+                    resolve_string("collapse")
                 } else {
-                    "展开"
+                    resolve_string("expand")
                 }
             );
             if ui
@@ -144,9 +175,18 @@ pub fn draw_period_edit_page(
                 actions.push(PeriodEditAction::ToggleTimeSlots);
             }
             if state.time_slots_expanded {
-                for row in &state.rows {
-                    ui.label(crate::render::manage::time_slot_row_label(row));
-                }
+                // period_options 传空 + selected_bind 传 None: 本页没有
+                // 「作息表」第三 Tab(2026-09-20 用户拍板), 只剩手动/自动两项。
+                // 组件内部直接写回 state.form(行/智能配置), 产出的
+                // SelectPeriodBind 动作在本页不可能出现, 原样丢弃。
+                let _ = show_time_slot_editor(
+                    ui,
+                    scheme,
+                    &mut state.form,
+                    &mut state.editor,
+                    &[],
+                    None,
+                );
             }
 
             if let Some(msg) = &state.error {
@@ -155,10 +195,10 @@ pub fn draw_period_edit_page(
 
             ui.separator();
 
-            // 保存(:299-328)。
+            // 保存(:299-328): 安卓此按钮文案复用 edit_table_save, 桌面同口径。
             if ui
                 .add(
-                    egui::Button::new("保存")
+                    egui::Button::new(resolve_string("edit_table_save"))
                         .fill(scheme.primary)
                         .corner_radius(corner_radius(ShapeToken::Large))
                         .min_size(egui::vec2(ui.available_width(), REGULAR_BUTTON_HEIGHT_DP)),
@@ -172,7 +212,7 @@ pub fn draw_period_edit_page(
             if !state.unsaved_new
                 && ui
                     .add(
-                        egui::Button::new("删除")
+                        egui::Button::new(resolve_string("period_table_delete_confirm"))
                             .fill(scheme.error_container)
                             .corner_radius(corner_radius(ShapeToken::Large))
                             .min_size(egui::vec2(ui.available_width(), REGULAR_BUTTON_HEIGHT_DP)),
@@ -187,6 +227,8 @@ pub fn draw_period_edit_page(
 }
 
 /// 保存预览弹窗绘制(:366-436); 展示面沿用既有 [`period_preview_display`]。
+/// 调用方(route_seam::period_edit)负责套 `egui::Modal` 遮罩/居中/宽度限制,
+/// 本函数只画弹窗内容与确认/取消两个按钮, 不关心外层承载。
 pub fn draw_period_preview_dialog(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -198,10 +240,13 @@ pub fn draw_period_preview_dialog(
     egui::Frame::new().show(ui, |ui| {
         show_period_preview(ui, scheme, &display);
         ui.horizontal(|ui| {
-            if ui.button("确认").clicked() {
+            if ui
+                .button(resolve_string("period_table_preview_confirm"))
+                .clicked()
+            {
                 action = Some(PeriodEditAction::ConfirmSave);
             }
-            if ui.button("取消").clicked() {
+            if ui.button(resolve_string("cancel")).clicked() {
                 action = Some(PeriodEditAction::CancelSave);
             }
         });
@@ -210,6 +255,7 @@ pub fn draw_period_preview_dialog(
 }
 
 /// 删除确认弹窗绘制(:439-478); 展示面沿用既有 [`period_delete_dialog`]。
+/// 承载同上, 调用方负责 Modal 包裹。
 pub fn draw_period_delete_dialog(
     ui: &mut egui::Ui,
     source: &PeriodTable,
@@ -225,10 +271,10 @@ pub fn draw_period_delete_dialog(
             ui.label(hint);
         }
         ui.horizontal(|ui| {
-            if ui.button("删除").clicked() {
+            if ui.button(resolve_string("delete")).clicked() {
                 action = Some(PeriodEditAction::ConfirmDelete);
             }
-            if ui.button("取消").clicked() {
+            if ui.button(resolve_string("cancel")).clicked() {
                 action = Some(PeriodEditAction::CancelDelete);
             }
         });
@@ -238,6 +284,7 @@ pub fn draw_period_delete_dialog(
 
 /// 复制命名弹窗绘制(CopyNameDialog 消费, :488-513)。撞名校验复用既有
 /// [`check_period_copy_name`]; 确认动作只登记意图, 实际建表由接线批次执行。
+/// 本批(C09g 第 3 步)不接复制, 函数保留未变供后续批次接线。
 pub fn draw_period_copy_dialog(
     ui: &mut egui::Ui,
     state: &mut PeriodEditState,
@@ -284,9 +331,9 @@ pub fn period_back_action(unsaved_new: bool, has_discard_pending: bool) -> Perio
 pub fn apply_request_save(state: &mut PeriodEditState) -> Option<PeriodTable> {
     match prepare_period_save(
         &state.table,
-        &state.name,
-        &state.rows,
-        state.smart_config.as_ref(),
+        &state.form.name,
+        &state.form.rows,
+        state.form.stored_config.as_ref(),
     ) {
         Ok(updated) => {
             state.error = None;
@@ -334,7 +381,7 @@ mod tests {
         let state =
             PeriodEditState::new(sample_table(), vec![sample_row(1, "08:00", "08:45")], false);
         assert!(state.time_slots_expanded);
-        assert_eq!(state.name, "作息表 A");
+        assert_eq!(state.form.name, "作息表 A");
         assert!(!state.unsaved_new);
     }
 
@@ -403,5 +450,21 @@ mod tests {
         assert!(decision.discard_unsaved);
         assert!(decision.only_if_unbound);
         assert!(!decision.close_after_cleanup);
+    }
+
+    /// C09g 第 3 步: 节次区改行后智能配置按 onRowsChange 规则重算
+    /// (resolveAutoPeriodConfig 能 derive 当前行则直接保留原配置)。
+    #[test]
+    fn new_state_derives_smart_config_from_rows_when_possible() {
+        let state = PeriodEditState::new(
+            sample_table(),
+            vec![
+                sample_row(1, "08:00", "08:45"),
+                sample_row(2, "08:55", "09:40"),
+            ],
+            false,
+        );
+        let config = state.form.stored_config.expect("应能派生智能配置");
+        assert!(config.total_periods >= 2);
     }
 }

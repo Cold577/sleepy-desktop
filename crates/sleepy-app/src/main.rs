@@ -3237,6 +3237,117 @@ impl ShellApp {
         self.reload_data();
     }
 
+    /// C09g 第 3 步 1/6: 保存按钮(PeriodTableEditScreen.kt:299-328)。校验
+    /// 失败只回填错误文案(apply_request_save 内部已处理); 通过则按
+    /// `preview_scope_course_ids` 在全库课程里按绑定表过滤(禁止只用当前
+    /// 选中表课程, 会漏掉其他绑定表), 再用 `preview_period_table_change`
+    /// 算变化, 存进 pending 槽等待确认弹窗。
+    fn period_edit_request_save(&mut self) {
+        let Some(state) = self.period_edit.as_mut() else {
+            return;
+        };
+        if state.saving {
+            return;
+        }
+        let Some(updated) = sleepy_app::render::period_edit::apply_request_save(state) else {
+            return;
+        };
+        let period_id = state.table.id;
+        let old_time_json = state.table.time_json.clone();
+        let new_time_json = updated.time_json.clone();
+        let tables = self.repo.get_all_tables();
+        let all_courses = self.repo.get_all_courses();
+        let scope_ids = sleepy_app::screens::manage::periods::preview_scope_course_ids(
+            period_id,
+            &tables,
+            &all_courses,
+        );
+        let scoped_courses: Vec<sleepy_core::model::Course> = all_courses
+            .into_iter()
+            .filter(|c| scope_ids.contains(&c.id))
+            .collect();
+        let preview = sleepy_core::time_table::preview_period_table_change(
+            &old_time_json,
+            &new_time_json,
+            &scoped_courses,
+        );
+        if let Some(state) = self.period_edit.as_mut() {
+            state.pending.table = Some(updated);
+            state.pending.preview = Some(preview);
+        }
+    }
+
+    /// C09g 第 3 步 2/6: 预览弹窗确认(:378-387)——取出待存行写库
+    /// (`repo.update_period_table_content`, 事务内含边缘课保身份迁移),
+    /// unsavedNew 解除、刷新数据、出栈回列表。取消(3/6)只清双槽, 零写库
+    /// 零撤销记录。
+    fn period_edit_confirm_save(&mut self) {
+        let Some(table) = self.period_edit.as_mut().and_then(|s| s.pending.confirm()) else {
+            return;
+        };
+        self.repo.update_period_table_content(&table);
+        self.period_edit = None;
+        self.reload_data();
+        self.close_subpage();
+    }
+
+    /// C09g 第 3 步 3/6: 预览弹窗取消/挡板/Esc(:436 onDismissRequest) ——
+    /// 双槽清空, 不写库不留撤销记录, 留在编辑页。
+    fn period_edit_cancel_save(&mut self) {
+        if let Some(state) = self.period_edit.as_mut() {
+            state.pending.cancel();
+        }
+    }
+
+    /// C09g 第 3 步 4/6: 删除按钮(:343 showDeleteConfirm=true); 绘制层已按
+    /// `!unsaved_new` 门控按钮可见性, 这里不重复判断。
+    fn period_edit_request_delete(&mut self) {
+        if let Some(state) = self.period_edit.as_mut() {
+            state.show_delete_confirm = true;
+        }
+    }
+
+    /// C09g 第 3 步 5/6: 删除确认(:438-450) —— 明确删除不带
+    /// onlyIfUnbound(与"放弃未保存新表"的 only_if_unbound=true 语义不同),
+    /// 仓库事务内把绑定课表的生效作息先冻结进各表, 课表本身保留原作息。
+    fn period_edit_confirm_delete(&mut self) {
+        let Some(id) = self.period_edit.as_ref().map(|s| s.table.id) else {
+            return;
+        };
+        let today = self.data_now().date();
+        let _ = self.repo.delete_period_table(id, false, today);
+        self.period_edit = None;
+        self.reload_data();
+        self.close_subpage();
+    }
+
+    /// C09g 第 3 步 6/6: 删除确认弹窗取消/挡板/Esc —— 只收起弹窗。
+    fn period_edit_cancel_delete(&mut self) {
+        if let Some(state) = self.period_edit.as_mut() {
+            state.show_delete_confirm = false;
+        }
+    }
+
+    /// C09g: 保存预览/删除确认两个 Modal 弹窗打开时, Esc 应只关弹窗
+    /// (egui::Modal 的 should_close 语义), 不能顺带触发
+    /// `handle_period_edit_back` 把整页一起退出 —— 本方法在全局 Esc
+    /// 处理链里排在 `handle_subpage_esc` 之前(与 `dismiss_jw_error_dialog_on_back`
+    /// 同一优先级), 命中即消费, 不再往下传。
+    fn dismiss_period_edit_dialog_on_back(&mut self) -> bool {
+        let Some(state) = self.period_edit.as_mut() else {
+            return false;
+        };
+        if state.pending.table.is_some() || state.pending.preview.is_some() {
+            state.pending.cancel();
+            return true;
+        }
+        if state.show_delete_confirm {
+            state.show_delete_confirm = false;
+            return true;
+        }
+        false
+    }
+
     /// editorBaselineConfigJson(:213-215): resolve 后配置的 JSON 编码;
     /// 不可推断走最简默认兜底(:203-207)。
     fn edit_form_baseline_config(
@@ -3796,6 +3907,9 @@ impl eframe::App for ShellApp {
                 self.detail_sheet = None;
             } else if self.dismiss_jw_error_dialog_on_back() {
                 // P2-4 (a): 错误弹窗 onDismissRequest(:1490) 先于子页返回。
+            } else if self.dismiss_period_edit_dialog_on_back() {
+                // C09g: 作息表编辑页的保存预览/删除确认弹窗同样先于子页返回
+                // (弹窗开着时 Esc 只关弹窗, 不能连带 handle_period_edit_back)。
             } else if !self.handle_subpage_esc() {
                 // P1-2: 子页层已在 handle_subpage_esc 内消费(EditTable 走
                 // handle_edit_table_back 同链); 主页层交 back 状态机。
@@ -8961,7 +9075,7 @@ mod host_tables_wiring {
 
         let state = app.period_edit.as_ref().expect("应进入编辑态");
         assert_eq!(state.table.id, period_id);
-        assert_eq!(state.name, "乙作息");
+        assert_eq!(state.form.name, "乙作息");
         assert!(!state.unsaved_new);
         assert_eq!(app.subpages.last().copied(), Some(Subpage::PeriodEdit));
     }
@@ -9040,6 +9154,156 @@ mod host_tables_wiring {
         assert!(app.repo.get_period(new_id).is_none());
         assert_eq!(app.repo.get_all_period_tables().len(), before);
         assert!(app.subpages.is_empty());
+    }
+
+    /// C09g 第 3 步: 改一节时间后保存并确认, 库里 time_json 真的变了。
+    #[test]
+    fn period_edit_save_confirm_changes_time_json_in_repo() {
+        let (mut app, a, _b) = two_table_app();
+        let period_id = app.repo.insert_period_table_stamped(PeriodTable {
+            name: "丁作息".to_owned(),
+            nodes_per_day: 12,
+            time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+            ..PeriodTable::default()
+        });
+        app.repo.bind_period_table(a, Some(period_id));
+        let old_time_json = app.repo.get_period(period_id).unwrap().time_json;
+
+        app.open_period_edit(period_id);
+        {
+            let state = app.period_edit.as_mut().unwrap();
+            state.form.rows[0].end = "08:46".to_owned();
+        }
+
+        app.period_edit_request_save();
+        assert!(
+            app.period_edit.as_ref().unwrap().pending.preview.is_some(),
+            "校验通过应产出预览"
+        );
+
+        app.period_edit_confirm_save();
+
+        assert!(app.period_edit.is_none());
+        assert!(app.subpages.is_empty());
+        let saved = app.repo.get_period(period_id).expect("表应仍存在");
+        assert_ne!(
+            saved.time_json, old_time_json,
+            "确认保存后 time_json 应已变化"
+        );
+        assert!(saved.time_json.contains("08:46"));
+    }
+
+    /// C09g 第 3 步: 取消预览弹窗不写库、不留撤销记录, 停留在编辑页。
+    #[test]
+    fn period_edit_save_cancel_leaves_repo_unchanged() {
+        let (mut app, a, _b) = two_table_app();
+        let period_id = app.repo.insert_period_table_stamped(PeriodTable {
+            name: "戊作息".to_owned(),
+            nodes_per_day: 12,
+            time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+            ..PeriodTable::default()
+        });
+        app.repo.bind_period_table(a, Some(period_id));
+        let old_time_json = app.repo.get_period(period_id).unwrap().time_json;
+
+        app.open_period_edit(period_id);
+        {
+            let state = app.period_edit.as_mut().unwrap();
+            state.form.rows[0].end = "08:46".to_owned();
+        }
+        app.period_edit_request_save();
+        assert!(app.period_edit.as_ref().unwrap().pending.preview.is_some());
+
+        app.period_edit_cancel_save();
+
+        assert!(app.period_edit.is_some(), "取消应停留在编辑页");
+        assert!(app.period_edit.as_ref().unwrap().pending.preview.is_none());
+        assert!(app.period_edit.as_ref().unwrap().pending.table.is_none());
+        let unchanged = app.repo.get_period(period_id).expect("表应仍存在");
+        assert_eq!(unchanged.time_json, old_time_json, "取消不应写库");
+    }
+
+    /// C09g 第 3 步: 非法时间(空行)显示错误且不弹预览。
+    #[test]
+    fn period_edit_save_with_invalid_rows_shows_error_without_preview() {
+        let (mut app, _a, _b) = two_table_app();
+        let period_id = app.repo.insert_period_table_stamped(PeriodTable {
+            name: "己作息".to_owned(),
+            nodes_per_day: 12,
+            time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+            ..PeriodTable::default()
+        });
+        app.open_period_edit(period_id);
+        {
+            let state = app.period_edit.as_mut().unwrap();
+            state.form.rows.clear();
+        }
+
+        app.period_edit_request_save();
+
+        let state = app.period_edit.as_ref().unwrap();
+        assert!(state.error.is_some(), "非法行应显示错误");
+        assert!(state.pending.preview.is_none(), "非法行不应弹预览");
+        assert!(state.pending.table.is_none());
+    }
+
+    /// C09g 第 3 步: 删除已绑定的表后, 课表仍保留原作息(冻结生效内容,
+    /// 不是回退到课表自身旧兼容列)。
+    #[test]
+    fn period_edit_delete_bound_table_preserves_effective_schedule_on_table() {
+        let (mut app, a, _b) = two_table_app();
+        let period_id = app.repo.insert_period_table_stamped(PeriodTable {
+            name: "庚作息".to_owned(),
+            nodes_per_day: 8,
+            time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+            ..PeriodTable::default()
+        });
+        app.repo.bind_period_table(a, Some(period_id));
+        let period_time_json = app.repo.get_period(period_id).unwrap().time_json;
+
+        app.open_period_edit(period_id);
+        app.period_edit_request_delete();
+        assert!(app.period_edit.as_ref().unwrap().show_delete_confirm);
+
+        app.period_edit_confirm_delete();
+
+        assert!(app.period_edit.is_none());
+        assert!(app.subpages.is_empty());
+        assert!(app.repo.get_period(period_id).is_none(), "表应已删除");
+        let table = app.repo.get_table(a).expect("课表仍应存在");
+        assert_eq!(table.period_table_id, None, "绑定应清除");
+        assert_eq!(
+            table.time_json, period_time_json,
+            "课表应保留删除前生效的作息内容"
+        );
+        assert_eq!(table.nodes_per_day, 8);
+    }
+
+    /// C09g 第 3 步: 弹窗打开时 Esc(dismiss_period_edit_dialog_on_back,
+    /// 真实 Esc 处理链上同一优先级)只关弹窗, 不退出编辑页。
+    #[test]
+    fn period_edit_esc_with_open_dialog_only_closes_dialog() {
+        let (mut app, _a, _b) = two_table_app();
+        let period_id = app.repo.insert_period_table_stamped(PeriodTable {
+            name: "辛作息".to_owned(),
+            nodes_per_day: 12,
+            time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+            ..PeriodTable::default()
+        });
+        app.open_period_edit(period_id);
+        {
+            let state = app.period_edit.as_mut().unwrap();
+            state.form.rows[0].end = "08:46".to_owned();
+        }
+        app.period_edit_request_save();
+        assert!(app.period_edit.as_ref().unwrap().pending.preview.is_some());
+
+        let consumed = app.dismiss_period_edit_dialog_on_back();
+
+        assert!(consumed, "弹窗打开时应被消费");
+        assert!(app.period_edit.is_some(), "整页不应退出");
+        assert!(app.period_edit.as_ref().unwrap().pending.preview.is_none());
+        assert_eq!(app.subpages.last().copied(), Some(Subpage::PeriodEdit));
     }
 }
 
