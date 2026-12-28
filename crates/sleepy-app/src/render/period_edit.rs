@@ -29,7 +29,9 @@ use sleepy_core::time_table::{PeriodTablePreview, PeriodValidationResult, TimeSl
 use sleepy_jw::pipeline::smart_config::SmartPeriodConfig;
 
 use crate::render::filled_text_field::{filled_text_field, FilledTextFieldOptions};
+use crate::render::icons::{paint_icon, Icon, CODE_OUTLINED, STAR_OUTLINED};
 use crate::render::manage::{show_period_preview, show_time_slot_editor, LIQUID_CARD_CORNER_DP};
+use crate::render::settings::{CONTROL_GAP_DP, DESCRIPTION_GAP_DP};
 use crate::render::strings::resolve_string;
 use crate::screens::manage::edit_table::{EditTableForm, TimeSlotEditorUiState};
 use crate::screens::manage::periods::{
@@ -37,6 +39,7 @@ use crate::screens::manage::periods::{
     prepare_period_save, PeriodBackDecision, PeriodCopyCheck, PeriodDeleteDialog,
     PeriodPreviewDisplay, PeriodPreviewPending,
 };
+use crate::theme::fonts::medium_family;
 use crate::theme::metrics::REGULAR_BUTTON_HEIGHT_DP;
 use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
@@ -107,6 +110,151 @@ fn period_edit_card_corner(style: UiStyle) -> f32 {
         UiStyle::LiquidGlass => LIQUID_CARD_CORNER_DP,
         UiStyle::Classic => corner_radius(ShapeToken::ExtraLarge),
     }
+}
+
+/// 入口展示文案(标题/副标题, 分组标题归调用方按顺序插入)。文案走
+/// `resolve_string`(五语言), 不再是硬编码中文字面量——`String` 而非
+/// `&'static str`。与 `route_seam::export::ScheduleExportEntry` 共用
+/// (金像截图批次迁移单点, 不留两份)。
+pub struct EntryText {
+    pub title: String,
+    pub subtitle: String,
+}
+
+/// 作息表两项(G10-052 范围之外, 核心生成器已就位)。原在
+/// `route_seam::export`, 金像截图批次迁到这里(lib 层): 分享面板
+/// (`route_seam::period_edit`)与 `tests/golden` 都要从 bin-only 的
+/// route_seam 之外调用同一份生产定义, 不许另画一份假的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeriodTableExportEntry {
+    /// :245-263 period_table_share_native_title/sub。
+    NativeShare,
+    /// :264-283 period_table_share_json_title/sub。
+    Json,
+}
+
+impl PeriodTableExportEntry {
+    pub const ORDER: [PeriodTableExportEntry; 2] = [
+        PeriodTableExportEntry::NativeShare,
+        PeriodTableExportEntry::Json,
+    ];
+
+    /// 条目图标(PeriodTableShareSheet.kt / ExportScreen.kt:249/266 同两项)。
+    pub fn icon(self) -> &'static Icon {
+        match self {
+            PeriodTableExportEntry::NativeShare => &STAR_OUTLINED,
+            PeriodTableExportEntry::Json => &CODE_OUTLINED,
+        }
+    }
+
+    pub fn text(self) -> EntryText {
+        let (title_key, subtitle_key) = match self {
+            PeriodTableExportEntry::NativeShare => (
+                "period_table_share_native_title",
+                "period_table_share_native_sub",
+            ),
+            PeriodTableExportEntry::Json => (
+                "period_table_share_json_title",
+                "period_table_share_json_sub",
+            ),
+        };
+        EntryText {
+            title: resolve_string(title_key),
+            subtitle: resolve_string(subtitle_key),
+        }
+    }
+}
+
+/// 条目分隔线(PeriodTableShareSheet.kt:78-82 `HorizontalDivider`/
+/// `ExportGroup` 同款条目之间同一条线): 左右缩进 16, 粗 0.5, `outlineVariant`
+/// 乘 `SleepyTheme.Alpha.hairline`(0.3, Theme.kt:384-389)。原在
+/// `route_seam::export`, 金像截图批次迁到这里, 理由同 `PeriodTableExportEntry`。
+pub fn paint_item_divider(ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+    const HAIRLINE_ALPHA: f32 = 0.3;
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 0.5), egui::Sense::hover());
+    let rgba = scheme.outline_variant.to_srgba_unmultiplied();
+    let color = egui::Color32::from_rgba_unmultiplied(
+        rgba[0],
+        rgba[1],
+        rgba[2],
+        (rgba[3] as f32 * HAIRLINE_ALPHA).round() as u8,
+    );
+    ui.painter()
+        .rect_filled(rect.shrink2(egui::vec2(16.0, 0.0)), 0.0, color);
+}
+
+/// 条目行(ExportScreen.kt:583-630 `ExportItem`); 返回是否本帧被点击。原在
+/// `route_seam::export`(`pub(super)`), 金像截图批次迁到这里(lib 层, 改
+/// `pub`): `route_seam::export`/`route_seam::period_edit` 分享面板/
+/// `tests/golden` 三处共用同一份生产绘制, 不许另画一份假的。
+///
+/// 经典: 左右内边距 16、上下 14、垂直居中; 前导 44x44 方块(圆角 medium)
+/// `primaryContainer` 底、24dp `onPrimaryContainer` 图标; 图标到文字间距
+/// `controlGap`(12, `SettingsLayout.controlGap`); 标题 `headingStyle`
+/// (非 glasmio = titleSmall SemiBold, 本仓库映射到已有 Medium 字族的
+/// `TypeToken::TitleSmall`)、说明 bodySmall onSurfaceVariant, 两行间距
+/// `descriptionGap`(4, `SettingsLayout.descriptionGap`)。
+/// 液态玻璃: 走 `SettingsPreferenceEntry` 对位——裸图标 23dp、强调色(本仓库
+/// glasmio accent 未移植, 与 `settings.rs::mine_leading_box` 同口径 fallback
+/// `primary`), 无底色方块; 本函数没有找到可以不画尾部 disclosure 箭头的既有
+/// 组件可复用(`show_settings_list_row` 恒画箭头, `ExportItem` 没有), 因此
+/// 两态几何都在本函数内手写, 不转发给那个组件。
+pub fn paint_item_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: UiStyle,
+    icon: &Icon,
+    title: &str,
+    subtitle: &str,
+) -> bool {
+    let mut clicked = false;
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
+                match style {
+                    UiStyle::Classic => {
+                        let (box_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
+                        ui.painter().rect_filled(
+                            box_rect,
+                            corner_radius(ShapeToken::Medium),
+                            scheme.primary_container,
+                        );
+                        let icon_rect =
+                            egui::Rect::from_center_size(box_rect.center(), egui::vec2(24.0, 24.0));
+                        paint_icon(ui.painter(), icon, icon_rect, scheme.on_primary_container);
+                    }
+                    UiStyle::LiquidGlass => {
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(23.0, 23.0), egui::Sense::hover());
+                        paint_icon(ui.painter(), icon, icon_rect, scheme.primary);
+                    }
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
+                    styled_label(ui, title, TypeToken::TitleSmall, scheme.on_surface);
+                    styled_label(
+                        ui,
+                        subtitle,
+                        TypeToken::BodySmall,
+                        scheme.on_surface_variant,
+                    );
+                });
+            });
+            let resp = ui.interact(
+                ui.min_rect(),
+                ui.scope_id().with(("export_item", title)),
+                egui::Sense::click(),
+            );
+            if resp.clicked() {
+                clicked = true;
+            }
+        });
+    clicked
 }
 
 /// 页面状态(PeriodTableEditScreen.kt:106-135 remember 群)。
@@ -667,4 +815,98 @@ mod tests {
         let config = state.form.stored_config.expect("应能派生智能配置");
         assert!(config.total_periods >= 2);
     }
+}
+
+/// 分享面板内点击的动作出口。原在 `route_seam::period_edit`(私有), 金像
+/// 截图批次迁到这里并改 `pub`: `route_seam::period_edit` 的
+/// `paint_share_sheet_modal` 与 `tests/golden` 都要能拿到这个返回值——
+/// 面板状态/写盘副作用仍在 route_seam 侧闭环, 本类型只是动作出口。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareSheetAction {
+    /// 点某一行(原生/JSON): 由 `route_seam::export::period_table_export_payload`
+    /// 生成文件名+内容, 不自动关闭面板。
+    Generate(PeriodTableExportEntry),
+    /// "写入文件": 走 `route_seam::export::write_pending_export_file` 同一条路。
+    Write,
+    /// "取消": 只清待导出态, 不提示(用户取消不提示)。
+    CancelPending,
+}
+
+/// 分享面板内容绘制(PeriodTableShareSheet.kt 对位, C09g 第 5 步; 金像截图
+/// 批次迁到这里, 原在 `route_seam::period_edit`): 标题(titleMedium 半粗,
+/// 左右 16 上下 12) + 两行(复用 [`paint_item_row`]/
+/// [`PeriodTableExportEntry::ORDER`]/`.icon()`, 之间一条 [`paint_item_divider`])
+/// + 待导出态下的文件名/路径框/写入/取消(文案走 desktop_ 新增键/既有
+/// `cancel` 键)。只画面板本身, 不画外层 `egui::Modal` 遮罩(那层留给
+/// `route_seam::period_edit`, main.rs 持有的仓库/写盘副作用也在那层应用)。
+pub fn draw_period_share_sheet(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: UiStyle,
+    pending: &Option<PendingShareExport>,
+    pending_path: &mut String,
+    status: &Option<String>,
+) -> Option<ShareSheetAction> {
+    let mut action = None;
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            let mut format = text_format(TypeToken::TitleMedium);
+            format.font_id.family = medium_family();
+            format.color = scheme.on_surface;
+            let job = egui::text::LayoutJob::single_section(
+                resolve_string("period_table_share_sheet_title"),
+                format,
+            );
+            ui.add(egui::Label::new(job));
+        });
+    for (idx, entry) in PeriodTableExportEntry::ORDER.into_iter().enumerate() {
+        if idx > 0 {
+            paint_item_divider(ui, scheme);
+        }
+        let text = entry.text();
+        if paint_item_row(ui, scheme, style, entry.icon(), &text.title, &text.subtitle) {
+            action = Some(ShareSheetAction::Generate(entry));
+        }
+    }
+    if let Some(pending) = pending {
+        ui.add_space(8.0);
+        egui::Frame::NONE
+            .fill(scheme.surface_container_high)
+            .corner_radius(12.0)
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let generated_text = resolve_string("desktop_export_generated_file")
+                    .replacen("%1$s", &pending.file_name, 1)
+                    .replacen("%2$d", &pending.content.len().to_string(), 1);
+                ui.label(generated_text);
+                filled_text_field(
+                    ui,
+                    scheme,
+                    pending_path,
+                    FilledTextFieldOptions {
+                        label: Some(&resolve_string("desktop_save_path")),
+                        width: Some(360.0),
+                        ..Default::default()
+                    },
+                );
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(resolve_string("desktop_export_write_file"))
+                        .clicked()
+                    {
+                        action = Some(ShareSheetAction::Write);
+                    }
+                    if ui.button(resolve_string("cancel")).clicked() {
+                        action = Some(ShareSheetAction::CancelPending);
+                    }
+                });
+            });
+    }
+    if let Some(status) = status {
+        ui.add_space(8.0);
+        ui.label(status);
+    }
+    action
 }

@@ -31,17 +31,22 @@
 
 use crate::{styled_label, ShellApp};
 use sleepy_app::render::icons::{
-    paint_icon, Icon, CALENDAR_MONTH_OUTLINED, CODE_OUTLINED, LINK_OUTLINED, SHARE_OUTLINED,
+    Icon, CALENDAR_MONTH_OUTLINED, CODE_OUTLINED, LINK_OUTLINED, SHARE_OUTLINED,
     SMART_TOY_OUTLINED, STAR_OUTLINED,
 };
-use sleepy_app::render::settings::{CONTROL_GAP_DP, DESCRIPTION_GAP_DP};
+// `PeriodTableExportEntry`/`EntryText`/`paint_item_row`/`paint_item_divider` 迁到
+// `render::period_edit`(金像截图批次, 需要纯绘制面脱离 bin-only 的 route_seam
+// 才能从 tests/golden 外部调用), 本文件(ScheduleExportEntry 自己的七项仍留
+// 这里)改成引用那边的单点, 不留重复定义。
+use sleepy_app::render::period_edit::{
+    paint_item_divider, paint_item_row, EntryText, PeriodTableExportEntry,
+};
 use sleepy_app::render::strings::resolve_string;
 use sleepy_app::screens::today::share::{
     share_file_name, share_payload, share_stamp, ShareError, ShareFormat, ShareLinkEncoder,
     SharePayload,
 };
 use sleepy_app::theme::palette::WakeUpColorScheme;
-use sleepy_app::theme::shape::{corner_radius, ShapeToken};
 use sleepy_app::theme::type_scale::TypeToken;
 use sleepy_core::model::{Course, PeriodTable, TimeTable};
 use sleepy_core::prefs::store::UiStyle;
@@ -91,23 +96,6 @@ pub enum ScheduleExportEntry {
     Ics,
     /// :437-452 export_xiaoai_title/subtitle。
     Xiaoai,
-}
-
-/// 作息表两项(G10-052 范围之外, 本批只登记条目集, 核心生成器已就位)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PeriodTableExportEntry {
-    /// :245-263 period_table_share_native_title/sub。
-    NativeShare,
-    /// :264-283 period_table_share_json_title/sub。
-    Json,
-}
-
-/// 入口展示文案(标题/副标题, 分组标题归调用方按顺序插入)。文案走
-/// `resolve_string`(五语言), 不再是硬编码中文字面量——`String` 而非
-/// `&'static str`。
-pub struct EntryText {
-    pub title: String,
-    pub subtitle: String,
 }
 
 impl ScheduleExportEntry {
@@ -162,38 +150,6 @@ impl ScheduleExportEntry {
             }
             ScheduleExportEntry::Ics => ("export_ics_title", "export_ics_subtitle"),
             ScheduleExportEntry::Xiaoai => ("export_xiaoai_title", "export_xiaoai_subtitle"),
-        };
-        EntryText {
-            title: resolve_string(title_key),
-            subtitle: resolve_string(subtitle_key),
-        }
-    }
-}
-
-impl PeriodTableExportEntry {
-    pub const ORDER: [PeriodTableExportEntry; 2] = [
-        PeriodTableExportEntry::NativeShare,
-        PeriodTableExportEntry::Json,
-    ];
-
-    /// 条目图标(PeriodTableShareSheet.kt / ExportScreen.kt:249/266 同两项)。
-    pub fn icon(self) -> &'static Icon {
-        match self {
-            PeriodTableExportEntry::NativeShare => &STAR_OUTLINED,
-            PeriodTableExportEntry::Json => &CODE_OUTLINED,
-        }
-    }
-
-    pub fn text(self) -> EntryText {
-        let (title_key, subtitle_key) = match self {
-            PeriodTableExportEntry::NativeShare => (
-                "period_table_share_native_title",
-                "period_table_share_native_sub",
-            ),
-            PeriodTableExportEntry::Json => (
-                "period_table_share_json_title",
-                "period_table_share_json_sub",
-            ),
         };
         EntryText {
             title: resolve_string(title_key),
@@ -453,25 +409,6 @@ pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorS
     store_state(ui.ctx(), state);
 }
 
-/// 条目分隔线(PeriodTableShareSheet.kt:78-82 `HorizontalDivider`/
-/// `ExportGroup` 同款条目之间同一条线): 左右缩进 16, 粗 0.5, `outlineVariant`
-/// 乘 `SleepyTheme.Alpha.hairline`(0.3, Theme.kt:384-389)。`pub(super)`:
-/// `route_seam::period_edit` 分享面板复用同一条分隔线。
-pub(super) fn paint_item_divider(ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
-    const HAIRLINE_ALPHA: f32 = 0.3;
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 0.5), egui::Sense::hover());
-    let rgba = scheme.outline_variant.to_srgba_unmultiplied();
-    let color = egui::Color32::from_rgba_unmultiplied(
-        rgba[0],
-        rgba[1],
-        rgba[2],
-        (rgba[3] as f32 * HAIRLINE_ALPHA).round() as u8,
-    );
-    ui.painter()
-        .rect_filled(rect.shrink2(egui::vec2(16.0, 0.0)), 0.0, color);
-}
-
 fn paint_period_table_group(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -700,78 +637,6 @@ pub(super) fn write_pending_export_file(path: &str, content: &str) -> PendingExp
             PendingExportWriteOutcome::Failed(format!("{}：{err}", resolve_string("export_failed")))
         }
     }
-}
-
-/// 条目行(ExportScreen.kt:583-630 `ExportItem`); 返回是否本帧被点击。
-/// `pub(super)`: `route_seam::period_edit` 分享面板复用同一行绘制
-/// (C09g 第 5 步), 避免另起一份。
-///
-/// 经典: 左右内边距 16、上下 14、垂直居中; 前导 44x44 方块(圆角 medium)
-/// `primaryContainer` 底、24dp `onPrimaryContainer` 图标; 图标到文字间距
-/// `controlGap`(12, `SettingsLayout.controlGap`); 标题 `headingStyle`
-/// (非 glasmio = titleSmall SemiBold, 本仓库映射到已有 Medium 字族的
-/// `TypeToken::TitleSmall`)、说明 bodySmall onSurfaceVariant, 两行间距
-/// `descriptionGap`(4, `SettingsLayout.descriptionGap`)。
-/// 液态玻璃: 走 `SettingsPreferenceEntry` 对位——裸图标 23dp、强调色(本仓库
-/// glasmio accent 未移植, 与 `settings.rs::mine_leading_box` 同口径 fallback
-/// `primary`), 无底色方块; 本函数没有找到可以不画尾部 disclosure 箭头的既有
-/// 组件可复用(`show_settings_list_row` 恒画箭头, `ExportItem` 没有), 因此
-/// 两态几何都在本函数内手写, 不转发给那个组件。
-pub(super) fn paint_item_row(
-    ui: &mut egui::Ui,
-    scheme: &WakeUpColorScheme,
-    style: UiStyle,
-    icon: &Icon,
-    title: &str,
-    subtitle: &str,
-) -> bool {
-    let mut clicked = false;
-    egui::Frame::NONE
-        .inner_margin(egui::Margin::symmetric(16, 14))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
-                match style {
-                    UiStyle::Classic => {
-                        let (box_rect, _) =
-                            ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
-                        ui.painter().rect_filled(
-                            box_rect,
-                            corner_radius(ShapeToken::Medium),
-                            scheme.primary_container,
-                        );
-                        let icon_rect =
-                            egui::Rect::from_center_size(box_rect.center(), egui::vec2(24.0, 24.0));
-                        paint_icon(ui.painter(), icon, icon_rect, scheme.on_primary_container);
-                    }
-                    UiStyle::LiquidGlass => {
-                        let (icon_rect, _) =
-                            ui.allocate_exact_size(egui::vec2(23.0, 23.0), egui::Sense::hover());
-                        paint_icon(ui.painter(), icon, icon_rect, scheme.primary);
-                    }
-                }
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
-                    styled_label(ui, title, TypeToken::TitleSmall, scheme.on_surface);
-                    styled_label(
-                        ui,
-                        subtitle,
-                        TypeToken::BodySmall,
-                        scheme.on_surface_variant,
-                    );
-                });
-            });
-            let resp = ui.interact(
-                ui.min_rect(),
-                ui.scope_id().with(("export_item", title)),
-                egui::Sense::click(),
-            );
-            if resp.clicked() {
-                clicked = true;
-            }
-        });
-    clicked
 }
 
 fn paint_pending_export(

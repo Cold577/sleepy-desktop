@@ -35,6 +35,12 @@ pub enum GoldenFamily {
     /// 周视图整页场景 (B06): render::pages::show_week_page, 画面为整页(WeekStrip+DetailPanel),
     /// 复用 "shell/" 基线前缀归类。
     WeekPage,
+    /// 作息表页整页/弹窗场景 (C09g 第 8 步): 复用已有独立绘制入口
+    /// (render::manage::show_period_tables / render::period_edit::{draw_period_edit_page,
+    /// draw_period_preview_dialog, draw_period_delete_dialog, draw_period_copy_dialog,
+    /// draw_period_share_sheet}), 画面为整页或弹窗内容, 复用 "component/" 基线前缀归类
+    /// (与 SettingsPage 同一归类口径, 非完整壳)。
+    PeriodPage,
 }
 
 /// B05 组件场景组件族。
@@ -186,6 +192,55 @@ fn settings_route_from_id(id: &str) -> SettingsRoute {
     }
 }
 
+/// C09g 第 8 步: 作息表页场景(PeriodPage 族)路由 —— 只收已有独立绘制入口
+/// (render::manage::show_period_tables / render::period_edit::{draw_period_edit_page,
+/// draw_period_preview_dialog, draw_period_delete_dialog, draw_period_copy_dialog,
+/// draw_period_share_sheet}), 与 SettingsPage 同一接入口径(对未接线路由
+/// period_route_from_id panic, 防止静默漏判)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PeriodPageRoute {
+    /// 作息表列表页(render::manage::show_period_tables)。
+    TablesList,
+    /// 作息表编辑页整页(render::period_edit::draw_period_edit_page)。
+    Edit,
+    /// 保存预览弹窗(render::period_edit::draw_period_preview_dialog)。
+    SavePreview,
+    /// 删除确认弹窗(render::period_edit::draw_period_delete_dialog)。
+    DeleteConfirm,
+    /// 复制命名弹窗(render::period_edit::draw_period_copy_dialog, 与列表页
+    /// `route_seam::mine_period_tables` 共用同一绘制函数)。
+    NameDialog,
+    /// 分享面板(render::period_edit::draw_period_share_sheet)。
+    ShareSheet,
+}
+
+impl PeriodPageRoute {
+    pub fn slug(self) -> &'static str {
+        match self {
+            PeriodPageRoute::TablesList => "period_tables_list",
+            PeriodPageRoute::Edit => "period_edit",
+            PeriodPageRoute::SavePreview => "period_edit_save_preview",
+            PeriodPageRoute::DeleteConfirm => "period_edit_delete_confirm",
+            PeriodPageRoute::NameDialog => "period_edit_name_dialog",
+            PeriodPageRoute::ShareSheet => "period_edit_share_sheet",
+        }
+    }
+}
+
+fn period_route_from_id(id: &str) -> PeriodPageRoute {
+    match id {
+        "period_tables_list" => PeriodPageRoute::TablesList,
+        "period_edit" => PeriodPageRoute::Edit,
+        "period_edit_save_preview" => PeriodPageRoute::SavePreview,
+        "period_edit_delete_confirm" => PeriodPageRoute::DeleteConfirm,
+        "period_edit_name_dialog" => PeriodPageRoute::NameDialog,
+        "period_edit_share_sheet" => PeriodPageRoute::ShareSheet,
+        other => panic!(
+            "scenes.json period_page 组路由 {other} 未接独立绘制入口 (以实际存在的绘制入口为准)"
+        ),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ThemeVariant {
     ClassicLight,
@@ -263,6 +318,8 @@ pub struct GoldenTarget {
     pub component_form: Option<ComponentForm>,
     /// B06: SettingsPage 族的子页路由; 其余家族为 None。
     pub settings_route: Option<SettingsRoute>,
+    /// C09g 第 8 步: PeriodPage 族的子页路由; 其余家族为 None。
+    pub period_route: Option<PeriodPageRoute>,
 }
 
 impl GoldenTarget {
@@ -297,6 +354,7 @@ pub fn target_meta(target: &GoldenTarget) -> TargetMeta {
         | GoldenFamily::Picker
         | GoldenFamily::Component
         | GoldenFamily::SettingsPage
+        | GoldenFamily::PeriodPage
         | GoldenFamily::WeekPage => None,
     };
     let border_rgb8 = match target.theme {
@@ -464,6 +522,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 component_family: None,
                                 component_form: None,
                                 settings_route: None,
+                                period_route: None,
                             });
                         }
                     }
@@ -504,6 +563,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 component_family: None,
                                 component_form: None,
                                 settings_route: None,
+                                period_route: None,
                             });
                         }
                     }
@@ -542,6 +602,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 component_family: None,
                                 component_form: None,
                                 settings_route: None,
+                                period_route: None,
                             });
                         }
                     }
@@ -577,6 +638,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                             component_family: None,
                             component_form: None,
                             settings_route: None,
+                            period_route: None,
                         });
                     }
                 }
@@ -608,6 +670,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 component_family: None,
                                 component_form: None,
                                 settings_route: None,
+                                period_route: None,
                             });
                         }
                     }
@@ -643,6 +706,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                     component_family: None,
                                     component_form: None,
                                     settings_route: None,
+                                    period_route: None,
                                 });
                             }
                         }
@@ -679,6 +743,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                             component_family: None,
                             component_form: None,
                             settings_route: None,
+                            period_route: None,
                         });
                     }
                 }
@@ -713,6 +778,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                             component_family: Some(component),
                             component_form: None,
                             settings_route: None,
+                            period_route: None,
                         });
                     }
                 }
@@ -740,6 +806,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                             component_family: None,
                             component_form: Some(form),
                             settings_route: None,
+                            period_route: None,
                         });
                     }
                 }
@@ -768,6 +835,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                             component_family: None,
                             component_form: None,
                             settings_route: Some(route),
+                            period_route: None,
                         });
                     }
                 }
@@ -796,7 +864,40 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                         component_family: None,
                         component_form: None,
                         settings_route: Some(SettingsRoute::Reminder),
+                        period_route: None,
                     });
+                }
+            }
+            "period_page" => {
+                // C09g 第 8 步: 作息表页六个场景(列表整页/编辑整页/保存预览弹窗/
+                // 删除确认弹窗/复制命名弹窗/分享面板), 只收已有独立绘制入口的路由
+                // (period_route_from_id 对未接线路由 panic); 画布尺寸复用单栏壳
+                // 尺寸, 与 settings 分支同口径。固定种子夹具(两张作息表/12 节课表/
+                // 课程等)在 paint_period_page_frame 内按路由构造, 不取当前时间。
+                let (width, height) = layout_size(&doc, "single_pane");
+                for route in g["routes"].as_array().expect("routes") {
+                    let route = period_route_from_id(route.as_str().expect("route id"));
+                    for theme in &themes {
+                        out.push(GoldenTarget {
+                            id: leak_id(format!("component/{}/{}.png", route.slug(), theme.slug())),
+                            family: GoldenFamily::PeriodPage,
+                            theme: *theme,
+                            widget_form: None,
+                            width,
+                            height,
+                            seed: GOLDEN_SEED,
+                            tab: None,
+                            nav_dock: false,
+                            long_names: false,
+                            header_variant: "default",
+                            dropdown_component: None,
+                            picker_component: None,
+                            component_family: None,
+                            component_form: None,
+                            settings_route: None,
+                            period_route: Some(route),
+                        });
+                    }
                 }
             }
             "week_page" => {
@@ -824,6 +925,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                             component_family: None,
                             component_form: None,
                             settings_route: None,
+                            period_route: None,
                         });
                     }
                 }
@@ -906,7 +1008,7 @@ use sleepy_app::theme::fonts::install_fonts;
 use sleepy_app::theme::palette::{dark_scheme, light_scheme, WakeUpColorScheme};
 use sleepy_app::widgets::forms::{WidgetFamily, WidgetScrollPolicy};
 use sleepy_app::widgets::models::{DayData, TwoDayData, WeekData, WidgetData};
-use sleepy_core::model::{Course, TimeTable};
+use sleepy_core::model::{Course, PeriodTable, TimeTable};
 use sleepy_core::prefs::store::{JsonFilePrefs, UiStyle};
 use sleepy_glass::pipeline::decide::PipelineTier;
 
@@ -1138,17 +1240,34 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
             h,
             target.header_variant,
         ),
+        GoldenFamily::PeriodPage => paint_period_page_frame(
+            ui,
+            &scheme2,
+            ui_style,
+            target.period_route.expect("period page route"),
+            w,
+            h,
+        ),
         GoldenFamily::WeekPage => paint_week_page_frame(ui, &scheme2, dark, w, h),
     };
     let mut final_input = make_input();
     let mut warmup_textures_delta = None;
-    // 教务提示条和弹窗先让 Area 记住尺寸，再跳过淡入动画。
+    // 教务提示条和弹窗先让 Area 记住尺寸，再跳过淡入动画。作息表页四个
+    // 弹窗/面板场景(保存预览/删除确认/复制命名/分享面板)同样套了
+    // `egui::Modal`, 第一帧只是量尺寸帧、不可见, 同一条热身处理
+    // (C09g 第 8 步)。
     if matches!(
         target.component_family,
         Some(ComponentFamily::JwImportCaptureBarCapturing)
             | Some(ComponentFamily::JwSgAlertDialog)
             | Some(ComponentFamily::JwSgPromptDialog)
             | Some(ComponentFamily::JwSgSelectionDialog)
+    ) || matches!(
+        target.period_route,
+        Some(PeriodPageRoute::SavePreview)
+            | Some(PeriodPageRoute::DeleteConfirm)
+            | Some(PeriodPageRoute::NameDialog)
+            | Some(PeriodPageRoute::ShareSheet)
     ) {
         let mut warmup_input = make_input();
         warmup_input.time = Some(0.0);
@@ -1860,6 +1979,229 @@ fn paint_settings_page_frame(
                 (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
             ui.ctx()
                 .data_mut(|d| d.insert_temp(scroll_bottom_offset_id, offset));
+        }
+    });
+}
+
+/// C09g 第 8 步: 作息表页六场景固定种子夹具(两张作息表, periods[1] 是
+/// 12 节、含上午/下午/晚上、且被 tables[0] 绑定的"正在使用"那张; periods[0]
+/// 是另一张 8 节/未绑定的, 只用来让列表场景看出"两张表"); courses 给保存
+/// 预览弹窗一门真会变化时间的课。全部字段都是写死的常量, 不取当前时间
+/// (`chrono::Utc::now`/`Local::now` 禁用)。
+struct PeriodPageFixture {
+    periods: Vec<PeriodTable>,
+    tables: Vec<TimeTable>,
+    courses: Vec<Course>,
+    /// periods[1] 编辑后的新节次(:08-:22 共 12 节), 供 Edit/SavePreview 场景
+    /// 共用同一份"编辑中"的行数据。
+    edited_rows: Vec<sleepy_core::time_table::TimeSlotRow>,
+}
+
+fn period_page_fixture() -> PeriodPageFixture {
+    use sleepy_core::time_table::TimeSlotRow;
+    let row = |node: i32, start: &str, end: &str| TimeSlotRow {
+        node,
+        start: start.to_owned(),
+        end: end.to_owned(),
+        edge_class: None,
+    };
+    // 12 节, 上午 4 节(08:00-11:35)/下午 4 节(14:00-17:30)/晚上 4 节
+    // (19:00-22:30), 全部固定时刻。
+    let edited_rows = vec![
+        row(1, "08:00", "08:45"),
+        row(2, "08:55", "09:40"),
+        row(3, "09:55", "10:40"),
+        row(4, "10:50", "11:35"),
+        row(5, "14:00", "14:45"),
+        row(6, "14:55", "15:40"),
+        row(7, "15:50", "16:35"),
+        row(8, "16:45", "17:30"),
+        row(9, "19:00", "19:45"),
+        row(10, "19:55", "20:40"),
+        row(11, "20:50", "21:35"),
+        row(12, "21:45", "22:30"),
+    ];
+    let edited_time_json = sleepy_core::time_table::build_time_json_from_rows(&edited_rows);
+    let period_in_use = PeriodTable {
+        id: 2,
+        name: "标准作息".to_owned(),
+        nodes_per_day: 12,
+        time_json: edited_time_json,
+        smart_config_json: String::new(),
+        combo_schedule_json: String::new(),
+        created_at: 0,
+        updated_at: 0,
+    };
+    let period_other = PeriodTable {
+        id: 1,
+        name: "周末作息".to_owned(),
+        nodes_per_day: 8,
+        time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+        smart_config_json: String::new(),
+        combo_schedule_json: String::new(),
+        created_at: 0,
+        updated_at: 0,
+    };
+    let bound_table = TimeTable {
+        id: 1,
+        name: "高三(1)班".to_owned(),
+        start_date: "2026-09-01".to_owned(),
+        max_week: 20,
+        nodes_per_day: period_in_use.nodes_per_day,
+        time_json: period_in_use.time_json.clone(),
+        color: "#FF6750A4".to_owned(),
+        is_default: true,
+        smart_config_json: String::new(),
+        created_at: 0,
+        period_table_id: Some(period_in_use.id),
+        pre_bind_snapshot_json: String::new(),
+        reminder_enabled: true,
+        ..TimeTable::default()
+    };
+    let courses = vec![Course {
+        id: 1,
+        group_id: String::new(),
+        table_id: bound_table.id,
+        course_name: "高等数学".to_owned(),
+        day: 1,
+        start_node: 1,
+        step: 2,
+        start_week: 1,
+        end_week: 20,
+        ..Course::default()
+    }];
+    PeriodPageFixture {
+        periods: vec![period_other, period_in_use],
+        tables: vec![bound_table],
+        courses,
+        edited_rows,
+    }
+}
+
+/// C09g 第 8 步: 作息表页六场景分派 —— 全部复用已有的独立绘制入口
+/// (render::manage::show_period_tables / render::period_edit::{draw_period_edit_page,
+/// draw_period_preview_dialog, draw_period_delete_dialog, draw_period_copy_dialog,
+/// draw_period_share_sheet}), 不另画一份假的。弹窗四态(SavePreview/
+/// DeleteConfirm/NameDialog/ShareSheet)套同一个 `egui::Modal`, 与
+/// `route_seam::period_edit` 的真实包裹方式一致; 宽度 ≤560 对齐
+/// `route_seam::dialog_shell::content_width` 的既有上限(该函数 bin-only,
+/// 这里按同一上限就地取值, 不跨 crate 调用)。
+fn paint_period_page_frame(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    ui_style: UiStyle,
+    route: PeriodPageRoute,
+    w: f32,
+    h: f32,
+) {
+    ui.painter()
+        .rect_filled(ui.max_rect(), 0.0, scheme.background);
+    let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+        ui.set_clip_rect(area);
+        let fixture = period_page_fixture();
+        let modal_width = (w - 64.0).min(560.0).max(280.0);
+        match route {
+            PeriodPageRoute::TablesList => {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let _ = sleepy_app::render::manage::show_period_tables(
+                        ui,
+                        scheme,
+                        ui_style,
+                        &fixture.periods,
+                        &fixture.tables,
+                    );
+                });
+            }
+            PeriodPageRoute::Edit => {
+                let mut state = sleepy_app::render::period_edit::PeriodEditState::new(
+                    fixture.periods[1].clone(),
+                    fixture.edited_rows.clone(),
+                    false,
+                );
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let _ = sleepy_app::render::period_edit::draw_period_edit_page(
+                        ui, scheme, ui_style, &mut state,
+                    );
+                });
+            }
+            PeriodPageRoute::SavePreview => {
+                let old_time_json = sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned();
+                let new_time_json =
+                    sleepy_core::time_table::build_time_json_from_rows(&fixture.edited_rows);
+                let preview = sleepy_core::time_table::preview_period_table_change(
+                    &old_time_json,
+                    &new_time_json,
+                    &fixture.courses,
+                );
+                let bound_count = fixture
+                    .tables
+                    .iter()
+                    .filter(|t| t.period_table_id == Some(fixture.periods[1].id))
+                    .count();
+                let _ = egui::Modal::new(egui::Id::unique("golden_period_save_preview")).show(
+                    ui.ctx(),
+                    |ui| {
+                        ui.set_width(modal_width);
+                        let _ = sleepy_app::render::period_edit::draw_period_preview_dialog(
+                            ui,
+                            scheme,
+                            bound_count,
+                            &preview,
+                        );
+                    },
+                );
+            }
+            PeriodPageRoute::DeleteConfirm => {
+                let _ = egui::Modal::new(egui::Id::unique("golden_period_delete_confirm")).show(
+                    ui.ctx(),
+                    |ui| {
+                        ui.set_width(modal_width);
+                        let _ = sleepy_app::render::period_edit::draw_period_delete_dialog(
+                            ui,
+                            &fixture.periods[1],
+                            &fixture.tables,
+                            false,
+                        );
+                    },
+                );
+            }
+            PeriodPageRoute::NameDialog => {
+                let mut name = format!("{} 副本", fixture.periods[1].name);
+                let _ = egui::Modal::new(egui::Id::unique("golden_period_name_dialog")).show(
+                    ui.ctx(),
+                    |ui| {
+                        ui.set_width(modal_width);
+                        let _ = sleepy_app::render::period_edit::draw_period_copy_dialog(
+                            ui,
+                            scheme,
+                            &mut name,
+                            &fixture.periods[1],
+                            &fixture.tables,
+                            &fixture.periods,
+                        );
+                    },
+                );
+            }
+            PeriodPageRoute::ShareSheet => {
+                let pending = None;
+                let mut pending_path = String::new();
+                let status = None;
+                let _ = egui::Modal::new(egui::Id::unique("golden_period_share_sheet")).show(
+                    ui.ctx(),
+                    |ui| {
+                        ui.set_width(modal_width);
+                        let _ = sleepy_app::render::period_edit::draw_period_share_sheet(
+                            ui,
+                            scheme,
+                            ui_style,
+                            &pending,
+                            &mut pending_path,
+                            &status,
+                        );
+                    },
+                );
+            }
         }
     });
 }

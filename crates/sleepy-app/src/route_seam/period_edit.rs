@@ -12,10 +12,12 @@
 //! (Esc 优先级已在 main.rs::dismiss_period_edit_dialog_on_back 排在
 //! handle_subpage_esc 之前, 不会连带退出整页)。
 //! 第 5 步新增: 分享图标改为页内两项面板(PeriodTableShareSheet.kt 对位),
-//! 不再跳 `Subpage::Export` 整页。面板的两行(原生/JSON)与落盘流程复用
-//! `route_seam::export` 已有的 `paint_item_row`/`PeriodTableExportEntry`/
-//! `period_table_export_payload`/`write_pending_export_file`, 本文件不重写
-//! 生成器或写入通道; 面板不自动关闭(点行只生成待导出内容), Esc/挡板点击与
+//! 不再跳 `Subpage::Export` 整页。面板内容绘制(两行+待导出卡片)在
+//! `render::period_edit::draw_period_share_sheet`(金像截图批次迁出, lib 层
+//! 才能被 `tests/golden` 外部调用), 复用 `route_seam::export` 既有的
+//! `period_table_export_payload`/`write_pending_export_file`/
+//! `pending_path_is_auto`/`refreshed_pending_path`, 本文件不重写生成器或
+//! 写入通道; 面板不自动关闭(点行只生成待导出内容), Esc/挡板点击与
 //! 保存/删除/复制三弹窗同一优先级, 只关面板不退出整页
 //! (`main.rs::dismiss_period_edit_dialog_on_back`)。
 use crate::ShellApp;
@@ -239,23 +241,13 @@ fn paint_copy_dialog_modal(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeU
     }
 }
 
-/// 分享面板内点击的动作出口(本文件私有, 不进 `PeriodEditAction`——面板状态
-/// 与写盘副作用全在本文件/`super::export` 内闭环, 不需要跨层传递)。
-enum ShareSheetAction {
-    /// 点某一行(原生/JSON): 由 `super::export::period_table_export_payload`
-    /// 生成文件名+内容, 不自动关闭面板。
-    Generate(super::export::PeriodTableExportEntry),
-    /// "写入文件": 走 `super::export::write_pending_export_file` 同一条路。
-    Write,
-    /// "取消": 只清待导出态, 不提示(用户取消不提示)。
-    CancelPending,
-}
-
 /// 分享面板(PeriodTableShareSheet.kt 对位, C09g 第 5 步)。`show_share_sheet`
 /// 为真才显示; 两行与落盘复用 `super::export` 既有函数, 不重写生成器/写入
 /// 通道。面板不自动关闭(生成待导出内容后仍停留), 挡板点击/Esc 走
 /// `should_close()` 关闭面板(main.rs::dismiss_period_edit_dialog_on_back 同一
-/// 优先级, 不退出整个编辑页)。
+/// 优先级, 不退出整个编辑页)。面板内容绘制(`draw_period_share_sheet`)与
+/// `ShareSheetAction` 迁到了 `render::period_edit`(金像截图批次, lib 层才能
+/// 被 tests/golden 外部调用), 本文件只负责 Modal 包裹与写盘/仓库副作用。
 fn paint_share_sheet_modal(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
     let Some(state) = app.period_edit.as_ref() else {
         return;
@@ -273,13 +265,20 @@ fn paint_share_sheet_modal(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeU
         .frame(frame(scheme))
         .show(ui.ctx(), |ui| {
             ui.set_width(width);
-            draw_share_sheet(ui, scheme, style, &pending, &mut pending_path, &status)
+            sleepy_app::render::period_edit::draw_period_share_sheet(
+                ui,
+                scheme,
+                style,
+                &pending,
+                &mut pending_path,
+                &status,
+            )
         });
     if let Some(state) = app.period_edit.as_mut() {
         state.share_pending_path = pending_path;
     }
     match modal.inner {
-        Some(ShareSheetAction::Generate(entry)) => {
+        Some(sleepy_app::render::period_edit::ShareSheetAction::Generate(entry)) => {
             let now_local = app.data_now();
             let stamp = sleepy_app::screens::today::share::share_stamp(now_local);
             let (file_name, content) =
@@ -306,7 +305,7 @@ fn paint_share_sheet_modal(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeU
                 state.share_pending = Some(PendingShareExport { file_name, content });
             }
         }
-        Some(ShareSheetAction::Write) => {
+        Some(sleepy_app::render::period_edit::ShareSheetAction::Write) => {
             let Some(state) = app.period_edit.as_mut() else {
                 return;
             };
@@ -328,7 +327,7 @@ fn paint_share_sheet_modal(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeU
                 }
             }
         }
-        Some(ShareSheetAction::CancelPending) => {
+        Some(sleepy_app::render::period_edit::ShareSheetAction::CancelPending) => {
             if let Some(state) = app.period_edit.as_mut() {
                 // 用户取消保存时不提示(不设置 share_status)。
                 state.share_pending = None;
@@ -344,92 +343,4 @@ fn paint_share_sheet_modal(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeU
             }
         }
     }
-}
-
-/// 面板内容绘制: 标题(titleMedium 半粗, 左右 16 上下 12) + 两行(复用
-/// `super::export::paint_item_row`/`PeriodTableExportEntry::ORDER`/`.icon()`,
-/// 之间一条 `super::export::paint_item_divider`) + 待导出态下的文件名/
-/// 路径框/写入/取消(文案走 desktop_ 新增键/既有 `cancel` 键)。
-fn draw_share_sheet(
-    ui: &mut egui::Ui,
-    scheme: &WakeUpColorScheme,
-    style: UiStyle,
-    pending: &Option<PendingShareExport>,
-    pending_path: &mut String,
-    status: &Option<String>,
-) -> Option<ShareSheetAction> {
-    let mut action = None;
-    egui::Frame::NONE
-        .inner_margin(egui::Margin::symmetric(16, 12))
-        .show(ui, |ui| {
-            let mut format = sleepy_app::theme::type_scale::text_format(
-                sleepy_app::theme::type_scale::TypeToken::TitleMedium,
-            );
-            format.font_id.family = sleepy_app::theme::fonts::medium_family();
-            format.color = scheme.on_surface;
-            let job = egui::text::LayoutJob::single_section(
-                resolve_string("period_table_share_sheet_title"),
-                format,
-            );
-            ui.add(egui::Label::new(job));
-        });
-    for (idx, entry) in super::export::PeriodTableExportEntry::ORDER
-        .into_iter()
-        .enumerate()
-    {
-        if idx > 0 {
-            super::export::paint_item_divider(ui, scheme);
-        }
-        let text = entry.text();
-        if super::export::paint_item_row(
-            ui,
-            scheme,
-            style,
-            entry.icon(),
-            &text.title,
-            &text.subtitle,
-        ) {
-            action = Some(ShareSheetAction::Generate(entry));
-        }
-    }
-    if let Some(pending) = pending {
-        ui.add_space(8.0);
-        egui::Frame::NONE
-            .fill(scheme.surface_container_high)
-            .corner_radius(12.0)
-            .inner_margin(egui::Margin::same(12))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let generated_text = resolve_string("desktop_export_generated_file")
-                    .replacen("%1$s", &pending.file_name, 1)
-                    .replacen("%2$d", &pending.content.len().to_string(), 1);
-                ui.label(generated_text);
-                sleepy_app::render::filled_text_field::filled_text_field(
-                    ui,
-                    scheme,
-                    pending_path,
-                    sleepy_app::render::filled_text_field::FilledTextFieldOptions {
-                        label: Some(&resolve_string("desktop_save_path")),
-                        width: Some(360.0),
-                        ..Default::default()
-                    },
-                );
-                ui.horizontal(|ui| {
-                    if ui
-                        .button(resolve_string("desktop_export_write_file"))
-                        .clicked()
-                    {
-                        action = Some(ShareSheetAction::Write);
-                    }
-                    if ui.button(resolve_string("cancel")).clicked() {
-                        action = Some(ShareSheetAction::CancelPending);
-                    }
-                });
-            });
-    }
-    if let Some(status) = status {
-        ui.add_space(8.0);
-        ui.label(status);
-    }
-    action
 }
