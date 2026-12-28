@@ -695,7 +695,9 @@ fn paint_pending_export(
                         scheme,
                         &mut state.pending_path,
                         sleepy_app::render::filled_text_field::FilledTextFieldOptions {
-                            label: Some("保存路径"),
+                            label: Some(&sleepy_app::render::strings::resolve_string(
+                                "desktop_save_path",
+                            )),
                             width: Some(360.0),
                             ..Default::default()
                         },

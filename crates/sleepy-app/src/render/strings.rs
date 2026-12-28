@@ -92,6 +92,17 @@ pub fn resolve_string(key: &str) -> String {
 /// 解析顺序: 别名层 canonical → 对应 locale 表 → 表缺席回落中文单点(禁裸键上屏)。
 /// 未知键在任意 locale 原样返回(数据面课程名/表名不误伤)。
 pub fn resolve_string_locale(key: &str, locale: &str) -> String {
+    // 桌面文件导出和日历分享共用的路径字段没有安卓资源键。
+    if key == "desktop_save_path" {
+        return match ui_locale_tag(locale) {
+            "en" => "Save path",
+            "es" => "Ruta de guardado",
+            "ja" => "保存先",
+            "zh-TW" => "儲存路徑",
+            _ => "保存路径",
+        }
+        .to_owned();
+    }
     let key = canonical(key);
     let found = if locale.starts_with("en") {
         super::strings_locales::en_table(key)

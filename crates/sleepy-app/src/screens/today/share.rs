@@ -247,7 +247,7 @@ impl CalendarSave {
                     scheme,
                     &mut self.path,
                     crate::render::filled_text_field::FilledTextFieldOptions {
-                        label: Some("保存路径"),
+                        label: Some(&crate::render::strings::resolve_string("desktop_save_path")),
                         width: Some(420.0),
                         id_salt: Some("calendar_save_path"),
                         ..Default::default()
