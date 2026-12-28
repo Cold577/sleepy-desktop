@@ -123,11 +123,11 @@ fn click_text(c: &Context, ed: &mut OccurrenceEditor, text: &str) -> Vec<Occurre
     let base = base_input();
     // Window 内容首帧延迟一帧上屏(egui area 初始化), 先跑一帧初始化。
     let mut warm = c.run_ui(base.clone(), |ui| {
-        show_occurrence_editor(ui, &scheme, ed);
+        show_occurrence_editor(ui, &scheme, ed, false);
     });
     warm.textures_delta.clear();
     let mut first = c.run_ui(base.clone(), |ui| {
-        show_occurrence_editor(ui, &scheme, ed);
+        show_occurrence_editor(ui, &scheme, ed, false);
     });
     first.textures_delta.clear();
     let pos = text_pos(&first, text);
@@ -144,7 +144,7 @@ fn click_text(c: &Context, ed: &mut OccurrenceEditor, text: &str) -> Vec<Occurre
         ..base.clone()
     };
     let mut mid = c.run_ui(press, |ui| {
-        show_occurrence_editor(ui, &scheme, ed);
+        show_occurrence_editor(ui, &scheme, ed, false);
     });
     mid.textures_delta.clear();
     let release = RawInput {
@@ -158,7 +158,7 @@ fn click_text(c: &Context, ed: &mut OccurrenceEditor, text: &str) -> Vec<Occurre
     };
     let mut actions = Vec::new();
     let mut out = c.run_ui(release, |ui| {
-        actions = show_occurrence_editor(ui, &scheme, ed);
+        actions = show_occurrence_editor(ui, &scheme, ed, false);
     });
     out.textures_delta.clear();
     actions
@@ -267,11 +267,11 @@ fn paste_date(c: &Context, ed: &mut OccurrenceEditor, payload: &str) -> Vec<Occu
     let scheme = light_scheme();
     let base = base_input();
     let mut warm = c.run_ui(base.clone(), |ui| {
-        show_occurrence_editor(ui, &scheme, ed);
+        show_occurrence_editor(ui, &scheme, ed, false);
     });
     warm.textures_delta.clear();
     let mut first = c.run_ui(base.clone(), |ui| {
-        show_occurrence_editor(ui, &scheme, ed);
+        show_occurrence_editor(ui, &scheme, ed, false);
     });
     first.textures_delta.clear();
     let pos = text_pos(&first, "2026-09-21");
@@ -295,7 +295,7 @@ fn paste_date(c: &Context, ed: &mut OccurrenceEditor, payload: &str) -> Vec<Occu
         ..base.clone()
     };
     let mut mid = c.run_ui(focus, |ui| {
-        show_occurrence_editor(ui, &scheme, ed);
+        show_occurrence_editor(ui, &scheme, ed, false);
     });
     mid.textures_delta.clear();
     // 帧3: 全选 + 粘贴整串。
@@ -322,7 +322,7 @@ fn paste_date(c: &Context, ed: &mut OccurrenceEditor, payload: &str) -> Vec<Occu
     };
     let mut actions = Vec::new();
     let mut out = c.run_ui(paste, |ui| {
-        actions = show_occurrence_editor(ui, &scheme, ed);
+        actions = show_occurrence_editor(ui, &scheme, ed, false);
     });
     out.textures_delta.clear();
     actions
@@ -624,6 +624,184 @@ fn course_week_slider_out_of_range_value_not_rewritten_without_drag() {
         (20, 25),
         "未拖动时不改写越界原值, 只在摘要/滑杆显示上夹取"
     );
+}
+
+// ---- 液态玻璃主题双头滑杆外观(render/edit_paint.rs int_range_slider glass 分支) ----
+
+fn paint_course_output_styled(
+    ed: &mut CourseEditor,
+    max_week: i32,
+    glass: bool,
+) -> egui::FullOutput {
+    let c = ctx();
+    let scheme = light_scheme();
+    let mut out = c.run_ui(base_input(), |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                show_course_editor(
+                    ui,
+                    &scheme,
+                    ed,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    max_week,
+                    glass,
+                );
+            });
+    });
+    out.textures_delta.clear();
+    out
+}
+
+/// 玻璃拇指(静止 27.75x18 白色胶囊)矩形, 按周次范围卡标题限定 y 窗口,
+/// 不数到页面其他地方同尺寸的东西。
+fn glass_week_thumb_rects(out: &egui::FullOutput) -> Vec<egui::Rect> {
+    let title_y = text_pos(out, "周次范围").y;
+    let mut rects: Vec<egui::Rect> = out
+        .shapes
+        .iter()
+        .filter_map(|cl| match &cl.shape {
+            Shape::Rect(r)
+                if r.fill == egui::Color32::WHITE
+                    && (r.rect.width() - 27.75).abs() < 0.5
+                    && (r.rect.height() - 18.0).abs() < 0.5 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .filter(|r| r.center().y > title_y && r.center().y < title_y + 120.0)
+        .collect();
+    rects.sort_by(|a, b| a.center().x.partial_cmp(&b.center().x).unwrap());
+    rects
+}
+
+/// 经典主题的 4x44 拇指/幽灵竖条矩形(任意不透明度), 玻璃主题下不应出现。
+fn classic_bar_rect_present(out: &egui::FullOutput) -> bool {
+    out.shapes.iter().any(|cl| match &cl.shape {
+        Shape::Rect(r) => {
+            (r.rect.width() - 4.0).abs() < 0.5 && (r.rect.height() - 44.0).abs() < 0.5
+        }
+        _ => false,
+    })
+}
+
+#[test]
+fn glass_week_slider_paints_capsule_thumbs_not_classic_bars() {
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    let out = paint_course_output_styled(&mut ed, 16, true);
+    let thumbs = glass_week_thumb_rects(&out);
+    assert_eq!(
+        thumbs.len(),
+        2,
+        "玻璃主题应恰好画两个27.75x18白色胶囊拇指: {thumbs:?}"
+    );
+    assert!(
+        !classic_bar_rect_present(&out),
+        "玻璃主题不应画经典主题的4x44竖条"
+    );
+}
+
+/// 和生产代码 `glass_thumb_x` 同一套公式(本地复制一份, 不碰私有函数)。
+fn test_glass_thumb_x(left: f32, width: f32, inset: f32, min: i32, max: i32, v: i32) -> f32 {
+    let span = (max - min).max(1) as f32;
+    let ratio = (v - min) as f32 / span;
+    left + inset + (width - 2.0 * inset) * ratio
+}
+
+#[test]
+fn glass_week_slider_drag_start_changes_value() {
+    const INSET: f32 = 13.875;
+    let c = ctx();
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    assert_eq!((ed.start_week, ed.end_week), (1, 16));
+    let scheme = light_scheme();
+    let base = base_input();
+    let mut warm = c.run_ui(base.clone(), |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                show_course_editor(
+                    ui,
+                    &scheme,
+                    &mut ed,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    16,
+                    true,
+                );
+            });
+    });
+    warm.textures_delta.clear();
+    let thumbs = glass_week_thumb_rects(&warm);
+    assert_eq!(thumbs.len(), 2, "应恰好两个周次滑杆玻璃拇指: {thumbs:?}");
+    let left = thumbs[0].center().x - INSET;
+    let width = (thumbs[1].center().x - thumbs[0].center().x) + 2.0 * INSET;
+    let target_x = test_glass_thumb_x(left, width, INSET, 1, 16, 10);
+    let pos = egui::pos2(target_x, thumbs[0].center().y);
+    let press = RawInput {
+        events: vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+        ],
+        ..base.clone()
+    };
+    let mut mid = c.run_ui(press, |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                show_course_editor(
+                    ui,
+                    &scheme,
+                    &mut ed,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    16,
+                    true,
+                );
+            });
+    });
+    mid.textures_delta.clear();
+    let release = RawInput {
+        events: vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }],
+        ..base
+    };
+    let mut out = c.run_ui(release, |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                show_course_editor(
+                    ui,
+                    &scheme,
+                    &mut ed,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    16,
+                    true,
+                );
+            });
+    });
+    out.textures_delta.clear();
+    assert_eq!(ed.start_week, 10, "拖动起点拇指应改写课程起始周");
 }
 
 // ---- 星期/周次色块格与开关行(render/edit_paint.rs 第 2 步) ----

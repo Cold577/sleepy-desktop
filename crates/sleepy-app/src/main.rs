@@ -3854,8 +3854,12 @@ impl eframe::App for ShellApp {
         // 编辑弹窗(OccurrenceEditor)绘制与动作回灌。
         if self.occurrence_editor.is_some() {
             let mut editor = self.occurrence_editor.take().unwrap();
-            let mut actions =
-                sleepy_app::render::edit_paint::show_occurrence_editor(ui, scheme, &mut editor);
+            let mut actions = sleepy_app::render::edit_paint::show_occurrence_editor(
+                ui,
+                scheme,
+                &mut editor,
+                ui_style == UiStyle::LiquidGlass,
+            );
             let dialog_action = editor
                 .dialogs
                 .question

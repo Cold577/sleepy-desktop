@@ -296,6 +296,7 @@ pub fn show_course_editor(
             (start, end),
             (1, max_week),
             baseline,
+            glass,
             |s, e| {
                 editor.start_week = s;
                 editor.end_week = e;
@@ -514,6 +515,7 @@ pub fn show_course_editor(
                             (node_start, node_end),
                             (1, max_std),
                             baseline,
+                            glass,
                             |s, e| {
                                 actions.push(CourseEditAction::BlockNodeSlider(id, s, e));
                             },
@@ -710,6 +712,7 @@ pub fn show_course_editor(
                             (bw_start, bw_end),
                             (1, max_week),
                             bw_baseline,
+                            glass,
                             |s, e| {
                                 actions.push(CourseEditAction::BlockWeekSlider(id, s, e));
                             },
@@ -1347,10 +1350,62 @@ fn nearest_value(left: f32, track_width: f32, min: i32, max: i32, x: f32) -> i32
         .unwrap_or(min)
 }
 
-/// 整数双头滑杆(安卓 Material3 IntRangeSlider 样式): 摘要(labelLarge 半粗)
-/// + 滑杆(高 44, 拇指 4x44 圆角 2, 轨道高 16 竖直居中); `baseline` 命中且
-/// `range_ghost_visible` 为真时在滑杆上叠画原值幽灵(半透明色块+两道竖条)。
-/// `max < min + 1` 时只画摘要。
+/// 液态玻璃主题拇指静止尺寸(27.75x18 胶囊)与半宽 inset(GlassSliderThumb 对位)。
+const GLASS_THUMB_W: f32 = 27.75;
+const GLASS_THUMB_H: f32 = 18.0;
+const GLASS_THUMB_INSET: f32 = GLASS_THUMB_W / 2.0;
+
+/// 液态玻璃滑杆档位→拇指中心 x(GlassSliderThumb 对位): 两端各收口 inset(半
+/// 拇指宽), 按收口后的宽度线性插值; 与经典 `range_thumb_x` 不同, 不额外
+/// 四舍五入贴整数像素(玻璃拇指连续移动)。纯函数, 画拇指和算点击档位共用。
+fn glass_thumb_x(left: f32, width: f32, inset: f32, min: i32, max: i32, v: i32) -> f32 {
+    let span = (max - min).max(1) as f32;
+    let ratio = (v - min) as f32 / span;
+    left + inset + (width - 2.0 * inset) * ratio
+}
+
+/// 指针 x 落档(玻璃主题版, 几何换成 `glass_thumb_x`)。
+fn glass_nearest_value(left: f32, width: f32, inset: f32, min: i32, max: i32, x: f32) -> i32 {
+    (min..=max)
+        .min_by(|&a, &b| {
+            let da = (glass_thumb_x(left, width, inset, min, max, a) - x).abs();
+            let db = (glass_thumb_x(left, width, inset, min, max, b) - x).abs();
+            da.partial_cmp(&db).unwrap()
+        })
+        .unwrap_or(min)
+}
+
+/// 选中段贴近端点时往外平滑延伸的量(AppSliderTrack 对位 smoothstep 收尾):
+/// t = clamp(1 - distance/8, 0, 1), 延伸量 = inset * t²(3-2t); distance=0
+/// 时等于 inset, distance>=8 时为 0。纯函数。
+fn glass_track_extend(distance: f32, inset: f32) -> f32 {
+    let t = (1.0 - distance / 8.0).clamp(0.0, 1.0);
+    inset * t * t * (3.0 - 2.0 * t)
+}
+
+/// 刻度点比例表(GlassSliderTrack 对位): requested = 档位总数(至少 2);
+/// capacity 按宽度每 12pt 收纳一档估算(至少留 0/1 两端); count 取两者
+/// 较小者; 第 i 个比例按 requested-1 等分格四舍五入到最近整格, 保证两端
+/// 必落在 0 和 1。纯函数, 画刻度点用。
+fn glass_tick_ratios(total_steps: i32, width: f32, inset: f32) -> Vec<f32> {
+    let requested = total_steps.max(2);
+    let capacity = (((width - 2.0 * inset) / 12.0).floor() as i32).max(1) + 1;
+    let count = requested.min(capacity).max(1);
+    if count <= 1 {
+        return vec![0.0];
+    }
+    (0..count)
+        .map(|i| {
+            let idx = ((i * (requested - 1)) as f32 / (count - 1) as f32).round();
+            idx / (requested - 1) as f32
+        })
+        .collect()
+}
+
+/// 整数双头滑杆(安卓 Material3 IntRangeSlider 样式/液态玻璃 GlassSlider 样式
+/// 二选一, 由 `glass` 切换): 摘要(labelLarge 半粗) + 滑杆; `baseline` 命中
+/// 且 `range_ghost_visible` 为真时叠画原值幽灵。`max < min + 1` 时只画摘要;
+/// `glass` 为假时外观/行为与引入玻璃前完全一致。
 fn int_range_slider(
     ui: &mut Ui,
     scheme: &WakeUpColorScheme,
@@ -1358,12 +1413,13 @@ fn int_range_slider(
     value: (i32, i32),
     bounds: (i32, i32),
     baseline: Option<(i32, i32)>,
+    glass: bool,
     mut on_change: impl FnMut(i32, i32),
 ) {
     let (start, end) = value;
     let (min, max) = bounds;
     // 摘要: labelLarge 半粗, on_surface, 靠左(调用方都只给摘要, 没有另外
-    // 的 label 文案, 安卓口径下这种情况摘要靠左)。
+    // 的 label 文案, 安卓口径下这种情况摘要靠左)。两种主题相同。
     let mut format = text_format(TypeToken::LabelLarge);
     format.color = scheme.on_surface;
     format.font_id.family = crate::theme::fonts::bold_family();
@@ -1375,136 +1431,165 @@ fn int_range_slider(
         return;
     }
     ui.add_space(4.0);
+    let height = if glass { 48.0 } else { 44.0 };
     let (resp, painter) = ui.allocate_painter(
-        egui::vec2(ui.available_width(), 44.0),
+        egui::vec2(ui.available_width(), height),
         egui::Sense::click_and_drag(),
     );
     let rect = resp.rect;
     let left = rect.left();
-    let track_width = rect.width() - 4.0;
+    let full_width = rect.width();
+    let track_width = full_width - 4.0; // 经典主题几何; 玻璃主题直接用 full_width。
     let center_y = rect.center().y;
     let is_enabled = ui.is_enabled();
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, is_enabled, summary));
 
-    let thumb_x = |v: i32| range_thumb_x(left, track_width, min, max, v);
+    // 拇指几何: 经典沿用 `range_thumb_x`(两端贴边整数收尾); 玻璃换成
+    // `glass_thumb_x`(两端各收口 inset, 连续线性插值)。点击/拖拽落档与
+    // 绘制共用同一套坐标(`thumb_x`/`nearest`), 保证画和点一致。
+    let thumb_x = |v: i32| {
+        if glass {
+            glass_thumb_x(left, full_width, GLASS_THUMB_INSET, min, max, v)
+        } else {
+            range_thumb_x(left, track_width, min, max, v)
+        }
+    };
+    let nearest = |x: f32| {
+        if glass {
+            glass_nearest_value(left, full_width, GLASS_THUMB_INSET, min, max, x)
+        } else {
+            nearest_value(left, track_width, min, max, x)
+        }
+    };
     let start_x = thumb_x(start);
     let end_x = thumb_x(end);
-    const GAP: f32 = 8.0; // 拇指中心两侧各留 2(半厚)+6 的空隙不画轨道。
+    let thumb_key = resp.id.with("active_thumb");
 
-    // 轨道(高 16, 竖直居中; 从左边+2 到右边-2, 拇指中心两侧留空)。
-    let track_top = center_y - 8.0;
-    let track_bottom = center_y + 8.0;
-    let track_left = left + 2.0;
-    let track_right = left + track_width + 2.0;
-    let seg1_right = start_x - GAP;
-    if seg1_right > track_left {
-        painter.rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(track_left, track_top),
-                egui::pos2(seg1_right, track_bottom),
-            ),
-            egui::CornerRadius {
-                nw: 8,
-                sw: 8,
-                ne: 2,
-                se: 2,
-            },
-            scheme.secondary_container,
+    if glass {
+        paint_glass_slider(
+            &mut *ui, &painter, scheme, &resp, rect, thumb_key, bounds, value, start_x, end_x,
+            baseline, &thumb_x,
         );
-    }
-    let sel_left = start_x + GAP;
-    let sel_right = end_x - GAP;
-    if sel_right > sel_left {
-        painter.rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(sel_left, track_top),
-                egui::pos2(sel_right, track_bottom),
-            ),
-            egui::CornerRadius::same(2),
-            scheme.primary,
-        );
-    }
-    let seg3_left = end_x + GAP;
-    if track_right > seg3_left {
-        painter.rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(seg3_left, track_top),
-                egui::pos2(track_right, track_bottom),
-            ),
-            egui::CornerRadius {
-                nw: 2,
-                sw: 2,
-                ne: 8,
-                se: 8,
-            },
-            scheme.secondary_container,
-        );
-    }
+    } else {
+        const GAP: f32 = 8.0; // 拇指中心两侧各留 2(半厚)+6 的空隙不画轨道。
 
-    // 档位点(直径4): 选中段里用 secondary_container, 未选段里用 primary
-    // (跟各自段底色反过来配, 保证对比); 离任一拇指中心<=8 的不画。
-    if max - min - 1 > 0 {
-        for v in min..=max {
-            let x = thumb_x(v);
-            if (x - start_x).abs() <= GAP || (x - end_x).abs() <= GAP {
-                continue;
-            }
-            let color = if x > start_x && x < end_x {
-                scheme.secondary_container
-            } else {
-                scheme.primary
-            };
-            painter.circle_filled(egui::pos2(x, center_y), 2.0, color);
+        // 轨道(高 16, 竖直居中; 从左边+2 到右边-2, 拇指中心两侧留空)。
+        let track_top = center_y - 8.0;
+        let track_bottom = center_y + 8.0;
+        let track_left = left + 2.0;
+        let track_right = left + track_width + 2.0;
+        let seg1_right = start_x - GAP;
+        if seg1_right > track_left {
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(track_left, track_top),
+                    egui::pos2(seg1_right, track_bottom),
+                ),
+                egui::CornerRadius {
+                    nw: 8,
+                    sw: 8,
+                    ne: 2,
+                    se: 2,
+                },
+                scheme.secondary_container,
+            );
         }
-    }
+        let sel_left = start_x + GAP;
+        let sel_right = end_x - GAP;
+        if sel_right > sel_left {
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(sel_left, track_top),
+                    egui::pos2(sel_right, track_bottom),
+                ),
+                egui::CornerRadius::same(2),
+                scheme.primary,
+            );
+        }
+        let seg3_left = end_x + GAP;
+        if track_right > seg3_left {
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(seg3_left, track_top),
+                    egui::pos2(track_right, track_bottom),
+                ),
+                egui::CornerRadius {
+                    nw: 2,
+                    sw: 2,
+                    ne: 8,
+                    se: 8,
+                },
+                scheme.secondary_container,
+            );
+        }
 
-    // 幽灵(baseline 先夹到 min..=max, range_ghost_visible 为真才画, 叠在
-    // 滑杆之上): 起止不同画高16圆角8的桥接色块(primary 25% 不透明度), 两端
-    // 各画一道 4x44 圆角2 竖条(primary 40% 不透明度)。
-    if let Some((b0, b1)) = baseline {
-        let b0 = b0.clamp(min, max);
-        let b1 = b1.clamp(min, max);
-        if crate::screens::edit::occurrence_editor::range_ghost_visible(
-            (start, end),
-            Some((b0, b1)),
-        ) {
-            let g0 = thumb_x(b0);
-            let g1 = thumb_x(b1);
-            if b0 != b1 {
-                let (lo, hi) = (g0.min(g1), g0.max(g1));
-                painter.rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(lo, center_y - 8.0),
-                        egui::pos2(hi, center_y + 8.0),
-                    ),
-                    egui::CornerRadius::same(8),
-                    scheme.primary.gamma_multiply(0.25),
-                );
-            }
-            for gx in [g0, g1] {
-                painter.rect_filled(
-                    egui::Rect::from_center_size(egui::pos2(gx, center_y), egui::vec2(4.0, 44.0)),
-                    egui::CornerRadius::same(2),
-                    scheme.primary.gamma_multiply(0.40),
-                );
+        // 档位点(直径4): 选中段里用 secondary_container, 未选段里用 primary
+        // (跟各自段底色反过来配, 保证对比); 离任一拇指中心<=8 的不画。
+        if max - min - 1 > 0 {
+            for v in min..=max {
+                let x = thumb_x(v);
+                if (x - start_x).abs() <= GAP || (x - end_x).abs() <= GAP {
+                    continue;
+                }
+                let color = if x > start_x && x < end_x {
+                    scheme.secondary_container
+                } else {
+                    scheme.primary
+                };
+                painter.circle_filled(egui::pos2(x, center_y), 2.0, color);
             }
         }
-    }
 
-    // 拇指(4x44, 圆角2, primary), 画在最上层。
-    for x in [start_x, end_x] {
-        painter.rect_filled(
-            egui::Rect::from_center_size(egui::pos2(x, center_y), egui::vec2(4.0, 44.0)),
-            egui::CornerRadius::same(2),
-            scheme.primary,
-        );
+        // 幽灵(baseline 先夹到 min..=max, range_ghost_visible 为真才画, 叠在
+        // 滑杆之上): 起止不同画高16圆角8的桥接色块(primary 25% 不透明度), 两端
+        // 各画一道 4x44 圆角2 竖条(primary 40% 不透明度)。
+        if let Some((b0, b1)) = baseline {
+            let b0 = b0.clamp(min, max);
+            let b1 = b1.clamp(min, max);
+            if crate::screens::edit::occurrence_editor::range_ghost_visible(
+                (start, end),
+                Some((b0, b1)),
+            ) {
+                let g0 = thumb_x(b0);
+                let g1 = thumb_x(b1);
+                if b0 != b1 {
+                    let (lo, hi) = (g0.min(g1), g0.max(g1));
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(
+                            egui::pos2(lo, center_y - 8.0),
+                            egui::pos2(hi, center_y + 8.0),
+                        ),
+                        egui::CornerRadius::same(8),
+                        scheme.primary.gamma_multiply(0.25),
+                    );
+                }
+                for gx in [g0, g1] {
+                    painter.rect_filled(
+                        egui::Rect::from_center_size(
+                            egui::pos2(gx, center_y),
+                            egui::vec2(4.0, 44.0),
+                        ),
+                        egui::CornerRadius::same(2),
+                        scheme.primary.gamma_multiply(0.40),
+                    );
+                }
+            }
+        }
+
+        // 拇指(4x44, 圆角2, primary), 画在最上层。
+        for x in [start_x, end_x] {
+            painter.rect_filled(
+                egui::Rect::from_center_size(egui::pos2(x, center_y), egui::vec2(4.0, 44.0)),
+                egui::CornerRadius::same(2),
+                scheme.primary,
+            );
+        }
     }
 
     // 拖拽/点击: 按下那一刻选定离指针最近的拇指, 存进这个响应 id 专属的临时
     // 数据; 整段拖拽只动存好的这一只, 松开清掉。中心重合或等距时指针在中心
     // 左侧选起点、右侧选终点。起点不能越过终点、终点不能越过起点(各自夹住,
-    // 不换手不推另一只)。
-    let thumb_key = resp.id.with("active_thumb");
+    // 不换手不推另一只)。两种主题相同判据, 只是落档几何换成上面的 `nearest`。
     if resp.drag_started() || (resp.clicked() && !resp.dragged()) {
         if let Some(p) = resp.interact_pointer_pos() {
             let mid = (start_x + end_x) / 2.0;
@@ -1527,7 +1612,7 @@ fn int_range_slider(
                 .ctx()
                 .data_mut(|d| d.get_temp::<ActiveThumb>(thumb_key))
                 .unwrap_or(ActiveThumb::Start);
-            let v = nearest_value(left, track_width, min, max, p.x);
+            let v = nearest(p.x);
             let (new_start, new_end) = match active {
                 ActiveThumb::Start => (v.min(end), end),
                 ActiveThumb::End => (start, v.max(start)),
@@ -1539,6 +1624,172 @@ fn int_range_slider(
     }
     if resp.drag_stopped() {
         ui.ctx().data_mut(|d| d.remove::<ActiveThumb>(thumb_key));
+    }
+}
+
+/// 液态玻璃主题滑杆绘制(GlassSliderBody/AppSliderTrack/GlassSliderThumb 对
+/// 位): 轨道(高8竖直居中占满控件宽, 圆角4, on_surface 12%)→选中段(primary,
+/// 同高同圆角, 贴端点平滑延伸)→刻度点(直径2, 轨道中心下方14, on_surface
+/// 18%, 不避让拇指)→原值幽灵(两端之间 primary 25% 横条 + 两端静止尺寸胶囊,
+/// 白 40% 填充 + 1pt primary 30% 内描边)→拇指(白胶囊+淡阴影, 按住那只按
+/// `ctx.animate_bool_with_time` 平滑放大到 1.55 倍)。控件禁用时整体透明度
+/// 乘 0.38。真正的背景折射不做。参数共 12 个, 未超限(`&dyn Fn` 复用同一
+/// 坐标闭包, 不额外拆分出需要更多参数的小函数)。
+fn paint_glass_slider(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    scheme: &WakeUpColorScheme,
+    resp: &egui::Response,
+    rect: egui::Rect,
+    thumb_key: egui::Id,
+    bounds: (i32, i32),
+    value: (i32, i32),
+    start_x: f32,
+    end_x: f32,
+    baseline: Option<(i32, i32)>,
+    thumb_x: &dyn Fn(i32) -> f32,
+) {
+    let (min, max) = bounds;
+    let (start, end) = value;
+    let inset = GLASS_THUMB_INSET;
+    let left = rect.left();
+    let full_width = rect.width();
+    let center_y = rect.center().y;
+    let is_enabled = ui.is_enabled();
+    let disabled_mul = if is_enabled { 1.0 } else { 0.38 };
+    let mul = |c: Color32| c.gamma_multiply(disabled_mul);
+
+    // 轨道(高8, 竖直居中, 占满整个控件宽, 圆角4, on_surface 12% 不透明度)。
+    painter.rect_filled(
+        egui::Rect::from_min_max(
+            egui::pos2(rect.left(), center_y - 4.0),
+            egui::pos2(rect.right(), center_y + 4.0),
+        ),
+        egui::CornerRadius::same(4),
+        mul(scheme.on_surface.gamma_multiply(0.12)),
+    );
+
+    // 选中段(primary, 同高同圆角), 贴近端点时平滑延伸(距离取到最近端点
+    // 档位中心, 不是到控件边缘)。
+    let dist_start = (start_x - thumb_x(min)).abs();
+    let dist_end = (thumb_x(max) - end_x).abs();
+    let sel_left = start_x - glass_track_extend(dist_start, inset);
+    let sel_right = end_x + glass_track_extend(dist_end, inset);
+    if sel_right > sel_left {
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(sel_left, center_y - 4.0),
+                egui::pos2(sel_right, center_y + 4.0),
+            ),
+            egui::CornerRadius::same(4),
+            mul(scheme.primary),
+        );
+    }
+
+    // 刻度点(直径2, 中心在轨道中心下方14, on_surface 18% 不透明度, 不避让
+    // 拇指)。
+    let tick_color = mul(scheme.on_surface.gamma_multiply(0.18));
+    for ratio in glass_tick_ratios(max - min + 1, full_width, inset) {
+        let x = left + inset + (full_width - 2.0 * inset) * ratio;
+        painter.circle_filled(egui::pos2(x, center_y + 14.0), 1.0, tick_color);
+    }
+
+    // 原值幽灵(baseline 先夹到 min..=max, range_ghost_visible 判据与经典
+    // 主题相同; 画在轨道之上、拇指之下): 两端之间高8圆角4的横条(primary
+    // 25%), 两端各一个与静止拇指同尺寸的胶囊(白 40% 填充 + 1pt primary
+    // 30% 内描边)。
+    if let Some((b0, b1)) = baseline {
+        let b0 = b0.clamp(min, max);
+        let b1 = b1.clamp(min, max);
+        if crate::screens::edit::occurrence_editor::range_ghost_visible(
+            (start, end),
+            Some((b0, b1)),
+        ) {
+            let g0 = thumb_x(b0);
+            let g1 = thumb_x(b1);
+            if b0 != b1 {
+                let (lo, hi) = (g0.min(g1), g0.max(g1));
+                painter.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(lo, center_y - 4.0),
+                        egui::pos2(hi, center_y + 4.0),
+                    ),
+                    egui::CornerRadius::same(4),
+                    mul(scheme.primary.gamma_multiply(0.25)),
+                );
+            }
+            let ghost_radius = egui::CornerRadius::same((GLASS_THUMB_H / 2.0).round() as u8);
+            for gx in [g0, g1] {
+                let ghost_rect = egui::Rect::from_center_size(
+                    egui::pos2(gx, center_y),
+                    egui::vec2(GLASS_THUMB_W, GLASS_THUMB_H),
+                );
+                painter.rect_filled(
+                    ghost_rect,
+                    ghost_radius,
+                    mul(Color32::WHITE.gamma_multiply(0.4)),
+                );
+                painter.rect_stroke(
+                    ghost_rect,
+                    ghost_radius,
+                    egui::Stroke::new(1.0, mul(scheme.primary.gamma_multiply(0.3))),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+    }
+
+    // 拇指(白胶囊+淡阴影, 画在最上层): 按住的那一只平滑放大到 1.55 倍,
+    // 松开缩回(`ctx.animate_bool_with_time` 取 0..1 的 lift, 时长沿用
+    // `ui.style().animation_time` 这个已有的 egui 动画常量, 不新开一个)。
+    let active_thumb = ui.ctx().data(|d| d.get_temp::<ActiveThumb>(thumb_key));
+    let anim_secs = ui.style().animation_time;
+    let dark = ui.visuals().dark_mode;
+    for (x, is_start) in [(start_x, true), (end_x, false)] {
+        let this_thumb = if is_start {
+            ActiveThumb::Start
+        } else {
+            ActiveThumb::End
+        };
+        let pressed = resp.dragged() && active_thumb == Some(this_thumb);
+        let lift_id = thumb_key.with(if is_start {
+            "glass_lift_start"
+        } else {
+            "glass_lift_end"
+        });
+        let lift = ui.ctx().animate_bool_with_time(lift_id, pressed, anim_secs);
+        let scale = 1.0 + 0.55 * lift;
+        let size = egui::vec2(GLASS_THUMB_W * scale, GLASS_THUMB_H * scale);
+        let center = egui::pos2(x, center_y);
+        let radius = egui::CornerRadius::same((size.y / 2.0).round() as u8);
+        // 淡阴影(半径约2点, 无原生高斯模糊, 近似: 下偏1点、四周放大3点的
+        // 低不透明度黑色层)。
+        painter.rect_filled(
+            egui::Rect::from_center_size(
+                center + egui::vec2(0.0, 1.0),
+                size + egui::vec2(3.0, 3.0),
+            ),
+            egui::CornerRadius::same(((size.y + 3.0) / 2.0).round() as u8),
+            mul(Color32::BLACK.gamma_multiply(0.12)),
+        );
+        let thumb_rect = egui::Rect::from_center_size(center, size);
+        painter.rect_filled(
+            thumb_rect,
+            radius,
+            mul(Color32::WHITE.gamma_multiply(1.0 - lift)),
+        );
+        painter.rect_filled(
+            thumb_rect,
+            radius,
+            mul(Color32::from_rgb(197, 197, 195).gamma_multiply(0.13 * lift)),
+        );
+        let border_alpha = (if dark { 0.3 } else { 0.6 }) * lift;
+        painter.rect_stroke(
+            thumb_rect,
+            radius,
+            egui::Stroke::new(1.1, mul(Color32::WHITE.gamma_multiply(border_alpha))),
+            egui::StrokeKind::Inside,
+        );
     }
 }
 
@@ -2178,6 +2429,7 @@ pub fn show_occurrence_editor(
     ui: &mut Ui,
     scheme: &WakeUpColorScheme,
     editor: &mut crate::screens::edit::occurrence_editor::OccurrenceEditor,
+    glass: bool,
 ) -> Vec<OccurrenceEditAction> {
     use OccurrenceEditAction as A;
     let mut actions = Vec::new();
@@ -2264,6 +2516,7 @@ pub fn show_occurrence_editor(
                         (s, e),
                         (1, max_std),
                         baseline,
+                        glass,
                         |ns, ne| {
                             editor.set_slider_values(ns, ne);
                         },
@@ -2486,6 +2739,70 @@ mod range_thumb_x_tests {
         assert!(
             (end_x - (left + track_width - 2.0)).abs() < 0.01,
             "终点档位应落在右边-2: {end_x}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod glass_slider_geometry_tests {
+    use super::*;
+
+    /// 两端档位分别落在 左边+inset 和 右边-inset(右边 = 左边 + width)。
+    #[test]
+    fn glass_thumb_x_endpoints_land_on_inset_edges() {
+        let left = 10.0_f32;
+        let width = 280.0_f32;
+        let inset = GLASS_THUMB_INSET;
+        let min = 1;
+        let max = 20;
+        let start_x = glass_thumb_x(left, width, inset, min, max, min);
+        let end_x = glass_thumb_x(left, width, inset, min, max, max);
+        assert!(
+            (start_x - (left + inset)).abs() < 0.01,
+            "起点档位应落在左边+inset: {start_x}"
+        );
+        assert!(
+            (end_x - (left + width - inset)).abs() < 0.01,
+            "终点档位应落在右边-inset: {end_x}"
+        );
+    }
+
+    /// 延伸量在距离 0 时等于 inset, 距离>=8 时为 0(smoothstep 收尾)。
+    #[test]
+    fn glass_track_extend_bounds() {
+        let inset = GLASS_THUMB_INSET;
+        assert!(
+            (glass_track_extend(0.0, inset) - inset).abs() < 0.01,
+            "距离为0时延伸量应等于 inset"
+        );
+        assert!(
+            glass_track_extend(8.0, inset).abs() < 0.01,
+            "距离>=8时延伸量应为0"
+        );
+        assert!(
+            glass_track_extend(20.0, inset).abs() < 0.01,
+            "距离远大于8时延伸量应为0"
+        );
+    }
+
+    /// 宽度不足时减少刻度数量, 但两端(比例 0 和 1)必须保留。
+    #[test]
+    fn glass_tick_ratios_shrinks_but_keeps_both_ends() {
+        let inset = GLASS_THUMB_INSET;
+        // 档位总数 20, 但给一个很窄的宽度, capacity 远小于 requested。
+        let narrow = glass_tick_ratios(20, 60.0, inset);
+        assert!(
+            narrow.len() < 20,
+            "窄宽度下刻度数量应少于档位总数: {}",
+            narrow.len()
+        );
+        assert!(
+            (narrow.first().copied().unwrap_or(-1.0) - 0.0).abs() < 1e-6,
+            "首个刻度比例应为0: {narrow:?}"
+        );
+        assert!(
+            (narrow.last().copied().unwrap_or(-1.0) - 1.0).abs() < 1e-6,
+            "末个刻度比例应为1: {narrow:?}"
         );
     }
 }
