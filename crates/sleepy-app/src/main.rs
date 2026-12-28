@@ -4352,7 +4352,7 @@ impl ShellApp {
                 Subpage::EditTable => route_seam::edit_table::paint(self, ui, scheme),
                 Subpage::WidgetManagement => route_seam::widget_management::paint(self, ui, scheme),
                 Subpage::WidgetEdit(id) => route_seam::widget_edit::paint(self, ui, scheme, id),
-                Subpage::WidgetGallery => self.paint_widget_gallery(ui, scheme),
+                Subpage::WidgetGallery => self.paint_widget_gallery(ui, scheme, settings_style),
                 Subpage::CourseEdit => self.paint_course_edit(ui, scheme),
                 Subpage::SchoolSelect => {
                     route_seam::school_select::paint(self, ui, scheme, settings_style)
@@ -6632,8 +6632,13 @@ impl ShellApp {
         }
     }
 
-    fn paint_widget_gallery(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
-        route_seam::widget_gallery::paint_widget_gallery(self, ui, scheme)
+    fn paint_widget_gallery(
+        &mut self,
+        ui: &mut egui::Ui,
+        scheme: &WakeUpColorScheme,
+        settings_style: SettingsStyle,
+    ) {
+        route_seam::widget_gallery::paint_widget_gallery(self, ui, scheme, settings_style)
     }
 
     /// 详情弹层: 底部浮层, Esc 关闭 (栈序在子页之前)。

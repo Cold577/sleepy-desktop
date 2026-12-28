@@ -1,5 +1,6 @@
 //! B00 路由接缝预埋: `paint_widget_gallery` 原样搬迁到本文件, 行为零变化。
 use crate::ShellApp;
+use sleepy_app::screens::mine::settings::layout::SettingsStyle;
 use sleepy_app::screens::widgets::gallery::build_gallery_rows;
 use sleepy_app::screens::widgets::ui::show_gallery;
 use sleepy_app::theme::palette::WakeUpColorScheme;
@@ -9,11 +10,12 @@ pub(crate) fn paint_widget_gallery(
     app: &mut ShellApp,
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
+    settings_style: SettingsStyle,
 ) {
     let groups = build_groups();
     let rows = build_gallery_rows(&groups, app.gallery_expanded.as_deref());
     let interaction = app.gallery_interaction.clone();
-    if let Some(key) = show_gallery(ui, scheme, &groups, &rows, &interaction) {
+    if let Some(key) = show_gallery(ui, scheme, &groups, &rows, &interaction, settings_style) {
         if groups.iter().any(|g| g.key == key) {
             // ExpandGroup: 组 key → 展开/折叠(既有语义)。
             if app.gallery_expanded.as_deref() == Some(key.as_str()) {
@@ -42,7 +44,6 @@ pub(crate) fn paint_widget_gallery(
                         id,
                         &request.settings,
                     );
-                    app.gallery_expanded = None;
                 }
             }
         }

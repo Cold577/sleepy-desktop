@@ -239,7 +239,14 @@ fn widget_gallery_paints_zh_cards_and_group_heads() {
     let texts = record(|ui| {
         let rows = build_gallery_rows(&groups, Some(&multi_key));
         let interaction = GalleryInteraction::default();
-        sleepy_app::screens::widgets::ui::show_gallery(ui, &scheme, &groups, &rows, &interaction);
+        sleepy_app::screens::widgets::ui::show_gallery(
+            ui,
+            &scheme,
+            &groups,
+            &rows,
+            &interaction,
+            style(),
+        );
     });
     // N3(基线 WidgetGalleryScreen.kt:375-378/:431-433):
     // 折叠卡标题 = collapsed_display_name(base+多尺寸后缀);

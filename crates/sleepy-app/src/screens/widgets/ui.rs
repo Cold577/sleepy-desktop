@@ -16,6 +16,7 @@
 //!   Scroll 开关 + 确认流 / Appearance 透明度滑杆与色板;
 //! - 行为设置行: 标题 + 右侧开关(置顶/穿透/锁定位, desktop 新增标记不额外绘制)。
 
+use crate::screens::mine::settings::layout::{group_corner_dp, SettingsStyle};
 use crate::screens::widgets::create::{CreateRequest, PinOutcome};
 use crate::screens::widgets::edit::{
     build_alias_options, build_compact_options, build_schedule_options,
@@ -245,6 +246,15 @@ const GALLERY_CHEVRON_GAP_DP: f32 = 8.0;
 /// 预览图与标题行之间的竖向间距(基线 :396/:525 Spacer(height=8.dp))。
 const GALLERY_TITLE_GAP_DP: f32 = 8.0;
 
+/// 展开组底板内边距(dp)。SettingsLayout.cardInset = Spacing.md = 16
+/// (SettingsLayout.kt:66, Theme.kt:412), 展开组 ExpandedGroupItem 复用同一
+/// 单点(WidgetGalleryScreen.kt:438-442 .padding(SettingsLayout.cardInset))。
+const GALLERY_GROUP_CARD_INSET_DP: i8 = 16;
+/// 展开组头与下方变体网格之间的竖向间距(基线 :446 Spacer(height=10.dp))。
+const GALLERY_GROUP_HEADER_GAP_DP: f32 = 10.0;
+/// 展开组内变体网格的行间距(基线 :452-454 rowIndex>0 时 Spacer(height=12.dp))。
+const GALLERY_GROUP_ROW_GAP_DP: f32 = 12.0;
+
 /// 预览图 contentScale=Fit: 在容器矩形内保持原图宽高比, 居中, 不裁切
 /// (ContentScale.Fit 语义, WidgetGalleryScreen.kt :391-397/:523-530)。
 fn fit_image_rect(container: egui::Rect, image_aspect: f32) -> egui::Rect {
@@ -364,6 +374,51 @@ fn gallery_card(
     enabled && resp.clicked()
 }
 
+/// 展开组头: 左基名(TitleMedium+SemiBold, 单行省略) + 右展开态箭头(朝上)。
+/// 整行可点, 点击回传真, 由调用方决定收起(基线 WidgetGalleryScreen.kt:431-446
+/// AccordionHeader(expanded=true, onToggle=onCollapse), 文字样式 :437-442)。
+/// 箭头几何复用 GALLERY_CHEVRON_SIZE_DP/GAP(与折叠卡 AccordionChevron 同口径);
+/// 图标换 KEYBOARD_ARROW_UP_ROUNDED(本层 paint_icon 不支持旋转网格, 用「朝上」
+/// 符号表达 classic AccordionChevron 旋转 180° 后的视觉落点, 见
+/// render/expandable_card.rs:172-183 旋转角口径与 :310-320 LiquidGlass 换符号先例)。
+fn expanded_group_header(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, title: &str) -> bool {
+    let resolved_title = crate::render::strings::resolve_string(title);
+    let mut format = text_format(TypeToken::TitleMedium);
+    format.font_id.family = crate::theme::fonts::bold_family();
+    format.color = scheme.on_surface;
+    let available = ui.available_width();
+    let chevron_reserve = GALLERY_CHEVRON_SIZE_DP + GALLERY_CHEVRON_GAP_DP;
+    let title_width = (available - chevron_reserve).max(1.0);
+    let mut job = egui::text::LayoutJob::single_section(resolved_title, format);
+    job.wrap.max_width = title_width;
+    job.wrap.max_rows = 1;
+    let galley = ui.painter().layout_job(job);
+    let row_height = galley.rect.size().y.max(GALLERY_CHEVRON_SIZE_DP);
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(available, row_height), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let text_pos = egui::pos2(
+            rect.min.x,
+            rect.min.y + (row_height - galley.rect.size().y) * 0.5,
+        );
+        ui.painter().galley(text_pos, galley, scheme.on_surface);
+        let chevron_rect = egui::Rect::from_min_size(
+            egui::pos2(
+                rect.max.x - GALLERY_CHEVRON_SIZE_DP,
+                rect.min.y + (row_height - GALLERY_CHEVRON_SIZE_DP) * 0.5,
+            ),
+            egui::vec2(GALLERY_CHEVRON_SIZE_DP, GALLERY_CHEVRON_SIZE_DP),
+        );
+        crate::render::icons::paint_icon(
+            ui.painter(),
+            &crate::render::icons::KEYBOARD_ARROW_UP_ROUNDED,
+            chevron_rect,
+            scheme.on_surface_variant,
+        );
+    }
+    resp.clicked()
+}
+
 /// 画廊接线: 行排布消费 build_gallery_rows; 点击回传变体名或展开组键。
 /// 页面内边距左右/上下各 16(先查外层未加左右内边距, 本层统一落地);
 /// 行间距/列间距各 12(对位 Android :305/:522 spacedBy(12.dp))。
@@ -373,6 +428,7 @@ pub fn show_gallery(
     groups: &[crate::widgets::gallery::WidgetGalleryGroup],
     rows: &[GalleryRow],
     interaction: &GalleryInteraction,
+    style: SettingsStyle,
 ) -> Option<String> {
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(16, 16))
@@ -437,37 +493,62 @@ pub fn show_gallery(
                         );
                         let title =
                             crate::screens::widgets::gallery::expanded_display_name(group, &full);
-                        styled_label(ui, &title, TypeToken::TitleSmall, scheme.on_surface);
-                        let mut index = 0usize;
-                        while index < group.all_variants.len() {
-                            let card_width = gallery_card_width(ui);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 12.0;
-                                for offset in 0..GALLERY_COLUMNS {
-                                    let Some(variant) = group.all_variants.get(index + offset)
-                                    else {
-                                        // 奇数项补齐空占位, 维持 2 列表格对齐。
-                                        ui.add_space(card_width);
-                                        continue;
-                                    };
-                                    let enabled = card_enabled(interaction, variant.receiver_name);
-                                    let size =
-                                        gallery_card_size(ui, &group.all_variants, index + offset);
-                                    if gallery_card(
-                                        ui,
-                                        scheme,
-                                        variant.preview_image_res,
-                                        variant.display_name_res,
-                                        false,
-                                        enabled,
-                                        size,
-                                    ) {
-                                        clicked = Some(variant.receiver_name.to_string());
+                        // 整组底板(基线 :438-442): surfaceContainer + groupShape 圆角 +
+                        // cardInset 内边距; 液态玻璃/经典取值差异已封在
+                        // group_corner_dp(style) 单点(同 SettingsLayout.groupShape())。
+                        egui::Frame::new()
+                            .fill(scheme.surface_container)
+                            .corner_radius(group_corner_dp(style))
+                            .inner_margin(egui::Margin::same(GALLERY_GROUP_CARD_INSET_DP))
+                            .show(ui, |ui| {
+                                // AccordionHeader(expanded=true, onToggle=onCollapse): 整行可点,
+                                // 点击回传组 key; 外层 route_seam/widget_gallery.rs 对「再收到
+                                // 同一 key」已有收起语义(:19-22), 这里复用同一回传通道。
+                                if expanded_group_header(ui, scheme, &title) {
+                                    clicked = Some(group.key.to_string());
+                                }
+                                ui.add_space(GALLERY_GROUP_HEADER_GAP_DP);
+                                let mut index = 0usize;
+                                let mut first_row = true;
+                                while index < group.all_variants.len() {
+                                    if !first_row {
+                                        ui.add_space(GALLERY_GROUP_ROW_GAP_DP);
                                     }
+                                    first_row = false;
+                                    let card_width = gallery_card_width(ui);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 12.0;
+                                        for offset in 0..GALLERY_COLUMNS {
+                                            let Some(variant) =
+                                                group.all_variants.get(index + offset)
+                                            else {
+                                                // 奇数项补齐空占位, 维持 2 列表格对齐。
+                                                ui.add_space(card_width);
+                                                continue;
+                                            };
+                                            let enabled =
+                                                card_enabled(interaction, variant.receiver_name);
+                                            let size = gallery_card_size(
+                                                ui,
+                                                &group.all_variants,
+                                                index + offset,
+                                            );
+                                            if gallery_card(
+                                                ui,
+                                                scheme,
+                                                variant.preview_image_res,
+                                                variant.display_name_res,
+                                                false,
+                                                enabled,
+                                                size,
+                                            ) {
+                                                clicked = Some(variant.receiver_name.to_string());
+                                            }
+                                        }
+                                    });
+                                    index += GALLERY_COLUMNS;
                                 }
                             });
-                            index += GALLERY_COLUMNS;
-                        }
                     }
                 }
             }
