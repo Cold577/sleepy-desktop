@@ -38,7 +38,6 @@ use crate::jw_login::config::{
     should_inject_viewport, DESKTOP_USER_AGENT, DESKTOP_VIEWPORT_JS, VIEWPORT_REINJECT_DELAY_MS,
 };
 use crate::jw_login::diag_network::DIAG_NETWORK_INSTALL_JS;
-use crate::jw_login::frames::capture_script;
 use crate::jw_login::runtime::{
     dispatch_page_load, prepare_rebuild_url, toggle_desktop_ua_and_rebuild, CaptureControl,
     NavigationUrlState, ShellWebView, UaRebuild, ViewportScheduler, ViewportTimer,

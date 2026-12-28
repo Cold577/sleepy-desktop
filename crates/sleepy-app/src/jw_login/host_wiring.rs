@@ -493,7 +493,7 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     }
 
     /// 对位 `onPageStarted`(:872): `cancelCapture(dismissAdapter = false)`
-    /// + `sgDocumentUsed = false`。只取消抓取与清零标记, 不碰
+    /// 同时执行 `sgDocumentUsed = false`。只取消抓取与清零标记, 不碰
     /// `sg_adapter_dialog_open`(安卓此处传 `dismissAdapter = false`,
     /// 选择框打开时收到 `PageStarted` 仍保持打开), 也不碰 `frame_host`
     /// 整帧抓取重试状态机——安卓 `cancelCapture` 本就不涉及它。
@@ -2563,7 +2563,7 @@ mod tests {
             ..School::default()
         };
         let mut host = LoginHost::new_without_window(school, || 0);
-        host.request_capture("cap-zf-new")
+        host.request_capture("cap-zf-new", "zh-CN")
             .expect("zf_new Script 分支不碰真实 WebView");
         let fixture_path = format!(
             "{}/../../tests/fixtures/android/zf-new/kblist_hzcu_issue90.json",
@@ -2608,7 +2608,7 @@ mod tests {
             ..School::default()
         };
         let mut host = LoginHost::new_without_window(school, || 0);
-        host.request_capture("cap-zf-new-empty")
+        host.request_capture("cap-zf-new-empty", "zh-CN")
             .expect("zf_new Script 分支不碰真实 WebView");
         let fixture_path = format!(
             "{}/../../tests/fixtures/android/jw_fixtures/adversarial/empty-semester/zf_new_empty_kblist_canonical.json",
@@ -2658,7 +2658,7 @@ mod tests {
                 ..School::default()
             };
             let mut host = LoginHost::new_without_window(school, || 0);
-            host.request_capture("cap-zf-new-fail")
+            host.request_capture("cap-zf-new-fail", "zh-CN")
                 .expect("zf_new Script 分支不碰真实 WebView");
             let envelope = serde_json::json!({
                 "ok": false,
