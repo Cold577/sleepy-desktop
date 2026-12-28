@@ -12022,6 +12022,7 @@ mod host_import_preview_wiring {
         app.open_existing_tables_dialog();
         let ctx = egui::Context::default();
         install_fonts(&ctx);
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -12029,7 +12030,19 @@ mod host_import_preview_wiring {
             )),
             ..Default::default()
         };
-        let out = ctx.run_ui(input, |ui| app.paint_existing_tables_dialog(ui.ctx()));
+        // egui::Window 首帧是量尺寸帧, 内容不可见; 先空画两帧(每帧都清
+        // textures_delta, 否则 FullOutput 析构时未处理纹理增量会 panic),
+        // 第三帧才落形可查文字。
+        let mut warm = ctx.run_ui(input.clone(), |ui| {
+            app.paint_existing_tables_dialog(ui.ctx())
+        });
+        warm.textures_delta.clear();
+        let mut warm2 = ctx.run_ui(input.clone(), |ui| {
+            app.paint_existing_tables_dialog(ui.ctx())
+        });
+        warm2.textures_delta.clear();
+        let mut out = ctx.run_ui(input, |ui| app.paint_existing_tables_dialog(ui.ctx()));
+        out.textures_delta.clear();
         let has_text = |label: &str| {
             out.shapes.iter().any(
                 |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.job.text == label),
