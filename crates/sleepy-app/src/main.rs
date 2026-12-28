@@ -4143,6 +4143,14 @@ impl ShellApp {
                     &locale,
                 ));
             }
+            // jw-sg-asset 第 5 步: 同一页面重复点导入时, `request_capture`
+            // 内部(`request_sg_asset_capture`)会落一条重新加载提示到
+            // `take_notice` 一次性槽位——在"正在获取"提示之后取用并覆盖,
+            // 确保最终可见的是重新加载提示, 不被"正在获取"盖掉(对位
+            // 基线 :595-625 两条提示各自入队、后入队的最终可见)。
+            if let Some(notice) = host.take_notice() {
+                self.show_import_message(notice);
+            }
         }
     }
 

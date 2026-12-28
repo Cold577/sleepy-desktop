@@ -312,6 +312,10 @@ impl CaptureControl for LoginCaptureState {
 pub enum LoginShellEvent {
     /// 导航 URL 变化 (doUpdateVisitedHistory / onPageFinished 对位)。
     UrlChanged(String),
+    /// 页面开始加载 (onPageStarted 对位, 基线 JwWebViewLoginScreen.kt
+    /// :872; 宿主据此 `cancelCapture(dismissAdapter = false)` 并清零
+    /// `sgDocumentUsed`, 不关闭适配脚本选择框, 不碰整帧抓取重试状态机)。
+    PageStarted(String),
     /// 页面加载完成。
     PageFinished(String),
     /// 下载开始 (url, 建议保存路径)。
@@ -397,6 +401,11 @@ pub fn open_login_webview<W: wry::raw_window_handle::HasWindowHandle>(
             let navigation = navigation.clone();
             move |event, url| {
                 let finished = matches!(event, PageLoadEvent::Finished);
+                if matches!(event, PageLoadEvent::Started) {
+                    if let Ok(mut sink) = events.lock() {
+                        sink.push(LoginShellEvent::PageStarted(url.clone()));
+                    }
+                }
                 if finished {
                     if let Ok(mut sink) = events.lock() {
                         sink.push(LoginShellEvent::PageFinished(url.clone()));

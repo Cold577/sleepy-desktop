@@ -168,6 +168,14 @@ pub struct LoginHost<F: Fn() -> i64 + Clone> {
     /// 字段供断言; 生产环境 `open` 之后每帧一并消费并真正调用
     /// `WebView::load_url`。
     pending_sg_navigation: Option<String>,
+    /// sgDocumentUsed(:662-666): 页面是否已经注入过一次拾光脚本。
+    /// PageStarted 到来时清零, 不在确认选择导航后另外手动清零。
+    sg_document_used: bool,
+    /// wv.reload()(:664): 同一页面重复点导入时的重新加载请求, 测试
+    /// 环境无真实 WebView 时只落在这个字段供断言。
+    pending_sg_reload: bool,
+    /// 重新加载提示的一次性槽位, take_notice 取走后清空。
+    notice: Option<String>,
 }
 
 impl<F: Fn() -> i64 + Clone> LoginHost<F> {
@@ -210,6 +218,9 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             sg_adapter_dialog_state: None,
             webview_hidden_for_adapter_dialog: false,
             pending_sg_navigation: None,
+            sg_document_used: false,
+            pending_sg_reload: false,
+            notice: None,
         }
     }
 
@@ -265,6 +276,9 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
                 if let Ok(mut nav) = self.navigation.lock() {
                     nav.on_page_finished(Some(url.as_str()));
                 }
+            }
+            if let LoginShellEvent::PageStarted(_) = event {
+                self.handle_page_started();
             }
             if let LoginShellEvent::FrameSnapshot(raw, generation) = event {
                 self.handle_frame_snapshot(raw, *generation);
@@ -476,6 +490,36 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
         if let Some(webview) = &self.webview {
             let _ = webview.load_url(url);
         }
+    }
+
+    /// 对位 `onPageStarted`(:872): `cancelCapture(dismissAdapter = false)`
+    /// + `sgDocumentUsed = false`。只取消抓取与清零标记, 不碰
+    /// `sg_adapter_dialog_open`(安卓此处传 `dismissAdapter = false`,
+    /// 选择框打开时收到 `PageStarted` 仍保持打开), 也不碰 `frame_host`
+    /// 整帧抓取重试状态机——安卓 `cancelCapture` 本就不涉及它。
+    fn handle_page_started(&mut self) {
+        self.session.runtime_mut().cancel_capture();
+        self.sg_document_used = false;
+    }
+
+    /// 对位 `wv.reload()`(:664)。有真实 `WebView` 时优先调用其
+    /// `reload()`(wry 0.58.2 三平台后端均已实现, 见 `wry::WebView::
+    /// reload` 源码); 没有真实窗口的测试环境只落在 `pending_sg_reload`
+    /// 字段供断言, 写法同 `navigate_to`/`pending_sg_navigation`。
+    fn reload_webview(&mut self) {
+        self.pending_sg_reload = true;
+        if let Some(webview) = &self.webview {
+            let _ = webview.reload();
+        }
+    }
+
+    /// 一次性取走重新加载提示文案(对位 :665 `snackbar.showSnackbar(...)`),
+    /// 取走后清空, 调用方应经既有提示条通道(`show_import_message`)
+    /// 回灌——在"正在获取"提示之后设置/取用, 确保最终可见的是这条,
+    /// 不被盖掉(:595-625 两条提示均经 `scope.launch` 各自入队, 后入队
+    /// 的在界面上最终可见, 桌面单槽位覆盖写同样效果)。
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
     }
 
     /// `LoginShellEvent::FrameSnapshot` 消费点 (基线 captureOnce 回调
@@ -704,6 +748,17 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             self.sg_adapter_dialog_open = true;
             return Ok(());
         }
+        if self.sg_document_used {
+            // 基线 :662-666: 同一登录页已经注入过一次拾光脚本, 再点
+            // 导入不在旧文档上重复注入——先取消抓取、重新加载页面,
+            // 弹出提示, 本次不组装/不注入任何脚本。`sg_document_used`
+            // 清零留给下一次 `PageStarted`(`handle_page_started`),
+            // 这里不手动清零。
+            self.session.runtime_mut().cancel_capture();
+            self.reload_webview();
+            self.notice = Some("正在重新加载页面，请加载完成后再次导入".to_string());
+            return Ok(());
+        }
         let read_asset =
             |path: &str| sg_bridge::embedded_assets::read_embedded_asset(path).map(str::to_owned);
         match sg_bridge::bridge_js(
@@ -714,6 +769,10 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             &read_asset,
         ) {
             Some(js) => {
+                // 组装成功先置位再注入(基线 :680-681 `sgDocumentUsed = true`
+                // 先于 `evaluateFetchWithTimeout`); 组装失败(`None` 分支)
+                // 不置位。
+                self.sg_document_used = true;
                 let script = self.session.runtime_mut().evaluate_fetch_with_timeout(
                     &js,
                     sleepy_jw::jw_capture_router::SG_ASSET_TIMEOUT_MS,
@@ -1044,6 +1103,138 @@ mod tests {
             .expect("已选择分支不应触碰真实 webview");
         assert!(!host.sg_adapter_dialog_open, "已选择不应再重新弹框");
         assert_eq!(host.session.runtime().sg_session_id(), Some("cap-2"));
+    }
+
+    /// jw-sg-asset 第 5 步: 单候选学校(三峡大学, 构造阶段已自动选定),
+    /// 第一次点导入应正常组装注入并置位 `sg_document_used`(对位
+    /// :680-681)。
+    #[test]
+    fn sg_asset_first_capture_injects_script_and_marks_document_used() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "三峡大学".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
+        assert!(!host.sg_document_used);
+
+        host.request_capture("cap-1", "zh-CN")
+            .expect("单候选分支不应触碰真实 webview");
+        assert!(host.sg_document_used, "组装成功应置位 sg_document_used");
+        assert_eq!(host.session.runtime().sg_session_id(), Some("cap-1"));
+    }
+
+    /// jw-sg-asset 第 5 步: 同一页面第二次点导入不应再注入脚本, 而是
+    /// 取消抓取、记一次重新加载、落一条提示——提示只能取一次(对位
+    /// :662-666)。
+    #[test]
+    fn sg_asset_second_capture_on_same_page_reloads_instead_of_reinjecting() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "三峡大学".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
+
+        host.request_capture("cap-1", "zh-CN")
+            .expect("第一次点导入不应触碰真实 webview");
+        assert!(host.sg_document_used);
+
+        host.request_capture("cap-2", "zh-CN")
+            .expect("第二次点导入不应触碰真实 webview");
+        assert_eq!(
+            host.session.runtime().sg_session_id(),
+            None,
+            "第二次点导入不应再注入任何脚本"
+        );
+        assert!(host.pending_sg_reload, "第二次点导入应记一次重新加载");
+        let notice = host.take_notice();
+        assert!(notice.is_some(), "第二次点导入应落一条提示");
+        assert!(host.take_notice().is_none(), "提示只能取一次, 再取应为空");
+    }
+
+    /// jw-sg-asset 第 5 步: 收到 `PageStarted` 后 `sg_document_used`
+    /// 清零, 再点导入可以重新注入脚本(对位 :872 之后允许再次导入)。
+    #[test]
+    fn page_started_clears_document_used_and_allows_reinjection() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "三峡大学".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
+
+        host.request_capture("cap-1", "zh-CN")
+            .expect("第一次点导入不应触碰真实 webview");
+        assert!(host.sg_document_used);
+
+        host.push_event_for_test(LoginShellEvent::PageStarted(
+            "https://jw.example.edu.cn/reloaded".to_string(),
+        ));
+        host.pump();
+        assert!(
+            !host.sg_document_used,
+            "PageStarted 应清零 sg_document_used"
+        );
+
+        host.request_capture("cap-2", "zh-CN")
+            .expect("清零后再次点导入不应触碰真实 webview");
+        assert_eq!(
+            host.session.runtime().sg_session_id(),
+            Some("cap-2"),
+            "清零后应能重新注入脚本"
+        );
+    }
+
+    /// jw-sg-asset 第 5 步: `PageStarted` 应取消正在进行的抓取
+    /// (对位 `cancelCapture`), 不论抓取是否为 sg_asset 分支。
+    #[test]
+    fn page_started_cancels_in_progress_capture() {
+        let mut host = LoginHost::new_without_window(fake_school(), || 0);
+        host.session
+            .runtime_mut()
+            .evaluate_fetch_with_timeout("void 0;", 5_000, "cap-1", false);
+        assert!(host.session.runtime().budget().capture_id().is_some());
+
+        host.push_event_for_test(LoginShellEvent::PageStarted(
+            "https://jw.example.edu.cn/next".to_string(),
+        ));
+        host.pump();
+        assert!(
+            host.session.runtime().budget().capture_id().is_none(),
+            "PageStarted 应取消正在进行的抓取"
+        );
+    }
+
+    /// jw-sg-asset 第 5 步: 适配脚本选择框打开时收到 `PageStarted` 仍
+    /// 应保持打开(安卓此处 `cancelCapture(dismissAdapter = false)`,
+    /// 不关闭选择框)。
+    #[test]
+    fn page_started_keeps_adapter_dialog_open() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "东北大学".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
+        assert!(host.sg_adapter_dialog_open);
+
+        host.push_event_for_test(LoginShellEvent::PageStarted(
+            "https://jw.example.edu.cn/next".to_string(),
+        ));
+        host.pump();
+        assert!(
+            host.sg_adapter_dialog_open,
+            "PageStarted 不应关闭适配脚本选择框"
+        );
+    }
+
+    /// jw-sg-asset 第 5 步: 组装脚本失败(该校无拾光适配脚本)时不应
+    /// 置位 `sg_document_used`。
+    #[test]
+    fn sg_asset_capture_assembly_failure_does_not_mark_document_used() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "不存在的学校".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
+        assert!(host.sg_adapter_candidates.is_empty());
+
+        host.request_capture("cap-1", "zh-CN")
+            .expect("无候选分支不应触碰真实 webview");
+        assert!(matches!(host.result(), LoginHostResult::FetchError(_)));
+        assert!(!host.sg_document_used, "组装失败不应置位 sg_document_used");
     }
 
     #[test]
