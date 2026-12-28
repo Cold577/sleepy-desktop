@@ -49,7 +49,14 @@ use crate::jw_login::shell::{
     drain_login_shell_commands, open_login_webview, request_frame_capture, LoginCaptureState,
     LoginShellCommand, LoginShellConfig, LoginShellEvent,
 };
+use crate::render::strings::resolve_string;
 use sleepy_jw::catalog::School;
+use sleepy_jw::parsers::sg_bridge;
+
+/// sg_bridge::manifest 的缓存键(对位安卓 `context.applicationInfo.dataDir
+/// ?: "app"`): 桌面内嵌资源不随用户数据目录变化, 用固定字符串即可, 仅
+/// 影响 `manifest_cache` 的键身份, 不影响内嵌内容本身。
+const SG_ASSET_DATA_DIR: &str = "desktop";
 
 /// 生产时钟: 系统时间毫秒 (测试一律传假时钟, 本函数只服务 `open` 生产路径)。
 pub fn system_now_millis() -> i64 {
@@ -216,6 +223,13 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     /// 跳过(与 `pump` 对真实窗口的依赖一致, 测试不应触发该分支)。
     pub fn request_capture(&mut self, capture_id: &str) -> wry::Result<()> {
         let school = self.session.runtime().school().clone();
+        // sg_asset(JwWebViewLoginScreen.kt :649-682)在安卓侧先于通用路由判定,
+        // 依赖 sgAdapters/sgAdapterChoice 两项会话态; jw_capture_dispatch 本身
+        // 不碰这两项(模块头已记的已知缺口), 本批在此处单独接住, 不改
+        // jw_capture_dispatch 的既有分派表与测试。
+        if school.ty.as_deref() == Some("sg_asset") {
+            return self.request_sg_asset_capture(capture_id, &school);
+        }
         let current_url = self.session.runtime().current_url().to_string();
         match jw_capture_dispatch::dispatch_capture(
             school.ty.as_deref(),
@@ -238,6 +252,52 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
                     return Ok(());
                 };
                 request_frame_capture(webview, school.ty.as_deref(), self.events.clone())
+            }
+        }
+    }
+
+    /// sg_asset 分支(:649-682)本批落地面: 候选恰好一个(`restore_choice`
+    /// 对位 `JwSgAssetBridge.restoreChoice(entries, "")`, 桌面本批无已存
+    /// 适配器偏好, savedId 恒空白)时直接装配 + evaluate; 候选为零时按安卓
+    /// :671 文案报错(`该校暂无拾光适配脚本`); 候选多于一个需要
+    /// `chooseSgAdapter` 选择弹窗(:655-657), 弹窗与文档已用标记
+    /// (`sgDocumentUsed`, :662-666)留给第二批, 本批落回既有 Frame 抓取,
+    /// 不编造选择、不产生比安卓多的行为。
+    fn request_sg_asset_capture(&mut self, capture_id: &str, school: &School) -> wry::Result<()> {
+        let read_asset =
+            |path: &str| sg_bridge::embedded_assets::read_embedded_asset(path).map(str::to_owned);
+        let candidates = sg_bridge::entries(SG_ASSET_DATA_DIR, &school.name, &read_asset);
+        let selected = sg_bridge::restore_choice(&candidates, "").cloned();
+        if selected.is_none() && !candidates.is_empty() {
+            let Some(webview) = &self.webview else {
+                return Ok(());
+            };
+            return request_frame_capture(webview, school.ty.as_deref(), self.events.clone());
+        }
+        match sg_bridge::bridge_js(
+            SG_ASSET_DATA_DIR,
+            &school.name,
+            capture_id,
+            selected.as_ref(),
+            &read_asset,
+        ) {
+            Some(js) => {
+                let script = self.session.runtime_mut().evaluate_fetch_with_timeout(
+                    &js,
+                    sleepy_jw::jw_capture_router::SG_ASSET_TIMEOUT_MS,
+                    capture_id,
+                    true,
+                );
+                let _ = self
+                    .commands_tx
+                    .send(LoginShellCommand::EvaluateScript(script));
+                Ok(())
+            }
+            None => {
+                self.result = LoginHostResult::FetchError(
+                    resolve_string("jw_fetch_failed").replace("%1$s", "该校暂无拾光适配脚本"),
+                );
+                Ok(())
             }
         }
     }
@@ -328,16 +388,48 @@ mod tests {
         assert_eq!(*host.result(), LoginHostResult::Pending);
     }
 
-    /// request_capture Frame 分支(桌面无对应脚本, 例如 sg_asset)
+    /// request_capture Frame 分支(桌面无对应脚本, 例如 nuit)
     /// 在无真实窗口场景下原样跳过, 不 panic、不误落终态结果。
     #[test]
     fn request_capture_falls_back_to_frame_without_window() {
         let mut school = fake_school();
-        school.ty = Some("sg_asset".to_string());
+        school.ty = Some("nuit".to_string());
         let mut host = LoginHost::new_without_window(school, || 0);
         host.request_capture("cap-1")
             .expect("no-window frame fallback is a no-op");
         assert_eq!(*host.result(), LoginHostResult::Pending);
+    }
+
+    /// sg_asset 分支(:671 `fetchFailedFmt.format("该校暂无拾光适配脚本")`)
+    /// manifest 里没有该校任何条目时直接落 `FetchError`, 不落回 Frame
+    /// (对位安卓"不悄悄落 outerHTML 抓取"的注释原意, 见
+    /// `JwWebViewLoginScreen.kt:651-654`)。
+    #[test]
+    fn sg_asset_without_manifest_entry_reports_fetch_failed() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "一所清单里不存在的学校".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-1")
+            .expect("sg_asset no-asset error path does not touch any real webview");
+        assert_eq!(
+            *host.result(),
+            LoginHostResult::FetchError("抓取失败：该校暂无拾光适配脚本".to_string())
+        );
+    }
+
+    /// sg_asset 分支候选恰好一个时直接装配 evaluate 脚本(不经 Frame),
+    /// `CTGU`(三峡大学)在内嵌 manifest 里只有一个适配器。
+    #[test]
+    fn sg_asset_with_single_candidate_queues_assembled_script_without_window() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "三峡大学".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-1")
+            .expect("sg_asset single-candidate path does not touch any real webview");
+        assert_eq!(*host.result(), LoginHostResult::Pending);
+        assert!(host.session.runtime().sg_session_id().is_some());
     }
 
     #[test]

@@ -475,3 +475,24 @@ PR 99 与 PR 106 均改动节假日设置相关组件：`route_seam/mine_holiday
 本轮合入后推送并开出指向 `feat/desktop-port` 的草稿 PR，golden 结果与基线变化、CI 运行编号见下。PR 108 预期让 `jw_import_capture_bar` 相关场景画面按版式修复发生变化，其余既有场景预期零变化。
 
 教务导入链路现状：截至本轮，仍未使用任何真实学校账号验证过一次端到端的教务课表导入；节假日设置页维护组（PR 99）与编辑/新增弹窗（PR 106）尚无法互相跳转衔接的正式入口（批次 I 尚未并入），此项按实际情况照实记录，未做。
+
+### 2026 年 12 月 28 日本轮并入（int/wave19：PR 110、PR 115、PR 107、PR 111、PR 114）
+
+本轮在新建的汇总分支 `int/wave19`（从 `origin/feat/desktop-port` 的 `78ed06e` 切出）上，先用 `gh pr checks` 核实各草稿 PR 当前的线上结论，再按顺序合并，均为普通合并提交（`--no-ff`），保留原提交。
+
+| 批次 | 来源 PR | 该 PR 线上运行核对结论 | 合并结果 |
+| --- | --- | --- | --- |
+| 提醒运行时批次5门控聚合与通知出口调度 | PR 110（`feat/reminder-runtime-5`） | 八项全过 | 自动合并，无冲突 |
+| 提醒运行时批次6新增tick驱动器 | PR 115（`feat/reminder-runtime-6`） | 八项全过；PR body 明确本批范围（未改 main.rs、未做持久化、未接主程序，留后续批次） | 自动合并，无冲突（本分支已含 PR 110） |
+| 教务抓取脚本第二批 E（wisedu 补证明 + seu 脚本变体） | PR 107（`feat/jw-wisedu-seu`） | 八项全过 | 自动合并，无冲突 |
+| 教务玻璃工具条新增零动画端点静态绘制 | PR 111（`feat/jw-glassbar-5`） | `golden` 失败，但核对运行日志确认仅为 `missing_baseline: 8`（新增 `jw_glass_toolbar_collapsed`/`jw_glass_toolbar_expanded` 共 8 张缺基线），其余 7 项全过，符合"仅因新增场景缺基线"例外 | 自动合并，无冲突 |
+| 接通 sg_asset 单候选抓取路由与资源内嵌读取 | PR 114（`feat/jw-sg-asset`） | 八项全过；PR body 明确本批范围（多候选选择弹窗、文档已用标记、本地持久化均留后续批次，不在本批） | 自动合并，无冲突 |
+
+本轮未并入及原因：
+- PR 100（`fix/jw-login-retry`）：与汇总分支在 `crates/sleepy-app/src/jw_login/host_wiring.rs` 冲突。尝试合并后核对双方差异，发现 `fix/jw-login-retry` 并非只新增独立函数，而是对 `LoginHost` 结构体本身做了较大改动（新增 `now`/`frame_host`/`frame_generation`/`frame_declared_type`/`locale` 等字段、改写构造函数与多处既有方法的语义，涉及帧抓取 T7 状态机与重试语义的整段订正），与本轮已并入的 `jw-wisedu-seu`/`jw-sg-asset` 对同一文件的改动交织在一起，不是简单的"各自新增测试函数"可安全拼接的冲突。为避免在不跑本机编译/测试的前提下，凭文本拼接产出语义错误但语法可能通过的合并结果，本轮未并入 PR 100，整体留给下一轮专门处理（需要逐段核对 `LoginHost` 新字段与既有方法的交互，而不是机械保留双方代码）。
+- PR 113（`fix/jw-capture-behavior`）：`golden` 核对运行日志为 `total: 216, failed: 4`（非仅缺基线的真实失败），未满足"仅因新增场景缺基线"的例外条件，按任务条件本轮不并入；其依赖的 PR 100 同样未并入。
+- PR 112（`fix/gtk-exit-hang`）：PR 标题明确"未修复"，不满足"PR 已写明做完"的条件，不并入。
+
+本轮待续：golden 基线张数（216 → 224，PR 111 新增 8 张缺基线场景）尚未用本 PR 的线上 `golden` 产物补入 `tests/golden/baselines`，需等本 PR 推送后的 CI 运行结束、下载产物确认画面后再入库。补充任务（PR 113 的 `jw_import_capture_bar_capturing` 四张图读不清问题）因 PR 113 本轮未并入，一并留待下一轮处理 PR 100/113 时一起做。
+
+教务导入链路现状：截至本轮，仍未使用任何真实学校账号验证过一次端到端的教务课表导入；课程提醒运行时（批次5/6）仍未接入主程序（留待后续批次）；教务玻璃抓取条（批次5）仍未接入登录页实际绘制调用点；节假日设置页维护组与编辑/新增弹窗尚无正式跳转入口。

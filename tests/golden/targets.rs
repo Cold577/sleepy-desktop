@@ -94,6 +94,10 @@ pub enum ComponentFamily {
     /// M-071 批次 0: 登录子页「导入此页」入口, 抓取进行中态(按钮置灰,
     /// 文案换 `jw_fetching`)。
     JwImportCaptureBarCapturing,
+    /// G06-11 批五: 教务登录页玻璃工具条, 折叠端点(expandProgress=0)。
+    JwGlassToolbarCollapsed,
+    /// G06-11 批五: 教务登录页玻璃工具条, 展开端点(expandProgress=1)。
+    JwGlassToolbarExpanded,
 }
 
 impl ComponentFamily {
@@ -104,6 +108,8 @@ impl ComponentFamily {
             ComponentFamily::WidgetEdit => "widget_edit",
             ComponentFamily::JwImportCaptureBarIdle => "jw_import_capture_bar_idle",
             ComponentFamily::JwImportCaptureBarCapturing => "jw_import_capture_bar_capturing",
+            ComponentFamily::JwGlassToolbarCollapsed => "jw_glass_toolbar_collapsed",
+            ComponentFamily::JwGlassToolbarExpanded => "jw_glass_toolbar_expanded",
         }
     }
 }
@@ -804,6 +810,8 @@ fn component_family_from_id(id: &str) -> ComponentFamily {
         "widget_edit" => ComponentFamily::WidgetEdit,
         "jw_import_capture_bar_idle" => ComponentFamily::JwImportCaptureBarIdle,
         "jw_import_capture_bar_capturing" => ComponentFamily::JwImportCaptureBarCapturing,
+        "jw_glass_toolbar_collapsed" => ComponentFamily::JwGlassToolbarCollapsed,
+        "jw_glass_toolbar_expanded" => ComponentFamily::JwGlassToolbarExpanded,
         other => panic!("scenes.json 未知 component: {other}"),
     }
 }
@@ -1412,6 +1420,26 @@ fn paint_component_frame(
             ComponentFamily::JwImportCaptureBarCapturing => {
                 let _ = sleepy_app::render::jw_import_capture_bar::paint_jw_import_capture_bar(
                     ui, scheme, "zh-CN", true, glass,
+                );
+            }
+            ComponentFamily::JwGlassToolbarCollapsed => {
+                let _ = sleepy_app::render::jw_glass_paint::paint_jw_glass_toolbar(
+                    ui,
+                    scheme,
+                    sleepy_app::render::jw_glass_paint::JwGlassToolbarEndpoint::Collapsed,
+                    1.0,
+                    "某某大学",
+                    glass,
+                );
+            }
+            ComponentFamily::JwGlassToolbarExpanded => {
+                let _ = sleepy_app::render::jw_glass_paint::paint_jw_glass_toolbar(
+                    ui,
+                    scheme,
+                    sleepy_app::render::jw_glass_paint::JwGlassToolbarEndpoint::Expanded,
+                    1.0,
+                    "某某大学",
+                    glass,
                 );
             }
         }
