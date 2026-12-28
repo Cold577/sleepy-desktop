@@ -29,8 +29,9 @@ pub(crate) fn paint(
     // 才进 WebViewLogin, 否则弹 catalogNotice 同文案提示、不跳转——判定与
     // 文案分流经 `jw_login::open_request::decide_school_select_outcome`
     // (纯函数, 数据源同一份 schools.json 目录, School::can_import/
-    // is_unverified 已落地, 不需要新增字段)。"仍要尝试"二次确认通道本批
-    // 不接线(见该函数文档), 本批对未通过准入的学校一律停在原地。
+    // is_unverified 已落地, 不需要新增字段)。「仍要尝试」二次确认通道由
+    // `paint_jw_catalog_notice`(jw-outcomes 批)在弹窗侧接通, 这里只需把
+    // `may_try` 与 `school` 一并存进通知态供其消费。
     if let Some(SchoolSelectAction::SchoolSelected(school)) = action {
         match decide_school_select_outcome(&school) {
             SchoolSelectOutcome::Open(config) => {
@@ -43,10 +44,15 @@ pub(crate) fn paint(
                 app.close_subpage();
                 app.push_subpage(Subpage::JwWebViewLogin);
             }
-            SchoolSelectOutcome::Blocked { message_key, .. } => {
+            SchoolSelectOutcome::Blocked {
+                message_key,
+                may_try,
+            } => {
                 app.jw_catalog_notice = Some(crate::JwCatalogNotice {
                     school_name: school.name.clone(),
                     message_key,
+                    may_try,
+                    school,
                 });
             }
         }
