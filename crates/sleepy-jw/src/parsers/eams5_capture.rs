@@ -64,10 +64,12 @@ mod tests {
         )
         .expect("eams5 命中应返回脚本");
         assert!(!js.contains(EAMS5_PREFIX_PLACEHOLDER), "占位符必须已被替换");
+        // 用整体字符串相等核对替换结果, 不用 DEFAULT_PREFIX 子串计数:
+        // FETCH_JS 注释原文里本就含两处字面 "/eams5-student"(与占位符
+        // 无关, :36/:64 的中文说明), 子串计数会把它们也算进去导致误判。
         assert_eq!(
-            js.matches(DEFAULT_PREFIX).count(),
-            FETCH_JS.matches(EAMS5_PREFIX_PLACEHOLDER).count(),
-            "占位符出现几次就应替换几次(Kotlin String.replace 全量替换)"
+            js,
+            FETCH_JS.replace(EAMS5_PREFIX_PLACEHOLDER, DEFAULT_PREFIX)
         );
     }
 
