@@ -317,7 +317,7 @@ pub fn show_sg_interaction_dialog(
                                 // egui 默认的小号实心输入框。首帧请求焦点, 让 egui
                                 // `cursor_at_end`(TextEdit 默认行为)把光标置于默认
                                 // 文本末尾, 对位 `setSelection(text.length())`。
-                                let input_id = ui.id().with("sg_prompt_input");
+                                let input_id = ui.scope_id().with("sg_prompt_input");
                                 let had_state =
                                     egui::TextEdit::load_state(ui.ctx(), input_id).is_some();
                                 let focused = ui.memory(|mem| mem.has_focus(input_id));
@@ -326,6 +326,9 @@ pub fn show_sg_interaction_dialog(
                                 } else {
                                     (1.0, scheme.on_surface_variant)
                                 };
+                                // 光标颜色跟随主题 primary(egui 默认是蓝色), 只改这一处
+                                // 输入框局部的 visuals, 不影响弹窗其它控件。
+                                ui.visuals_mut().text_cursor.stroke.color = scheme.primary;
                                 let output = egui::TextEdit::singleline(&mut state.input_text)
                                     .id(input_id)
                                     .desired_width(content_width)
@@ -358,30 +361,40 @@ pub fn show_sg_interaction_dialog(
                         }
                         Kind::Selection => {
                             ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 8.0;
+                                // 对齐安卓系统单选列表(AlertDialog 原生
+                                // `setSingleChoiceItems`): 行间距 0, 每行最小
+                                // 高度 48dp, 整行(含单选圈右侧到内容区边缘的
+                                // 空白)都可点击, 不只是文字宽度。
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                const SELECTION_ROW_MIN_HEIGHT_DP: f32 = 48.0;
                                 for (index, item) in request.items.iter().enumerate() {
                                     let index = index as i32;
                                     let is_selected = state.selected_index == Some(index);
-                                    let row_response = ui
-                                        .horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 8.0;
-                                            let radio_color = if is_selected {
-                                                scheme.primary
-                                            } else {
-                                                scheme.on_surface_variant
-                                            };
-                                            paint_radio(ui, is_selected, radio_color);
-                                            styled_label(
-                                                ui,
-                                                item,
-                                                TypeToken::BodyMedium,
-                                                scheme.on_surface,
-                                            );
-                                        })
-                                        .response;
+                                    let (row_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(content_width, SELECTION_ROW_MIN_HEIGHT_DP),
+                                        egui::Sense::hover(),
+                                    );
+                                    let mut row_ui = ui.new_child(
+                                        egui::UiBuilder::new().max_rect(row_rect).layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                        ),
+                                    );
+                                    row_ui.spacing_mut().item_spacing.x = 8.0;
+                                    let radio_color = if is_selected {
+                                        scheme.primary
+                                    } else {
+                                        scheme.on_surface_variant
+                                    };
+                                    paint_radio(&mut row_ui, is_selected, radio_color);
+                                    styled_label(
+                                        &mut row_ui,
+                                        item,
+                                        TypeToken::BodyMedium,
+                                        scheme.on_surface,
+                                    );
                                     if !state.submitting {
                                         let interact = ui.interact(
-                                            row_response.rect,
+                                            row_rect,
                                             ui.scope_id().with(("sg_interaction_item", index)),
                                             egui::Sense::click(),
                                         );
@@ -889,6 +902,63 @@ mod tests {
         assert_eq!(
             focused_stroke.color, scheme.primary,
             "聚焦底线色应为 primary"
+        );
+    }
+
+    #[test]
+    fn selection_row_height_is_at_least_48dp() {
+        let ctx = app_ctx();
+        let scheme = scheme();
+        let request = selection_request();
+        let mut state = SgDialogEditState::initial(&request);
+
+        let mut primed = ctx.run_ui(base_input(), |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        primed.textures_delta.clear();
+        let mut out = ctx.run_ui(base_input(), |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        out.textures_delta.clear();
+        let first_y = label_center(&out, &request.items[0]).y;
+        let second_y = label_center(&out, &request.items[1]).y;
+        assert!(
+            second_y - first_y >= 47.5,
+            "单选行高(行间距 0)应不小于 48dp, 实得 {}",
+            second_y - first_y
+        );
+    }
+
+    #[test]
+    fn clicking_far_right_blank_of_selection_row_selects_it() {
+        let ctx = app_ctx();
+        let scheme = scheme();
+        let request = selection_request();
+        let mut state = SgDialogEditState::initial(&request);
+        assert_eq!(state.selected_index, Some(0));
+
+        let mut primed = ctx.run_ui(base_input(), |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        primed.textures_delta.clear();
+        let mut frame1 = ctx.run_ui(base_input(), |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        frame1.textures_delta.clear();
+
+        let dialog_frame = frame_rect(&frame1, scheme.surface_container_high);
+        let second_item_y = label_center(&frame1, &request.items[1]).y;
+        // 行最右侧, 文字之外的空白处(内容区右边缘内侧 2dp, 离文字还有一段距离)。
+        let far_right = egui::pos2(dialog_frame.max.x - DIALOG_PADDING_DP - 2.0, second_item_y);
+
+        let mut frame2 = ctx.run_ui(click_at(far_right), |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        frame2.textures_delta.clear();
+        assert_eq!(
+            state.selected_index,
+            Some(1),
+            "点击整行最右侧空白处也应选中该行, 不止文字宽度可点"
         );
     }
 }
