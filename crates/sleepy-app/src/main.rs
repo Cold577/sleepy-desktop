@@ -5216,6 +5216,18 @@ impl ShellApp {
                 // `JwImportActivity.kt:722-790` targetTableId>0 分支)。空
                 // 课程仍落下面未改动的既有分流(新建/纯作息/空课表处理)。
                 if self.import_from_jw_activity && target > 0 && !parsed.courses.is_empty() {
+                    // 对位安卓 JwImportActivity.kt 比较前的 toCourseEntities(parsedCourses,
+                    // targetId, ...): build_import_preview_from_capture 产出的 parsed.courses
+                    // table_id 恒为 0, 已有课程 table_id 是目标课表编号, 不改先把 parsed.courses
+                    // 每门课的 table_id 设成 target 再比较, 否则整行比较永远不等、每门课都误判
+                    // 为变化。不改 diff_imported_courses 本身, 只在这里改调用方传入的数据;
+                    // import_parsed 存入的也是改过 table_id 之后的版本, 与确认后落库路径
+                    // (update_imported_courses 用 pending.diff.merged, 不再读 import_parsed)
+                    // 不冲突。
+                    let mut parsed = parsed;
+                    for course in parsed.courses.iter_mut() {
+                        course.table_id = target;
+                    }
                     let existing = self.repo.get_courses(target);
                     let diff = sleepy_jw::pipeline::update::diff_imported_courses(
                         &existing,
@@ -7661,6 +7673,37 @@ mod host_tables_wiring {
         app.start_jw_update(table_id);
     }
 
+    /// jw-update-fixture 批: 把表 `table_id` 里的"高数"课程改成教室 A101、
+    /// 教师张(安卓侧规则下教室/教师不同即算变更, `two_table_app` 原始高数
+    /// 无教室教师, 与这批教务更新测试传入的捕获课程不对齐, 不改
+    /// `two_table_app` 本身——其它测试在用——只在这里用既有的
+    /// `save_course_draft` 改这一门)。
+    fn set_gaoshu_room_teacher(app: &mut ShellApp, table_id: i64, room: &str, teacher: &str) {
+        let table = app.repo.get_table(table_id).unwrap();
+        let expected_courses = app.repo.get_courses(table_id);
+        let gaoshu = expected_courses
+            .iter()
+            .find(|c| c.course_name == "高数")
+            .expect("夹具已有一门高数")
+            .clone();
+        let group_id = gaoshu.group_id.clone();
+        let draft = Course {
+            room: room.to_owned(),
+            teacher: teacher.to_owned(),
+            ..gaoshu
+        };
+        let saved = app.repo.save_course_draft(
+            &[draft],
+            Some(&group_id),
+            &expected_courses,
+            &table,
+            &table.time_json.clone(),
+            &[],
+        );
+        assert!(saved, "夹具高数教室/教师改写应落库成功");
+        app.reload_data();
+    }
+
     fn jw_update_capture(
         school: sleepy_jw::catalog::School,
         courses: Vec<sleepy_jw::course::Course>,
@@ -7698,6 +7741,7 @@ mod host_tables_wiring {
             },
         );
         app.reload_data();
+        set_gaoshu_room_teacher(&mut app, a, "A101", "张");
         start_verified_jw_update(&mut app, a);
         let unchanged_id = app
             .repo
@@ -7753,6 +7797,7 @@ mod host_tables_wiring {
     #[test]
     fn jw_update_confirm_without_changes_does_not_write() {
         let (mut app, a, _b) = two_table_app();
+        set_gaoshu_room_teacher(&mut app, a, "A101", "张");
         start_verified_jw_update(&mut app, a);
         let before = app.repo.get_courses(a);
         let school = app.import_school.clone().expect("更新路已注入学校");
@@ -7779,6 +7824,34 @@ mod host_tables_wiring {
             "没有变化时点确认应是空操作, 弹窗不收起"
         );
         assert_eq!(app.repo.get_courses(a), before, "没有变化不应改库");
+    }
+
+    /// 做法 2 验收(回归): 课程其他都相同、只有教室变了时应判定为一条
+    /// `changed`, 不误判为新增+删除。
+    #[test]
+    fn jw_update_confirm_detects_room_only_change_as_single_changed() {
+        let (mut app, a, _b) = two_table_app();
+        set_gaoshu_room_teacher(&mut app, a, "A101", "张");
+        start_verified_jw_update(&mut app, a);
+        let school = app.import_school.clone().expect("更新路已注入学校");
+        let capture = jw_update_capture(
+            school,
+            vec![sleepy_jw::course::Course::new(
+                "高数", "A102", "张", 1, 1, 2, 1, 20,
+            )],
+        );
+        app.ingest_jw_login_parsed(capture);
+        let pending = app
+            .pending_jw_update_confirm
+            .clone()
+            .expect("解析成功应落待确认态");
+        assert_eq!(
+            pending.diff.changed.len(),
+            1,
+            "只有教室不同应判定为一条变更"
+        );
+        assert!(pending.diff.added.is_empty(), "教室变化不应判定为新增");
+        assert!(pending.diff.removed.is_empty(), "教室变化不应判定为删除");
     }
 
     /// 做法 3 验收: 取消更新清会话态, 不写库, 原课表数据不变。
