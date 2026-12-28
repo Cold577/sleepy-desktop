@@ -8046,8 +8046,24 @@ mod host_backup_wiring {
         install_webdav_mock(&mut app, vec![]);
         let c = egui::Context::default();
         install_fonts(&c);
+        // Area 弹窗打开时有 fade-in(alpha 动画, egui 0.38.0
+        // containers/area.rs:703-711 multiply_opacity), 前几帧矩形填充色
+        // 被乘了透明度, 不等于 surface_container_highest,
+        // click_backup_trailing_icon 按填充色匹配会找不到矩形。写法同
+        // topbar_frame(main.rs:10423-10427): 取稳态样式, animation_time
+        // 设 0, 对 Light/Dark 都设, 禁用动画取稳态色值。
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let mut style = sleepy_app::render::theme::scheme_to_style(&scheme, false);
+        style.animation_time = 0.0;
+        c.set_style_of(egui::Theme::Light, style.clone());
+        c.set_style_of(egui::Theme::Dark, style);
         click_backup_text(&c, &mut app, "WebDAV 备份", 0);
         assert!(!app.webdav.as_ref().unwrap().dialog.password_visible);
+        // Area 首帧是量尺寸帧、不可见(同 android_webdav_settings_dialog_
+        // content_scroll_capped_520 的两帧热身写法), 弹窗刚打开后先空画
+        // 一帧取稳态, 再做真实点击定位。
+        let mut warm = paint_backup_route(&c, &mut app);
+        warm.textures_delta.clear();
         // 密码可见切换现在是尾部图标按钮(filled_text_field trailing_icon),
         // 不再有可点文字, 改用 click_backup_trailing_icon 按字段标签
         // "密码(可选)"定位该行输入框, 对图标触区做真实鼠标点击。
