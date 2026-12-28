@@ -987,7 +987,30 @@ pub fn show_general_page(
                 });
             }
             "settings_undo_field" => {
-                ui.add(egui::TextEdit::singleline(undo_depth_text));
+                // GeneralSettingsScreen.kt:134-150: 只收数字且长度<=6, 非法/空判错态。
+                undo_depth_text.retain(|ch| ch.is_ascii_digit());
+                if undo_depth_text.len() > 6 {
+                    undo_depth_text.truncate(6);
+                }
+                let depth_label =
+                    crate::render::strings::resolve_string("settings_undo_depth_label");
+                let depth_hint = crate::render::strings::resolve_string("settings_undo_count_hint");
+                let depth_error = undo_depth_text
+                    .parse::<i64>()
+                    .map(|v| v <= 0)
+                    .unwrap_or(true);
+                crate::render::filled_text_field::filled_text_field(
+                    ui,
+                    scheme,
+                    undo_depth_text,
+                    crate::render::filled_text_field::FilledTextFieldOptions {
+                        label: Some(&depth_label),
+                        supporting_text: Some(&depth_hint),
+                        error: depth_error,
+                        id_salt: Some("settings_undo_field"),
+                        ..Default::default()
+                    },
+                );
             }
             _ => {
                 // 撤回分组标题行(settings_undo_mode/settings_undo_depth)无点击行为,

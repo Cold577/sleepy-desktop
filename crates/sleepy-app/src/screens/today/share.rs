@@ -227,7 +227,11 @@ impl CalendarSave {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context) -> Option<bool> {
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        scheme: &crate::theme::palette::WakeUpColorScheme,
+    ) -> Option<bool> {
         let mut answer = None;
         egui::Window::new("保存日历文件")
             .collapsible(false)
@@ -238,8 +242,17 @@ impl CalendarSave {
                     "{} 个日历事件，跳过 {} 条无效记录",
                     self.events, self.skipped
                 ));
-                ui.label("保存路径");
-                ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(420.0));
+                crate::render::filled_text_field::filled_text_field(
+                    ui,
+                    scheme,
+                    &mut self.path,
+                    crate::render::filled_text_field::FilledTextFieldOptions {
+                        label: Some("保存路径"),
+                        width: Some(420.0),
+                        id_salt: Some("calendar_save_path"),
+                        ..Default::default()
+                    },
+                );
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(

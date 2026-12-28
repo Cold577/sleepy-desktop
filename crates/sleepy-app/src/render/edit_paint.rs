@@ -173,15 +173,15 @@ pub fn show_course_editor(
         // 简版表单(SingleOccurrenceCourseForm): 标题/摘要/课名/别名/老师/地点/备注 + 保存/更多。
         ui.heading(resolve_string("occurrence_add_title"));
         ui.colored_label(scheme.on_surface_variant, simple_summary);
-        field(ui, "course_name_required", &mut editor.course_name);
+        field(ui, scheme, "course_name_required", &mut editor.course_name);
         if same_name {
             actions.extend(show_same_name_prompt(ui, scheme));
         }
-        field(ui, "course_alias", &mut editor.course_alias);
+        field(ui, scheme, "course_alias", &mut editor.course_alias);
         if let Some(b) = editor.blocks.first_mut() {
-            field(ui, "course_teacher", &mut b.teacher);
-            field(ui, "course_room", &mut b.room);
-            field(ui, "course_note", &mut b.note);
+            field(ui, scheme, "course_teacher", &mut b.teacher);
+            field(ui, scheme, "course_room", &mut b.room);
+            field(ui, scheme, "course_note", &mut b.note);
         }
         if ui
             .add_enabled(
@@ -229,11 +229,11 @@ pub fn show_course_editor(
         "course_basic_info",
         "course_basic_info_sub",
         |ui| {
-            field(ui, "course_name_required", &mut editor.course_name);
+            field(ui, scheme, "course_name_required", &mut editor.course_name);
             if same_name {
                 actions.extend(show_same_name_prompt(ui, scheme));
             }
-            field(ui, "course_alias", &mut editor.course_alias);
+            field(ui, scheme, "course_alias", &mut editor.course_alias);
             // 组色节: 色块 + hex/自动 + 改组色/恢复默认。
             let source = editor.group_source_color_hex();
             let has_custom = crate::theme::course_color::has_custom_color_hex(&source);
@@ -467,7 +467,12 @@ pub fn show_course_editor(
                                     false,
                                 );
                             });
-                            field(ui, "irregular_duration_label", &mut block.duration_text);
+                            field(
+                                ui,
+                                scheme,
+                                "irregular_duration_label",
+                                &mut block.duration_text,
+                            );
                         }
                     }
                     // ---- 每卡周次(:1566-1584): 按周次(3)时隐藏滑杆改多选 ----
@@ -533,9 +538,9 @@ pub fn show_course_editor(
                             }
                         });
                     }
-                    field(ui, "course_teacher", &mut block.teacher);
-                    field(ui, "course_room", &mut block.room);
-                    field(ui, "course_note", &mut block.note);
+                    field(ui, scheme, "course_teacher", &mut block.teacher);
+                    field(ui, scheme, "course_room", &mut block.room);
+                    field(ui, scheme, "course_note", &mut block.note);
                     // ---- 每卡颜色三态(ColorSection :2200-2312) ----
                     ui.horizontal(|ui| {
                         ui.label(resolve_string("course_color"));
@@ -1025,9 +1030,18 @@ fn section(
         });
 }
 
-fn field(ui: &mut Ui, label_key: &str, value: &mut String) {
-    ui.label(resolve_string(label_key));
-    ui.add(egui::TextEdit::singleline(value));
+fn field(ui: &mut Ui, scheme: &WakeUpColorScheme, label_key: &str, value: &mut String) {
+    let label = resolve_string(label_key);
+    crate::render::filled_text_field::filled_text_field(
+        ui,
+        scheme,
+        value,
+        crate::render::filled_text_field::FilledTextFieldOptions {
+            label: Some(&label),
+            id_salt: Some(label_key),
+            ..Default::default()
+        },
+    );
 }
 /// 修复轮 1 接线: OccurrenceEditor 弹窗帧动作(OccurrenceEditor.kt:41-278)。
 #[derive(Debug, Clone, PartialEq)]
@@ -1111,22 +1125,30 @@ pub fn show_occurrence_editor(
             } else {
                 // 表单态: 日期 + 节次(标准域滑杆/非常规文本框) + 自定义时间 + 地点。
                 // 修复轮 2 P2: 日期行可编辑(基线 :158-175 可点开日期选择器)。
-                ui.horizontal(|ui| {
-                    ui.label(resolve_string("occurrence_date"));
+                {
+                    let date_label = resolve_string("occurrence_date");
                     let mut date_text = editor.date.format("%Y-%m-%d").to_string();
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut date_text)
-                                .desired_width(90.0)
-                                .hint_text("yyyy-MM-dd"),
-                        )
-                        .changed()
+                    if crate::render::filled_text_field::filled_text_field(
+                        ui,
+                        scheme,
+                        &mut date_text,
+                        crate::render::filled_text_field::FilledTextFieldOptions {
+                            label: Some(&date_label),
+                            supporting_text: Some("yyyy-MM-dd"),
+                            enabled: !editor.busy,
+                            width: Some(160.0),
+                            id_salt: Some("occurrence_date"),
+                            ..Default::default()
+                        },
+                    )
+                    .text
+                    .changed()
                     {
                         if let Some(a) = date_edit_action(&date_text, editor.date) {
                             actions.push(a);
                         }
                     }
-                });
+                }
                 if editor.standard_range {
                     // 标准区间卡: 双头滑杆替换两文本框(:176-205, 用户裁决「跟编辑节次完全对齐」)。
                     let (s, e) = editor.display_range();
@@ -1139,10 +1161,32 @@ pub fn show_occurrence_editor(
                     }
                 } else {
                     ui.horizontal(|ui| {
-                        ui.label(resolve_string("occurrence_node"));
-                        ui.add(egui::TextEdit::singleline(&mut editor.node).desired_width(50.0));
-                        ui.label(resolve_string("occurrence_step"));
-                        ui.add(egui::TextEdit::singleline(&mut editor.step).desired_width(50.0));
+                        let node_label = resolve_string("occurrence_node");
+                        crate::render::filled_text_field::filled_text_field(
+                            ui,
+                            scheme,
+                            &mut editor.node,
+                            crate::render::filled_text_field::FilledTextFieldOptions {
+                                label: Some(&node_label),
+                                enabled: !editor.busy,
+                                width: Some(120.0),
+                                id_salt: Some("occurrence_node"),
+                                ..Default::default()
+                            },
+                        );
+                        let step_label = resolve_string("occurrence_step");
+                        crate::render::filled_text_field::filled_text_field(
+                            ui,
+                            scheme,
+                            &mut editor.step,
+                            crate::render::filled_text_field::FilledTextFieldOptions {
+                                label: Some(&step_label),
+                                enabled: !editor.busy,
+                                width: Some(120.0),
+                                id_salt: Some("occurrence_step"),
+                                ..Default::default()
+                            },
+                        );
                     });
                 }
                 let mut custom = editor.custom;
@@ -1158,14 +1202,48 @@ pub fn show_occurrence_editor(
                     ui.horizontal(|ui| {
                         // G07-011 核对: OccurrenceEditor.kt:223-225 起止是带标签的裸 TextField
                         // (非 TimePickerField), 桌面只补标签, 不接表盘弹窗(以安卓源码为准)。
-                        ui.label(resolve_string("occurrence_start"));
-                        ui.add(egui::TextEdit::singleline(&mut editor.start).desired_width(60.0));
-                        ui.label(resolve_string("occurrence_end"));
-                        ui.add(egui::TextEdit::singleline(&mut editor.end).desired_width(60.0));
+                        let start_label = resolve_string("occurrence_start");
+                        crate::render::filled_text_field::filled_text_field(
+                            ui,
+                            scheme,
+                            &mut editor.start,
+                            crate::render::filled_text_field::FilledTextFieldOptions {
+                                label: Some(&start_label),
+                                enabled: !editor.busy,
+                                width: Some(120.0),
+                                id_salt: Some("occurrence_start"),
+                                ..Default::default()
+                            },
+                        );
+                        let end_label = resolve_string("occurrence_end");
+                        crate::render::filled_text_field::filled_text_field(
+                            ui,
+                            scheme,
+                            &mut editor.end,
+                            crate::render::filled_text_field::FilledTextFieldOptions {
+                                label: Some(&end_label),
+                                enabled: !editor.busy,
+                                width: Some(120.0),
+                                id_salt: Some("occurrence_end"),
+                                ..Default::default()
+                            },
+                        );
                     });
                 }
-                ui.label(resolve_string("course_room"));
-                ui.add(egui::TextEdit::singleline(&mut editor.room));
+                {
+                    let room_label = resolve_string("course_room");
+                    crate::render::filled_text_field::filled_text_field(
+                        ui,
+                        scheme,
+                        &mut editor.room,
+                        crate::render::filled_text_field::FilledTextFieldOptions {
+                            label: Some(&room_label),
+                            enabled: !editor.busy,
+                            id_salt: Some("occurrence_room"),
+                            ..Default::default()
+                        },
+                    );
+                }
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(

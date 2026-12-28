@@ -2425,7 +2425,7 @@ impl ShellApp {
             return;
         }
         if let Some(request) = &mut self.calendar_save {
-            if let Some(save) = request.show(ui.ctx()) {
+            if let Some(save) = request.show(ui.ctx(), scheme) {
                 self.finish_calendar_save(save);
             }
             return;
