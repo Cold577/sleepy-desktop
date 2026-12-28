@@ -4339,7 +4339,11 @@ impl ShellApp {
                     scheme.on_background,
                 );
                 if page == Subpage::WidgetManagement {
-                    let action = sleepy_app::screens::widgets::ui::management_add_button(ui);
+                    let action = sleepy_app::screens::widgets::ui::management_add_button(
+                        ui,
+                        scheme,
+                        settings_style,
+                    );
                     route_seam::widget_management::dispatch(self, action);
                 }
             });
@@ -4350,7 +4354,9 @@ impl ShellApp {
                 Subpage::Mine(route) => self.paint_mine_route(ui, route, scheme, settings_style),
                 Subpage::ImportEntry => self.paint_import_entry(ui, scheme),
                 Subpage::EditTable => route_seam::edit_table::paint(self, ui, scheme),
-                Subpage::WidgetManagement => route_seam::widget_management::paint(self, ui, scheme),
+                Subpage::WidgetManagement => {
+                    route_seam::widget_management::paint(self, ui, scheme, settings_style)
+                }
                 Subpage::WidgetEdit(id) => route_seam::widget_edit::paint(self, ui, scheme, id),
                 Subpage::WidgetGallery => self.paint_widget_gallery(ui, scheme, settings_style),
                 Subpage::CourseEdit => self.paint_course_edit(ui, scheme),

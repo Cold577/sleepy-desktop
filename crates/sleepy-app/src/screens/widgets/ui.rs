@@ -91,6 +91,7 @@ pub fn show_management_page(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     items: Vec<PlacedWidgetItem>,
+    style: SettingsStyle,
 ) -> ManagementAction {
     let page = build_management_page(items);
     let mut action = ManagementAction::None;
@@ -101,25 +102,45 @@ pub fn show_management_page(
             TypeToken::TitleLarge,
             scheme.on_surface,
         );
-        action = management_add_button(ui);
+        action = management_add_button(ui, scheme, style);
     });
     if action != ManagementAction::None {
         return page.top_bar_action;
     }
-    management_rows(ui, scheme, &page)
+    management_rows(ui, scheme, style, &page)
 }
 
-pub fn management_add_button(ui: &mut egui::Ui) -> ManagementAction {
+/// 右上「＋」(:67-75): glasmioChromeEnabled() 判据只看 LiquidGlass(与
+/// render/subpage_shell.rs resolve_back_button_chrome 同口径, 不要求 host
+/// 存在), 真走 Icons.Rounded.Add, 否则 Icons.Outlined.Add; contentDescription
+/// = widget_gallery_title(:69/:72), 点击区域固定 48dp
+/// (render/manage.rs ACTION_TOUCH_TARGET_DP 同一单点)。
+pub fn management_add_button(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+) -> ManagementAction {
     let mut action = ManagementAction::None;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if ui
-            .add(
-                egui::Button::new("+")
-                    .frame(false)
-                    .min_size(egui::vec2(48.0, 48.0)),
-            )
-            .clicked()
-        {
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(
+                crate::render::manage::ACTION_TOUCH_TARGET_DP,
+                crate::render::manage::ACTION_TOUCH_TARGET_DP,
+            ),
+            egui::Sense::click(),
+        );
+        let label = crate::render::strings::resolve_string("widget_gallery_title");
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        if ui.is_rect_visible(rect) {
+            let icon = if style.liquid_glass {
+                &crate::render::icons::ADD_ROUNDED
+            } else {
+                &crate::render::icons::ADD_OUTLINED
+            };
+            let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(24.0, 24.0));
+            crate::render::icons::paint_icon(ui.painter(), icon, icon_rect, scheme.on_background);
+        }
+        if response.clicked() {
             action = ManagementAction::OpenGallery;
         }
     });
@@ -130,81 +151,152 @@ pub fn show_management_rows(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     items: Vec<PlacedWidgetItem>,
+    style: SettingsStyle,
 ) -> ManagementAction {
-    management_rows(ui, scheme, &build_management_page(items))
+    management_rows(ui, scheme, style, &build_management_page(items))
+}
+
+/// 空态按钮内边距/最小高/圆角(Material3 FilledTonalButton 默认 ButtonDefaults:
+/// ContentPadding horizontal=24, minHeight=40; 圆角同 render/settings.rs
+/// tonal_action_button 的 16dp)。这里按内容宽度, 不占满整行(与
+/// tonal_action_button 的整宽版本区分, 同一视觉常量, 尺寸算法不同)。
+const MANAGEMENT_EMPTY_BUTTON_H_PAD_DP: f32 = 24.0;
+const MANAGEMENT_EMPTY_BUTTON_MIN_HEIGHT_DP: f32 = 40.0;
+const MANAGEMENT_EMPTY_BUTTON_RADIUS_DP: u8 = 16;
+/// 文案到按钮的竖向间距(:92 Modifier.padding(top = 16.dp))。
+const MANAGEMENT_EMPTY_GAP_DP: f32 = 16.0;
+
+/// 空态(:78-95): 文案(BodyLarge, onSurfaceVariant) + FilledTonalButton 整体
+/// 在页面可用区域水平/垂直都居中。外层若是 ScrollArea, 内容域高度恒为
+/// f32::INFINITY(egui-0.38.0 containers/scroll_area.rs:873), 不能直接拿
+/// available_height() 当可用区域高度; 退回 clip_rect() 的可见视口高度,
+/// 不写死任何数值。
+fn show_management_empty_state(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    message_res: &str,
+    button_res: &str,
+) -> bool {
+    let avail_w = ui.available_width();
+    let avail_h = ui.available_height();
+    let area_h = if avail_h.is_finite() {
+        avail_h
+    } else {
+        ui.clip_rect().height()
+    };
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(avail_w, area_h.max(0.0)), egui::Sense::hover());
+    let mut clicked = false;
+    if ui.is_rect_visible(rect) {
+        let mut text_fmt = text_format(TypeToken::BodyLarge);
+        text_fmt.color = scheme.on_surface_variant;
+        let message = crate::render::strings::resolve_string(message_res);
+        let text_galley = ui
+            .painter()
+            .layout_job(egui::text::LayoutJob::single_section(message, text_fmt));
+
+        let mut btn_fmt = text_format(TypeToken::LabelLarge);
+        btn_fmt.color = scheme.on_secondary_container;
+        let btn_label = crate::render::strings::resolve_string(button_res);
+        let btn_galley = ui
+            .painter()
+            .layout_job(egui::text::LayoutJob::single_section(btn_label, btn_fmt));
+        let btn_size = egui::vec2(
+            btn_galley.size().x + MANAGEMENT_EMPTY_BUTTON_H_PAD_DP * 2.0,
+            btn_galley
+                .size()
+                .y
+                .max(MANAGEMENT_EMPTY_BUTTON_MIN_HEIGHT_DP),
+        );
+
+        let block_w = text_galley.size().x.max(btn_size.x);
+        let block_h = text_galley.size().y + MANAGEMENT_EMPTY_GAP_DP + btn_size.y;
+        let block_min = rect.center() - egui::vec2(block_w, block_h) * 0.5;
+
+        let text_pos = egui::pos2(rect.center().x - text_galley.size().x * 0.5, block_min.y);
+        ui.painter()
+            .galley(text_pos, text_galley.clone(), scheme.on_surface_variant);
+
+        let btn_rect = egui::Rect::from_min_size(
+            egui::pos2(
+                rect.center().x - btn_size.x * 0.5,
+                block_min.y + text_galley.size().y + MANAGEMENT_EMPTY_GAP_DP,
+            ),
+            btn_size,
+        );
+        ui.painter().rect_filled(
+            btn_rect,
+            egui::CornerRadius::same(MANAGEMENT_EMPTY_BUTTON_RADIUS_DP),
+            scheme.secondary_container,
+        );
+        let btn_text_pos = btn_rect.center() - btn_galley.size() * 0.5;
+        ui.painter()
+            .galley(btn_text_pos, btn_galley, scheme.on_secondary_container);
+
+        let resp = ui.interact(
+            btn_rect,
+            ui.id().with("widget_manage_empty_cta"),
+            egui::Sense::click(),
+        );
+        clicked = resp.clicked();
+    }
+    clicked
 }
 
 fn management_rows(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
     page: &super::management::ManagementPage,
 ) -> ManagementAction {
     let mut action = ManagementAction::None;
-    for row in &page.rows {
-        if row.show_top_separator {
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-            ui.painter().hline(
-                rect.x_range(),
-                rect.center().y,
-                egui::Stroke::new(1.0, scheme.outline_variant),
-            );
+    if page.is_empty {
+        let message_row = page
+            .rows
+            .iter()
+            .find(|r| r.kind == ManagementRowKind::EmptyMessage);
+        let button_row = page
+            .rows
+            .iter()
+            .find(|r| r.kind == ManagementRowKind::EmptyGalleryButton);
+        if let (Some(message_row), Some(button_row)) = (message_row, button_row) {
+            if show_management_empty_state(ui, scheme, message_row.title_res, button_row.title_res)
+            {
+                action = button_row.on_click;
+            }
         }
-        match row.kind {
-            ManagementRowKind::EmptyMessage => {
-                styled_label(
-                    ui,
-                    row.title_res,
-                    TypeToken::BodyMedium,
-                    scheme.on_surface_variant,
-                );
-            }
-            ManagementRowKind::EmptyGalleryButton => {
-                if ui
-                    .add(
-                        egui::Button::new(crate::render::strings::resolve_string(row.title_res))
-                            .fill(scheme.primary_container)
-                            .min_size(egui::vec2(ui.available_width(), 48.0)),
-                    )
-                    .clicked()
-                {
-                    action = row.on_click;
-                }
-            }
-            ManagementRowKind::PlacedRow => {
+        return action;
+    }
+    // 非空(:107-118): 全部行同一张分组卡片(:159-227 SettingsGroupedList 同口径
+    // surfaceContainer + groupShape 圆角), 复用 render/settings.rs 已对齐的
+    // show_settings_list_row(标题/副标题字号间距、dividerInset=16 分隔线、
+    // 两套主题各自箭头样式都在这一个单点里), 不另写一套。
+    egui::Frame::new()
+        .fill(scheme.surface_container)
+        .corner_radius(group_corner_dp(style))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for row in &page.rows {
                 let subtitle = row
                     .subtitle
                     .clone()
-                    .or_else(|| row.subtitle_res.map(crate::render::strings::resolve_string))
-                    .unwrap_or_default();
-                let (rect, resp) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), 68.0),
-                    egui::Sense::click(),
-                );
-                if ui.is_rect_visible(rect) {
-                    ui.painter()
-                        .rect_filled(rect, 16.0f32, scheme.surface_container);
-                    ui.painter().text(
-                        egui::pos2(rect.left() + 16.0, rect.center().y - 10.0),
-                        egui::Align2::LEFT_CENTER,
-                        crate::render::strings::resolve_string(row.title_res),
-                        egui::FontId::proportional(14.0),
-                        scheme.on_surface,
-                    );
-                    ui.painter().text(
-                        egui::pos2(rect.left() + 16.0, rect.center().y + 10.0),
-                        egui::Align2::LEFT_CENTER,
-                        &subtitle,
-                        egui::FontId::proportional(12.0),
-                        scheme.on_surface_variant,
-                    );
-                }
-                if resp.clicked() {
+                    .or_else(|| row.subtitle_res.map(|s| s.to_string()));
+                if crate::render::settings::show_settings_list_row(
+                    ui,
+                    scheme,
+                    style,
+                    row.title_res,
+                    subtitle.as_deref(),
+                    None,
+                    true,
+                    false,
+                    row.show_top_separator,
+                    None,
+                ) {
                     action = row.on_click;
                 }
             }
-        }
-    }
+        });
     action
 }
 

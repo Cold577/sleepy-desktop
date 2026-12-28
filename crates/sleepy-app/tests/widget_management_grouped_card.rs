@@ -1,0 +1,203 @@
+//! 管理页这一步新增契约: 空态内容中心对齐可用区域中心, 点行传回打开编辑页
+//! 动作, 三行只画两条分隔线(分组同一张卡片)。
+
+use egui::{Context, Event, Modifiers, PointerButton, RawInput, Shape};
+use sleepy_app::screens::mine::settings::layout::SettingsStyle;
+use sleepy_app::screens::widgets::management::ManagementAction;
+use sleepy_app::screens::widgets::ui::show_management_rows;
+use sleepy_app::theme::fonts::install_fonts;
+use sleepy_app::theme::palette::light_scheme;
+use sleepy_app::widgets::forms::all_widget_variants;
+use sleepy_app::widgets::management::PlacedWidgetItem;
+
+fn style() -> SettingsStyle {
+    SettingsStyle::resolve(false, false)
+}
+
+fn base_input() -> RawInput {
+    RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(600.0, 3000.0),
+        )),
+        ..Default::default()
+    }
+}
+
+fn items(n: usize) -> Vec<PlacedWidgetItem> {
+    all_widget_variants()
+        .iter()
+        .take(n)
+        .map(|variant| PlacedWidgetItem {
+            widget_id: variant.receiver_name.len() as i32,
+            variant: *variant,
+            table_name: None,
+        })
+        .collect()
+}
+
+/// 空态内容(文案+按钮整体)中心应与可用区域中心对齐, 相差不超过 1。
+/// 可用区域高度在 ScrollArea 内容域恒为 INFINITY, 退回 clip_rect 可见视口
+/// 高度; 这里用与实现相同的口径独立算一遍期望中心(cursor 起点+可用宽高的
+/// 一半), 再用真正画出来的文字/按钮矩形的并集中心去核对, 不是同一份代码
+/// 抄一遍断言自己。
+#[test]
+fn empty_state_content_center_matches_available_area_center() {
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let scheme = light_scheme();
+
+    let mut expected_center: Option<egui::Pos2> = None;
+    let mut out = ctx.run_ui(base_input(), |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let avail_w = ui.available_width();
+                let avail_h = ui.available_height();
+                let area_h = if avail_h.is_finite() {
+                    avail_h
+                } else {
+                    ui.clip_rect().height()
+                };
+                let origin = ui.cursor().min;
+                expected_center = Some(egui::pos2(
+                    origin.x + avail_w * 0.5,
+                    origin.y + area_h.max(0.0) * 0.5,
+                ));
+                show_management_rows(ui, &scheme, Vec::new(), style());
+            });
+    });
+    out.textures_delta.clear();
+    let expected_center = expected_center.expect("应能算出可用区域中心");
+
+    // 空态只画文案一条文字与按钮一个矩形(圆角 16, 非分隔线的圆角 0), 取它们
+    // 并集包围盒的中心作为「空态内容中心」。
+    let mut bounds: Option<egui::Rect> = None;
+    for shape in &out.shapes {
+        let r = match &shape.shape {
+            Shape::Text(t) => Some(egui::Rect::from_min_size(t.pos, t.galley.size())),
+            Shape::Rect(r) if r.corner_radius == egui::CornerRadius::same(16) => Some(r.rect),
+            _ => None,
+        };
+        if let Some(r) = r {
+            bounds = Some(match bounds {
+                Some(b) => b.union(r),
+                None => r,
+            });
+        }
+    }
+    let content_center = bounds.expect("空态应画出文案与按钮").center();
+
+    assert!(
+        (content_center.x - expected_center.x).abs() <= 1.0,
+        "空态内容中心 x 应与可用区域中心对齐: {} vs {}",
+        content_center.x,
+        expected_center.x
+    );
+    assert!(
+        (content_center.y - expected_center.y).abs() <= 1.0,
+        "空态内容中心 y 应与可用区域中心对齐: {} vs {}",
+        content_center.y,
+        expected_center.y
+    );
+}
+
+/// 点行应传回打开编辑页的动作(该行对应的 widgetId)。
+#[test]
+fn placed_row_click_returns_open_edit_action() {
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let scheme = light_scheme();
+    let rows = items(2);
+    let target_id = rows[0].widget_id;
+
+    let paint = |ui: &mut egui::Ui| -> ManagementAction {
+        show_management_rows(ui, &scheme, rows.clone(), style())
+    };
+
+    let mut warm = ctx.run_ui(base_input(), |ui| {
+        paint(ui);
+    });
+    warm.textures_delta.clear();
+
+    let mut probe = ctx.run_ui(base_input(), |ui| {
+        paint(ui);
+    });
+    probe.textures_delta.clear();
+
+    // 行背板由外层分组卡片统一画, 行本身没有矩形, 用第一行标题文字的位置
+    // 当点击落点(标题区域必在行内可点范围)。
+    let title = sleepy_app::render::strings::resolve_string(rows[0].variant.display_name_res);
+    let pos = probe
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            Shape::Text(t) if t.galley.job.text == title => Some(t.pos + t.galley.size() / 2.0),
+            _ => None,
+        })
+        .expect("应能画出第一行标题文字");
+
+    let press = RawInput {
+        events: vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+        ],
+        ..base_input()
+    };
+    let mut mid = ctx.run_ui(press, |ui| {
+        paint(ui);
+    });
+    mid.textures_delta.clear();
+
+    let release = RawInput {
+        events: vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }],
+        ..base_input()
+    };
+    let mut action = ManagementAction::None;
+    let mut out = ctx.run_ui(release, |ui| {
+        action = paint(ui);
+    });
+    out.textures_delta.clear();
+
+    assert_eq!(action, ManagementAction::OpenEdit(target_id));
+}
+
+/// 三行放在同一张分组卡片里, 应只画两条分隔线(index>0 才画顶部分隔线)。
+#[test]
+fn three_rows_paint_two_separators_in_one_group_card() {
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let scheme = light_scheme();
+    let rows = items(3);
+    assert_eq!(rows.len(), 3, "需要至少 3 个变体才能验证三行两条分隔线");
+
+    let mut out = ctx.run_ui(base_input(), |ui| {
+        show_management_rows(ui, &scheme, rows, style());
+    });
+    out.textures_delta.clear();
+
+    // 分隔线矩形高度恒 1.0(ui.allocate_exact_size 的 1.0 高矩形, 只左右按
+    // DIVIDER_INSET_DP 收缩, 纵向不收缩), 圆角 0; 与外层分组卡片背景矩形
+    // (圆角 = group_corner_dp, 非 0)区分开。
+    let separator_count = out
+        .shapes
+        .iter()
+        .filter(|c| match &c.shape {
+            Shape::Rect(r) => {
+                r.corner_radius == egui::CornerRadius::ZERO && (r.rect.height() - 1.0).abs() < 0.1
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(separator_count, 2, "三行应只画两条分隔线");
+}

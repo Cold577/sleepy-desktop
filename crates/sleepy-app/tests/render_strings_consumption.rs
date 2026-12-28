@@ -298,7 +298,7 @@ fn widget_gallery_paints_zh_cards_and_group_heads() {
 fn widget_management_empty_paints_zh() {
     let scheme = light_scheme();
     let texts = record(|ui| {
-        sleepy_app::screens::widgets::ui::show_management_page(ui, &scheme, Vec::new());
+        sleepy_app::screens::widgets::ui::show_management_page(ui, &scheme, Vec::new(), style());
     });
     assert!(
         texts.iter().any(|t| t == "添加或管理桌面小组件"),
