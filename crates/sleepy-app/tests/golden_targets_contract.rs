@@ -222,6 +222,12 @@ fn glass_frames_differ_from_classic_frames() {
         if glass.family == GoldenFamily::SettingsPage {
             continue;
         }
+        // 小组件画廊/管理子页整页场景同样只接 classic_light/glass_dark/
+        // custom_light 三主题 (scenes.json widget_screens 组), 无
+        // classic_dark 对位, 与 SettingsPage 同口径跳过。
+        if glass.family == GoldenFamily::WidgetScreen {
+            continue;
+        }
         // 周视图整页 (week_page) 只画 WeekStrip+DetailPanel 内容区, 不过
         // Shell/Widget 的玻璃容器链路; CourseTableView.kt:1487-1488 的
         // LocalUiStyle 分叉只在课程菜单弹出态生效 (glassCourseMenu), 本帧
