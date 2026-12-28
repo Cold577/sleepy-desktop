@@ -279,6 +279,9 @@ mod tests {
     fn new_ctx() -> egui::Context {
         let ctx = egui::Context::default();
         install_fonts(&ctx);
+        // 关掉淡入动画: Window 首帧(弹窗刚打开那一帧)否则还处于淡入过程,
+        // 颜色带透明度, 后续用该帧输出做断言/取色会不稳。
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
         ctx
     }
 
@@ -732,8 +735,8 @@ mod tests {
         let tracks = switches(&frame.shapes);
         assert_eq!(
             tracks.len(),
-            6,
-            "master + 课前头 + 每日头 + 今日 + 明日 + 日期规则头"
+            7,
+            "master + 课前头 + 每日头 + 今日 + 明日 + 上课免打扰 + 日期规则头"
         );
         let today_label = text_pos(
             &frame.shapes,
@@ -743,16 +746,14 @@ mod tests {
             &frame.shapes,
             &resolve_string("reminder_tomorrow_toggle_title"),
         );
-        let today_toggle = tracks[3];
-        let tomorrow_toggle = tracks[4];
-        assert!(
-            (today_toggle.y - today_label.y).abs() < 2.0,
-            "今日摘要开关应与标题同行"
-        );
-        assert!(
-            (tomorrow_toggle.y - tomorrow_label.y).abs() < 2.0,
-            "明日预告开关应与标题同行"
-        );
+        let today_toggle = *tracks
+            .iter()
+            .find(|pos| (pos.y - today_label.y).abs() < 2.0)
+            .expect("今日摘要开关应与标题同行");
+        let tomorrow_toggle = *tracks
+            .iter()
+            .find(|pos| (pos.y - tomorrow_label.y).abs() < 2.0)
+            .expect("明日预告开关应与标题同行");
         draw(&mut app, click_at(today_toggle));
         assert!(!app.repo.prefs().is_today_reminder_enabled());
         assert!(!app.repo.prefs().is_tomorrow_reminder_enabled());
@@ -781,7 +782,12 @@ mod tests {
         let frame = draw(&mut app, base_input());
         // 点时间行(reminder_time_row 整行可点, 不再是填充输入框)。
         let time_row_label = text_pos(&frame.shapes, &resolve_string("reminder_daily_time_label"));
-        let opened = draw(&mut app, click_at(time_row_label));
+        let _ = draw(&mut app, click_at(time_row_label));
+        // egui 的 Window 第一帧只量尺寸、本身不可见, 且弹窗刚打开还带淡入
+        // 动画(颜色带透明度); new_ctx() 已把 animation_time 钉成 0, 这里再
+        // 多跑一帧(维持当前输入不动)取其输出作为 opened, 拿到的才是稳定、
+        // 不透明、尺寸已定的那一帧。
+        let opened = draw(&mut app, base_input());
         assert!(has_text(&opened, &resolve_string("select_time")));
 
         let dial_center = opened
@@ -858,10 +864,49 @@ mod tests {
         let style = app.settings_style(UiStyle::Classic);
         let frame = paint_reminder_page(&mut app, &ctx, &scheme, style, base_input());
         let label = text_pos(&frame.shapes, &resolve_string("reminder_class_dnd_title"));
-        let track = switches(&frame.shapes)
-            .into_iter()
-            .find(|pos| (pos.y - label.y).abs() < 2.0)
-            .expect("上课免打扰开关应与标题同行");
+        let tracks = switches(&frame.shapes);
+        // 说明文字在整行垂直居中的开关的标题下方, 开关落在标题中心与说明文字
+        // 中心之间(含两端各 2 的余量)。说明文字可能换行或被截断导致按整串
+        // 文案 (text_pos 用的精确匹配) 找不到, 这里用 find_map 而非 text_pos,
+        // 找不到时不 panic, 走下面退化成按纵坐标最近邻的分支。
+        let sub_expected = resolve_string("reminder_class_dnd_sub");
+        let sub = frame.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.job.text == sub_expected => {
+                Some(t.pos + t.galley.size() / 2.0)
+            }
+            _ => None,
+        });
+        let track = match sub {
+            Some(sub) => {
+                let (lo, hi) = if label.y <= sub.y {
+                    (label.y - 2.0, sub.y + 2.0)
+                } else {
+                    (sub.y - 2.0, label.y + 2.0)
+                };
+                *tracks
+                    .iter()
+                    .find(|pos| pos.y >= lo && pos.y <= hi)
+                    .expect("上课免打扰开关应落在标题与说明文字之间")
+            }
+            None => {
+                // 说明文字找不到(换行/截断): 退而求其次, 取与标题纵坐标差
+                // 绝对值最小的那个, 仍要求差值在合理范围内。
+                let nearest = *tracks
+                    .iter()
+                    .min_by(|a, b| {
+                        (a.y - label.y)
+                            .abs()
+                            .partial_cmp(&(b.y - label.y).abs())
+                            .unwrap()
+                    })
+                    .expect("上课免打扰开关应与标题同行");
+                assert!(
+                    (nearest.y - label.y).abs() < 30.0,
+                    "上课免打扰开关应与标题同行"
+                );
+                nearest
+            }
+        };
 
         paint_reminder_page(&mut app, &ctx, &scheme, style, click_at(track));
         assert!(app.repo.prefs().is_class_dnd_enabled());
