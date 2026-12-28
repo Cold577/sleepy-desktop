@@ -1322,7 +1322,9 @@ pub(crate) fn paint_course_card(
             let poly = fold_cut_polygon(card_rect, corner, cut);
             painter.add(egui::Shape::convex_polygon(poly, fill, Stroke::NONE));
         }
-        None => painter.rect_filled(card_rect, corner, fill),
+        None => {
+            painter.rect_filled(card_rect, corner, fill);
+        }
     }
     paint_course_card_contents(
         painter,
