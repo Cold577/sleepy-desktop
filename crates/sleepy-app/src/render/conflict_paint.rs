@@ -9,7 +9,9 @@ use std::collections::HashMap;
 
 use egui::{Color32, Pos2, Rect, Stroke};
 
-use sleepy_core::conflict::{conflict_card_rect_frac, conflict_mark_rect_frac, ConflictVariant};
+use sleepy_core::conflict::{
+    chain_groups, conflict_card_rect_frac, conflict_mark_rect_frac, ConflictVariant,
+};
 use sleepy_core::model::Course;
 
 use crate::screens::schedule::conflict::{
@@ -294,7 +296,6 @@ fn paint_cluster(
     };
 
     let draw_items = overlay_mark_order(laid);
-    let layer_count = laid.len() as i32;
     let outer = 2.0 * ctx.env.scale;
     let mut hits = Vec::new();
     let mut top_card_rect: Option<Rect> = None;
@@ -306,6 +307,18 @@ fn paint_cluster(
     let layer_rep_id_of =
         |course_id: i64| layer_rep_of.get(&course_id).copied().unwrap_or(course_id);
 
+    // 第 1 步修正: 层数 = 图层数(首尾相接的一组课算一层, 卡 overrideAwareLayerOrder
+    // 的长度, 与 override 无关 —— override 只重排层序不改层数), 不再用 laid.len()
+    // (课程数, 链组内多课会被错计为多层)。layer_index 也改按图层索引。
+    let layers = chain_groups(&cluster_courses);
+    let layer_count = layers.len() as i32;
+    let layer_index_of: HashMap<i64, i32> = layers
+        .iter()
+        .enumerate()
+        .flat_map(|(idx, g)| g.iter().map(move |c| (c.id, idx as i32)))
+        .collect();
+    let layer_index_of_id = |course_id: i64| layer_index_of.get(&course_id).copied().unwrap_or(0);
+
     // foldSwitchHitArea 锚点(卡 :839 cardYOf(topCourse)): fold 命中区贴顶卡
     // 右上角, 顶卡 y 与 Card 分支同式(span_dp_of(min_start_row, 自身起行)),
     // 这里只取 y, 不重复走整条 conflict_card_rect_frac。
@@ -314,7 +327,9 @@ fn paint_cluster(
         .find(|l| l.z_rank == 0)
         .map(|l| pos_span(min_start_row, (l.course.start_node - 1).max(0) as f32))
         .unwrap_or(0.0);
-    let cluster_content_h = content_span(min_start_row, max_end_row);
+    // 第 8 步修正: 安卓 clusterH = spanDpOf(minStart,maxEnd) - gapH(卡 :604 附近),
+    // 折角命中区高度参数用的就是它; 此前漏减了 gap_h, 补齐。
+    let cluster_content_h = content_span(min_start_row, max_end_row) - ctx.gap_h;
 
     for item in &draw_items {
         match item {
@@ -374,7 +389,7 @@ fn paint_cluster(
                     },
                     rect: card_rect,
                     layer_count,
-                    layer_index: l.z_rank,
+                    layer_index: layer_index_of_id(l.course.id),
                     layer_rep_id: layer_rep_id_of(l.course.id),
                     badge: None,
                 });
@@ -443,7 +458,7 @@ fn paint_cluster(
                     kind: ConflictHitKind::Mark,
                     rect: mark_rect,
                     layer_count,
-                    layer_index: l.z_rank,
+                    layer_index: layer_index_of_id(*hidden_course_id),
                     layer_rep_id: layer_rep_id_of(*hidden_course_id),
                     badge: None,
                 });
@@ -478,7 +493,7 @@ fn paint_cluster(
                 kind: ConflictHitKind::Badge,
                 rect: badge_rect,
                 layer_count,
-                layer_index: 0,
+                layer_index: layer_index_of_id(top.course.id),
                 layer_rep_id: top_rep_id,
                 badge: Some(ConflictBadgeData {
                     cluster_key: key.to_string(),
