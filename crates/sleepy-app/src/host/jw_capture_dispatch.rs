@@ -34,6 +34,17 @@
 //! fstvc/gdbh 两校共用同一模板按 `__SCHOOL_TYPE__` 替换, 脚本来自
 //! `parsers::paged_school_capture::script_for`。以上三支为总台账第五批
 //! H(jw-scripts-h)落地, 命中时不再落回 Frame。
+//!
+//! `CaptureRoute::JsonSchool` 对应安卓 `JwJsonSchoolCapture`, 命中
+//! sustech/shsmu/ygu/zju_post 四校共用同一模板按 `__SCHOOL_TYPE__` 替换,
+//! 脚本来自 `parsers::json_school_capture::script_for`, 与 `Paged` 同一
+//! 做法(非编译期 `'static` 常量, `Box::leak` 提升)。`CaptureRoute::Ustc`
+//! 对应安卓 `JwUstcCapture`, ustc 单类型固定脚本, 脚本来自
+//! `parsers::ustc_capture::script_for`(本身已是 `'static`, 与
+//! `Buaa`/`Fdu`/`Cqu` 同一做法)。本批(jw-tail-scripts)落地, 命中时不再
+//! 落回 Frame。shsmu 分支回传数据缺 `semesterStartDate`/
+//! `semesterStartBasis` 的已知缺口见 `parsers::json_school_capture`
+//! 模块头, 不在本接线范围内补齐。
 
 use sleepy_jw::jw_capture_router::CaptureRoute;
 
@@ -48,6 +59,7 @@ pub fn script_template_for_route(route: CaptureRoute) -> Option<&'static str> {
         CaptureRoute::ClassicEams => Some(sleepy_jw::parsers::classic_eams::FETCH_JS),
         CaptureRoute::Wisedu => Some(sleepy_jw::parsers::wisedu::FETCH_JS),
         CaptureRoute::CfNew => Some(sleepy_jw::parsers::cf_new::FETCH_JS),
+        CaptureRoute::Ustc => sleepy_jw::parsers::ustc_capture::script_for(Some("ustc")),
         _ => None,
     }
 }
@@ -154,6 +166,18 @@ pub fn dispatch_capture(
             None => CaptureDispatch::Frame,
         };
     }
+    // JsonSchool(sustech/shsmu/ygu/zju_post): 四校共用同一模板按
+    // __SCHOOL_TYPE__ 替换字面量(parsers::json_school_capture::script_for),
+    // 与 Paged 一样单独处理, 结果非编译期 'static 常量, 用 Box::leak 提升。
+    if decision.route == sleepy_jw::jw_capture_router::CaptureRoute::JsonSchool {
+        return match sleepy_jw::parsers::json_school_capture::script_for(school_type) {
+            Some(js) => CaptureDispatch::Script {
+                js: Box::leak(js.into_boxed_str()),
+                timeout_ms: decision.timeout_ms,
+            },
+            None => CaptureDispatch::Frame,
+        };
+    }
     // eams5 / eams5(AHU): 占位符 __EAMS5_PREFIX__ 按 school_url 推断的
     // 前缀替换(parsers::eams5_capture::script_for), 结果随学校地址变化,
     // 不是编译期 'static 常量, 与本函数其余分支(脚本本身仍是固定常量)
@@ -239,12 +263,47 @@ mod tests {
     #[test]
     fn protocols_without_desktop_script_fall_back_to_frame() {
         for ty in [
-            "sustech", "ustc", "sues", "nuit", "kust", "yethan", "whut", "boya_pp", "qz_app",
-            "bjtu",
+            "sues", "nuit", "kust", "yethan", "whut", "boya_pp", "qz_app", "bjtu",
         ] {
             let d = dispatch_capture(Some(ty), "https://x.example", false, "");
             assert_eq!(d, CaptureDispatch::Frame, "type={ty}");
         }
+    }
+
+    #[test]
+    fn json_school_types_dispatch_type_substituted_script() {
+        for ty in ["sustech", "shsmu", "ygu", "zju_post"] {
+            let d = dispatch_capture(Some(ty), "https://x.example", false, "");
+            match d {
+                CaptureDispatch::Script { js, timeout_ms } => {
+                    assert!(!js.contains("__SCHOOL_TYPE__"), "type={ty}");
+                    assert!(js.contains(&format!("var type = '{ty}'")), "type={ty}");
+                    assert_eq!(
+                        js,
+                        sleepy_jw::parsers::json_school_capture::script_for(Some(ty)).unwrap(),
+                        "type={ty}"
+                    );
+                    assert_eq!(
+                        timeout_ms,
+                        sleepy_jw::jw_capture_router::PAGED_OR_JSON_TIMEOUT_MS,
+                        "type={ty}"
+                    );
+                }
+                other => panic!("{ty} 应走 Script 分支, 实际 {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn ustc_dispatches_script() {
+        let d = dispatch_capture(Some("ustc"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::ustc_capture::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
     }
 
     #[test]
