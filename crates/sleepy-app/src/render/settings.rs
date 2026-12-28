@@ -1737,8 +1737,10 @@ fn reminder_reliability_min_height_row(ui: &mut egui::Ui, scheme: &WakeUpColorSc
     );
     let row_h = (galley.size().y + 16.0).max(44.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::hover());
+    // SettingsCards.kt:1527-1553: 行高至少 44、内边距上下各 8, 文字从行顶 8 处起排,
+    // 不随行高(44 下限)居中。
     ui.painter().galley(
-        egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
+        egui::pos2(rect.left(), rect.top() + 8.0),
         galley,
         scheme.on_surface_variant,
     );

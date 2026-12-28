@@ -502,6 +502,29 @@ mod tests {
         assert_eq!(app.repo.prefs().get_before_class_minutes(), 1);
     }
 
+    // ReminderScreen.kt:679-713 分钟标签与输入框共用行中线, 标签不应偏上。
+    #[test]
+    fn before_class_minutes_label_centers_with_edit_box() {
+        let mut app = reminder_app();
+        app.repo.prefs_mut().set_reminder_enabled(true);
+        app.repo.prefs_mut().set_before_class_enabled(true);
+        let ctx = new_ctx();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let frame = paint_reminder_page(&mut app, &ctx, &scheme, style, base_input());
+        let label = text_pos(
+            &frame.shapes,
+            &resolve_string("reminder_before_minutes_label"),
+        );
+        let value = text_pos(&frame.shapes, "10");
+        assert!(
+            (label.y - value.y).abs() <= 1.0,
+            "分钟标签中心与输入框中心相差应不超过1: 标签 {}, 输入框 {}",
+            label.y,
+            value.y
+        );
+    }
+
     #[test]
     fn mode_and_each_primary_choice_persist_and_test_posts_one_ordinary_notification() {
         let mut app = reminder_app();
@@ -1202,5 +1225,49 @@ mod tests {
                 "{key} 不应编造已满足"
             );
         }
+    }
+
+    // SettingsCards.kt:1527-1553: 行高至少44的说明行, 文字从行顶8处起排, 不随行高居中。
+    // item_spacing.y=0, 行间无额外间距, 上一行文字底即为本行行顶。
+    #[test]
+    fn reliability_min_height_row_text_sits_at_row_top_plus_8() {
+        fn text_rect(shapes: &[egui::epaint::ClippedShape], text: &str) -> egui::Rect {
+            shapes
+                .iter()
+                .find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == text => {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("文案 {text:?} 未上屏"))
+        }
+        let mut app = reminder_app();
+        let ctx = new_ctx();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let frame = paint_reminder_page(&mut app, &ctx, &scheme, style, base_input());
+        let unknown = resolve_string("reminder_reliability_unknown");
+        let not_applicable = resolve_string("reminder_reliability_not_applicable");
+        let notification_bottom = text_rect(
+            &frame.shapes,
+            &resolve_string("reminder_reliability_notification").replacen("%1$s", &unknown, 1),
+        )
+        .bottom();
+        let exact_alarm_top = text_rect(
+            &frame.shapes,
+            &resolve_string("reminder_reliability_exact_alarm").replacen(
+                "%1$s",
+                &not_applicable,
+                1,
+            ),
+        )
+        .top();
+        assert!(
+            (exact_alarm_top - (notification_bottom + 8.0)).abs() <= 0.5,
+            "行高至少44的说明文字应从行顶8处起排: 行顶(上一行文字底) {}, 文字顶 {}",
+            notification_bottom,
+            exact_alarm_top
+        );
     }
 }

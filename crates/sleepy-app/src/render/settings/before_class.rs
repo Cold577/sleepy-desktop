@@ -126,40 +126,66 @@ fn header(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, style: SettingsStyle, e
 
 fn minutes_field(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, state: &mut BeforeClassState) {
     ui.horizontal(|ui| {
-        styled_label(
+        // ReminderScreen.kt:679-713 整行垂直居中(上下各留 8); 标签与输入框共用行中线。
+        // 输入框实际高度 = BodyLarge 行高 + inner_margin 上下各 16(Margin::symmetric(12, 16)),
+        // 先量出两者高度取较大值定行高, 再各自按行中线摆放, 不依赖 ui.horizontal 默认的
+        // "边加边按已见最大高度居中"(后加入的更高部件不会回头纠正先加入部件的居中)。
+        let label_galley = styled_galley(
             ui,
             "reminder_before_minutes_label",
             TypeToken::BodyMedium,
             scheme.on_surface,
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let mut input = state.minutes.clone();
-            let unit = egui::RichText::new(resolve_string("reminder_before_minutes_unit"))
-                .font(text_format(TypeToken::BodyMedium).font_id)
-                .color(scheme.on_surface_variant);
-            let field = egui::Frame::new()
-                .fill(scheme.surface_container_highest)
-                .corner_radius(12)
-                .inner_margin(egui::Margin::symmetric(12, 16));
-            let edit = egui::TextEdit::singleline(&mut input)
-                .id_salt("before_minutes")
-                .frame(field)
-                .font(text_format(TypeToken::BodyLarge).font_id)
-                .text_color(scheme.on_surface)
-                .suffix(unit)
-                .desired_width(120.0);
-            if !ui.add(edit).changed() {
-                return;
-            }
-            if let MinutesAccept::Accepted(filtered) = filter_minutes_input(&input, &state.minutes)
-            {
-                if filtered != state.minutes {
-                    state.deadline = (!filtered.is_empty()).then(|| ui.input(|i| i.time) + 0.5);
-                    state.minutes = filtered;
+        let edit_text_h = text_format(TypeToken::BodyLarge)
+            .line_height
+            .unwrap_or(24.0);
+        let edit_h = edit_text_h + 32.0;
+        let row_h = label_galley.size().y.max(edit_h);
+        let (label_rect, _) = ui.allocate_exact_size(
+            egui::vec2(label_galley.size().x, row_h),
+            egui::Sense::hover(),
+        );
+        ui.painter().galley(
+            egui::pos2(
+                label_rect.left(),
+                label_rect.center().y - label_galley.size().y / 2.0,
+            ),
+            label_galley,
+            scheme.on_surface,
+        );
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), row_h),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                let mut input = state.minutes.clone();
+                let unit = egui::RichText::new(resolve_string("reminder_before_minutes_unit"))
+                    .font(text_format(TypeToken::BodyMedium).font_id)
+                    .color(scheme.on_surface_variant);
+                let field = egui::Frame::new()
+                    .fill(scheme.surface_container_highest)
+                    .corner_radius(12)
+                    .inner_margin(egui::Margin::symmetric(12, 16));
+                let edit = egui::TextEdit::singleline(&mut input)
+                    .id_salt("before_minutes")
+                    .frame(field)
+                    .font(text_format(TypeToken::BodyLarge).font_id)
+                    .text_color(scheme.on_surface)
+                    .suffix(unit)
+                    .desired_width(120.0);
+                if !ui.add(edit).changed() {
+                    return;
                 }
-            }
-            ui.ctx().request_repaint();
-        });
+                if let MinutesAccept::Accepted(filtered) =
+                    filter_minutes_input(&input, &state.minutes)
+                {
+                    if filtered != state.minutes {
+                        state.deadline = (!filtered.is_empty()).then(|| ui.input(|i| i.time) + 0.5);
+                        state.minutes = filtered;
+                    }
+                }
+                ui.ctx().request_repaint();
+            },
+        );
     });
 }
 
