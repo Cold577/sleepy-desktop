@@ -269,7 +269,7 @@ mod tests {
     /// 不依赖任何平台 WebView API。
     #[test]
     fn open_failure_message_localizes_template_but_keeps_raw_error_detail() {
-        let err: wry::Error = std::io::Error::new(std::io::ErrorKind::Other, "boom-detail").into();
+        let err: wry::Error = std::io::Error::other("boom-detail").into();
         let detail = err.to_string();
 
         let zh = open_failure_message(&err, "zh-CN");
