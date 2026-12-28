@@ -12,7 +12,8 @@
 
 use chrono::NaiveDateTime;
 
-use crate::desktop::dnd::{build_dnd_intervals, suppress_notification};
+use crate::desktop::dnd::build_dnd_intervals;
+use crate::desktop::notify::suppress_notification;
 use crate::desktop::reminder::{Clock, CoursesSource};
 
 /// 合并 `source.reminder_tables()` 中每张表各自的上课区间 (对位
