@@ -21,6 +21,7 @@ pub mod jw_import_capture_bar;
 pub mod manage;
 pub mod measure;
 pub mod nav;
+pub mod outlined_text_field;
 pub mod pages;
 pub mod peek;
 pub mod period_edit;

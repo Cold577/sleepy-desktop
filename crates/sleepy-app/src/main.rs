@@ -1261,8 +1261,16 @@ impl ShellApp {
                                 TypeToken::TitleMedium,
                                 scheme.on_surface,
                             );
-                            ui.label(resolve_string("edit_table_name"));
-                            ui.add(egui::TextEdit::singleline(&mut dialog.name));
+                            let outlined_label = resolve_string("edit_table_name");
+                            crate::render::outlined_text_field::outlined_text_field(
+                                ui,
+                                scheme,
+                                &mut dialog.name,
+                                crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                    label: Some(&outlined_label),
+                                    ..Default::default()
+                                },
+                            );
                             if taken {
                                 styled_label(
                                     ui,
@@ -1592,26 +1600,28 @@ impl ShellApp {
                                 .show(ui, |ui| {
                                     ui.spacing_mut().item_spacing.y = 12.0;
                                     // :216-224 serverUrl 单行。
-                                    styled_label(
+                                    let outlined_label = resolve_string("webdav_server_url");
+                                    crate::render::outlined_text_field::outlined_text_field(
                                         ui,
-                                        &resolve_string("webdav_server_url"),
-                                        TypeToken::BodySmall,
-                                        scheme.on_surface_variant,
-                                    );
-                                    ui.add_enabled(
-                                        !busy,
-                                        egui::TextEdit::singleline(&mut host.dialog.server_url),
+                                        scheme,
+                                        &mut host.dialog.server_url,
+                                        crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                            label: Some(&outlined_label),
+                                            enabled: !busy,
+                                            ..Default::default()
+                                        },
                                     );
                                     // :226-235 directory + supportingText。
-                                    styled_label(
+                                    let outlined_label = resolve_string("webdav_directory");
+                                    crate::render::outlined_text_field::outlined_text_field(
                                         ui,
-                                        &resolve_string("webdav_directory"),
-                                        TypeToken::BodySmall,
-                                        scheme.on_surface_variant,
-                                    );
-                                    ui.add_enabled(
-                                        !busy,
-                                        egui::TextEdit::singleline(&mut host.dialog.directory),
+                                        scheme,
+                                        &mut host.dialog.directory,
+                                        crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                            label: Some(&outlined_label),
+                                            enabled: !busy,
+                                            ..Default::default()
+                                        },
                                     );
                                     styled_label(
                                         ui,
@@ -1620,28 +1630,30 @@ impl ShellApp {
                                         scheme.on_surface_variant,
                                     );
                                     // :236-245 username。
-                                    styled_label(
+                                    let outlined_label = resolve_string("webdav_username");
+                                    crate::render::outlined_text_field::outlined_text_field(
                                         ui,
-                                        &resolve_string("webdav_username"),
-                                        TypeToken::BodySmall,
-                                        scheme.on_surface_variant,
-                                    );
-                                    ui.add_enabled(
-                                        !busy,
-                                        egui::TextEdit::singleline(&mut host.dialog.username),
+                                        scheme,
+                                        &mut host.dialog.username,
+                                        crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                            label: Some(&outlined_label),
+                                            enabled: !busy,
+                                            ..Default::default()
+                                        },
                                     );
                                     // :246-285 password + supportingText + 可见切换。
-                                    styled_label(
-                                        ui,
-                                        &resolve_string("webdav_password"),
-                                        TypeToken::BodySmall,
-                                        scheme.on_surface_variant,
-                                    );
                                     ui.horizontal(|ui| {
-                                        ui.add_enabled(
-                                            !busy,
-                                            egui::TextEdit::singleline(&mut host.dialog.password)
-                                                .password(!host.dialog.password_visible),
+                                        let outlined_label = resolve_string("webdav_password");
+                                        crate::render::outlined_text_field::outlined_text_field(
+                                            ui,
+                                            scheme,
+                                            &mut host.dialog.password,
+                                            crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                                label: Some(&outlined_label),
+                                                enabled: !busy,
+                                                password: !host.dialog.password_visible,
+                                                ..Default::default()
+                                            },
                                         );
                                         // :264-284 trailingIcon: 可见性切换(contentDescription
                                         // webdav_password_show/hide, 桌面按钮文本承载)。
@@ -4239,8 +4251,16 @@ impl ShellApp {
                                 TypeToken::BodyMedium,
                                 scheme.on_surface_variant,
                             );
-                            ui.label(resolve_string("period_table_name_label"));
-                            ui.add(egui::TextEdit::singleline(&mut self.pure_period_name));
+                            let outlined_label = resolve_string("period_table_name_label");
+                            crate::render::outlined_text_field::outlined_text_field(
+                                ui,
+                                scheme,
+                                &mut self.pure_period_name,
+                                crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                    label: Some(&outlined_label),
+                                    ..Default::default()
+                                },
+                            );
                             if taken {
                                 styled_label(
                                     ui,
@@ -4353,10 +4373,26 @@ impl ShellApp {
                                 TypeToken::BodyMedium,
                                 scheme.on_surface_variant,
                             );
-                            ui.label(resolve_string("import_table_name"));
-                            ui.add(egui::TextEdit::singleline(&mut self.confirmed_table_name));
-                            ui.label(resolve_string("import_week_start"));
-                            ui.add(egui::TextEdit::singleline(&mut self.confirmed_start_date));
+                            let outlined_label = resolve_string("import_table_name");
+                            crate::render::outlined_text_field::outlined_text_field(
+                                ui,
+                                scheme,
+                                &mut self.confirmed_table_name,
+                                crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                    label: Some(&outlined_label),
+                                    ..Default::default()
+                                },
+                            );
+                            let outlined_label = resolve_string("import_week_start");
+                            crate::render::outlined_text_field::outlined_text_field(
+                                ui,
+                                scheme,
+                                &mut self.confirmed_start_date,
+                                crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                    label: Some(&outlined_label),
+                                    ..Default::default()
+                                },
+                            );
                             if let Some(err) = &self.confirm_error {
                                 styled_label(ui, err, TypeToken::BodySmall, scheme.error);
                             }
@@ -4373,8 +4409,28 @@ impl ShellApp {
                                                     1,
                                                 ),
                                             );
-                                            ui.add(egui::TextEdit::singleline(&mut row.start));
-                                            ui.add(egui::TextEdit::singleline(&mut row.end));
+                                            let start_label = resolve_string("start_label");
+                                            crate::render::outlined_text_field::outlined_text_field(
+                                                ui,
+                                                scheme,
+                                                &mut row.start,
+                                                crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                                    label: Some(&start_label),
+                                                    width: Some(96.0),
+                                                    ..Default::default()
+                                                },
+                                            );
+                                            let end_label = resolve_string("end_label");
+                                            crate::render::outlined_text_field::outlined_text_field(
+                                                ui,
+                                                scheme,
+                                                &mut row.end,
+                                                crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                                    label: Some(&end_label),
+                                                    width: Some(96.0),
+                                                    ..Default::default()
+                                                },
+                                            );
                                         });
                                     }
                                     // 第三 Tab 作息表选项(:1817-1823): null=未绑定。
