@@ -10,6 +10,15 @@ use crate::catalog::School;
 use crate::course::Course;
 use crate::ecupl::classic;
 
+/// `JwWebViewLoginScreen.kt:2342-2453` `CLASSIC_EAMS_FETCH_JS`(Kotlin 三引号
+/// 原文, 逐字节移植, 夹具锁)。仅 `school.type == classic_eams &&
+/// school.enableFetch` 分支 `onCapturePage` 调用
+/// `evaluateFetchWithTimeout(wv, CLASSIC_EAMS_FETCH_JS)`;
+/// `enable_fetch` 门槛判定在 `jw_capture_router::route` 已落地, 本常量
+/// 不重复该判定。
+pub const FETCH_JS: &str =
+    include_str!("../../../../tests/fixtures/android/jw/fixtures/classic_eams_fetch.js");
+
 pub fn generate(source: &str) -> Vec<Course> {
     classic::generate(source)
 }
