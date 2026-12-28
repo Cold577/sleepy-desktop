@@ -435,3 +435,19 @@ PR 79（`test/golden-nodate`）在 `tests/golden/scenes.json`、`tests/golden/ta
 - 节假日/课前提醒一旦发出，提醒记录本身尚未存盘（无持久化落地），应用重启或进程结束后已发提醒的状态会丢失，可能导致重复提醒，本轮未处理此项。
 - 本轮新增的课前免打扰判定与闹钟端口（`alarm_port.rs`、`dnd_runtime.rs`）仍是独立实现，尚未接入主程序的提醒调度主循环，即生产代码路径里还没有任何地方真正调用这两个新模块来抑制或改写一次实际提醒，本轮未新增该接线。
 
+### 2026 年 12 月 28 日本轮并入（int/wave17：PR 91、PR 92、PR 97、PR 93）
+
+本轮在新建的汇总分支 `int/wave17`（从 `origin/feat/desktop-port` 的 `92b14ea` 切出，即第十六轮已并入 PR 82/87/88 之后）上，先用 `gh pr checks` 逐一核实各草稿 PR 当前的线上结论，再按顺序合并，均为普通合并提交（`--no-ff`），保留原提交。
+
+| 批次 | 来源 PR | 合并提交 | 该 PR 线上运行（核对时点） | 结果 |
+| --- | --- | --- | --- | --- |
+| 节假日设置日期管理页 | PR 91（`feat/holiday-settings-f`） | `1fb5061` | https://github.com/lingion/sleepy-desktop/actions/runs/52237549825 | 八项通过 |
+| 教务抓取新协议分支 cf_new | PR 92（`feat/jw-cf-new`） | `d0da17c` | 核对时与 `feat/desktop-port` 存在冲突（`jw_capture_dispatch.rs`） | 本轮合并时 Git 在 `int/wave17` 上自动完成，未产生冲突标记，判定顺序未改动既有协议分支，`cf_new` 分支按安卓源码对应取值追加 |
+| 教务导入按钮与抓取条绘制接线 | PR 97（`feat/jw-import-button-merged`） | `0dc9891` | 核对时七项通过，`golden` 因新增登录子页场景缺基线预期失败 | 七项通过，golden 预期失败已按下方基线入库处理 |
+| 教务脚本抓取补证（超星） | PR 93（`feat/jw-scripts-a-proof`） | `54fab62` | https://github.com/lingion/sleepy-desktop/actions/runs/52237549825（核对时两项在跑，等到结束后）八项通过 | 八项通过 |
+
+本轮未并入及原因：PR 98、PR 99 按任务范围不进本轮，未检查。
+
+四个 PR 合入后推送并开出指向 `feat/desktop-port` 的草稿 PR 101，`golden` 作业在运行 [52240385113](https://github.com/lingion/sleepy-desktop/actions/runs/52240385113) 中报告：`total` 216、`failed` 0、`missing` 0、`missing_baseline` 8，8 张缺基线场景为 `component/jw_import_capture_bar_idle` 与 `component/jw_import_capture_bar_capturing` 各自的 `classic_dark`/`classic_light`/`glass_dark`/`glass_light` 四种外观，与 PR 97 新增场景范围完全一致，既有 208 张基线逐一核对均无变化。已用该次运行 `golden-report` 产物里的 `actual/` 对应 8 张新场景图加入 `tests/golden/baselines`（提交 `5b777b9`），`git status` 核实改动仅为新增文件，既有 208 张未被触碰；入库后本地基线总数由 208 张增至 216 张。
+
+教务导入链路现状补充说明（本轮核实，未处理，留待后续批次）：本轮并入的教务导入按钮与抓取条绘制接线（PR 97）、cf_new 新协议分支（PR 92）、超星脚本抓取补证（PR 93）均只证明了对应单元测试与渲染场景层面的行为，没有使用任何真实学校账号验证过一次端到端的教务课表导入；也就是说，教务直连登录与导入链路在真实账号场景下尚未验证，当前只是各段分别通过测试与 CI 验收，不代表已对任意学校可用。

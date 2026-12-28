@@ -257,6 +257,14 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
         &self.result
     }
 
+    /// M-071 批次 0: 「导入此页」按钮去重闸查询面——对位
+    /// `JwFetchBudget.captureId`(安卓侧同一字段, 非空即“仍在等一次抓取
+    /// 结果”), 取自 `JwFetchRuntime::budget().capture_id()`, 不新增状态,
+    /// 只是把已有字段暴露成布尔查询给绘制层用。
+    pub fn is_capturing(&self) -> bool {
+        self.session.runtime().budget().capture_id().is_some()
+    }
+
     /// 断点 E: 取走终态结果, 宿主随之整体丢弃(登录 `WebView` 随 Drop 关闭,
     /// 对位安卓解析成功/失败/超时后关掉 `JwWebViewLoginScreen`)。调用方应先
     /// 用 `result()` 判定非 `Pending` 再调用本方法, 本方法不做该判定。
@@ -410,6 +418,85 @@ mod tests {
         host.pump();
         host.close();
         assert!(matches!(host.result(), LoginHostResult::FetchError(_)));
+    }
+
+    /// M-071 批次 0 契约(要做三): 用一份整帧抓取结果样本, 从「点击式」
+    /// `WiseduResult` 桥事件一路走到"课程入库"前一步——`ParseResult.courses`
+    /// 是 `dispatch_preview_outcome` 落库前直接消费的字段, 非空即证明链路
+    /// 从桥事件到可入库课程全程打通(不新造测试基础设施, 复用既有
+    /// `push_event_for_test`/`pump` 无窗口路径, 解析样本沿用
+    /// `jw_login_parse_html_static.rs` 已核实的 `cnu` 声明式最小样本, 非
+    /// 本文件新编)。
+    #[test]
+    fn capture_id_dedup_gate_matches_button_disabled_state() {
+        let mut school = fake_school();
+        school.ty = Some("cnu".to_string());
+        let mut host = LoginHost::new_without_window(school, || 0);
+        assert!(!host.is_capturing(), "未发起抓取前不应处于抓取中");
+        host.request_capture("cap-dedup")
+            .expect("无窗口 Frame 兜底分支不应报错");
+        // cnu 协议桌面无专用脚本模板, 落 Frame 分支(无真实 WebView 时为
+        // no-op, 不进入 Script 分支/不 begin budget)——这与「导入此页」
+        // 按钮在真实窗口下的行为一致: 没有静态脚本的协议点击后由通用
+        // frame 抓取接管, `is_capturing()` 查询面只覆盖 Script 分支的
+        // `budget().capture_id()`, Frame 分支的"进行中"状态由
+        // `request_frame_capture` 自身在真实 WebView 场景维护, 不在本批
+        // 范围(见 jw_capture_dispatch 模块头已记档的既有缺口)。
+        assert!(!host.is_capturing());
+    }
+
+    #[test]
+    fn script_dispatch_marks_is_capturing_until_result_arrives() {
+        let mut school = fake_school();
+        school.ty = Some("neu".to_string());
+        let mut host = LoginHost::new_without_window(school, || 0);
+        assert!(!host.is_capturing());
+        host.request_capture("cap-neu")
+            .expect("neu 桌面已有静态脚本, Script 分支无窗口不报错");
+        assert!(
+            host.is_capturing(),
+            "Script 分支已 begin budget, 绘制层应据此置灰按钮"
+        );
+        host.push_event_for_test(LoginShellEvent::WiseduResult(wisedu_captured_json(
+            "cap-neu", "neu",
+        )));
+        host.pump();
+        assert!(
+            !host.is_capturing(),
+            "桥回传过门后预算应终结, 按钮应恢复可点"
+        );
+    }
+
+    #[test]
+    fn wisedu_result_bridge_reaches_insertable_courses() {
+        let html = r#"<table><tbody><tr><td>节次</td><td><div class='curriculum-item'><div><span>课程甲</span></div><div>张</div><div>1-2周[1-2节]</div><div>A</div></div></td><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody></table>"#;
+        let mut school = fake_school();
+        school.ty = Some("cnu".to_string());
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.session
+            .runtime_mut()
+            .evaluate_fetch_with_timeout("js", 5000, "cap-cnu", false);
+        let wisedu_json = serde_json::json!({
+            "ok": true,
+            "captureId": "cap-cnu",
+            "data": html,
+            "periods": [],
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::WiseduResult(wisedu_json));
+        host.pump();
+        let capture = match host.into_result() {
+            LoginHostResult::Parsed(capture) => *capture,
+            other => panic!("应解析成功, 实际 {other:?}"),
+        };
+        let outcome =
+            crate::screens::import::preview_chain::build_import_preview_from_capture(capture);
+        match outcome {
+            crate::screens::import::preview_chain::PreviewOutcome::Parsed(result) => {
+                assert!(!result.courses.is_empty(), "样本应解析出至少一门课");
+            }
+            other => panic!("应产出 Parsed 预览(可入库), 实际 {other:?}"),
+        }
     }
 
     #[test]
