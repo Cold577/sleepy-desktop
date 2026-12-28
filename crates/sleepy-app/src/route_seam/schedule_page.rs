@@ -3,6 +3,7 @@ use crate::{styled_label, ShellApp};
 use sleepy_app::render::pages::{show_schedule_page_dated, ScheduleDateContext};
 use sleepy_app::render::strings::resolve_string;
 use sleepy_app::screens::schedule::float_drag::CourseFloatState;
+use sleepy_app::screens::schedule::float_drag::DragDimTarget;
 use sleepy_app::screens::today::detail::{course_detail_with_saved, detail_time_string};
 use sleepy_app::theme::course_color::pick_course_color_int;
 use sleepy_app::theme::metrics::CTA_BUTTON_HEIGHT_DP;
@@ -133,6 +134,31 @@ pub(crate) fn refresh_schedule_detail_if_stale(app: &mut ShellApp) {
         Some(&saved),
     ));
     app.detail_schedule_inputs = Some(inputs);
+}
+
+/// 拖拽置灰目标(CourseTableView.kt:1310-1318): 命中身份 + 当前周 = 起拖
+/// 周; 冲突簇里的卡不变暗, 优先用 sleepy_core::conflict::find_clusters
+/// 的结果(不另写算法)。courses 须与绘制同源(调用方传入 week_courses)。
+pub(crate) fn schedule_drag_dim_target(
+    float_state: &CourseFloatState,
+    week: i32,
+    courses: &[Course],
+    time_json: Option<&str>,
+) -> Option<DragDimTarget> {
+    let target = DragDimTarget::from_float_state(float_state, week)?;
+    let day_courses: Vec<Course> = courses
+        .iter()
+        .filter(|c| c.day == target.day)
+        .cloned()
+        .collect();
+    let in_cluster = sleepy_core::conflict::find_clusters(&day_courses, time_json)
+        .iter()
+        .any(|cluster| cluster.courses.iter().any(|c| c.id == target.course_id));
+    if in_cluster {
+        None
+    } else {
+        Some(target)
+    }
 }
 
 pub(crate) fn paint_schedule(
@@ -327,6 +353,9 @@ fn paint_populated_schedule(
         ui.ctx().zoom_factor(),
     );
     env.row_height_scale = app.row_scale_session.scale;
+    // 拖拽置灰目标(CourseTableView.kt:1310-1318): 与网格同源的 courses/
+    // time_json, 其他入口(小组件/截图/周视图)不设置本字段, 保持不变暗。
+    env.drag_dim = schedule_drag_dim_target(&app.float_state, week, &courses, time_json.as_deref());
     // 取色预算表: 持久化 hue 单表读取(CourseColorDao.getHueMap 对位),
     // colorless prefs 消费; Fn 闭包不可携带 &mut cache, 先算后查。
     let hue_map: HashMap<String, f32> = {
@@ -1795,5 +1824,65 @@ mod schedule_session_state_tests {
             app.detail_schedule_inputs.is_none(),
             "今日页来源不应登记课表页输入快照"
         );
+    }
+
+    fn dragging_float_state(course: Course, week: i32) -> CourseFloatState {
+        let mut state = CourseFloatState::default();
+        state.lift(
+            course,
+            sleepy_app::screens::schedule::float_drag::FloatLift {
+                day: 1,
+                week,
+                start_node: 1,
+                end_node: 2,
+                x: 0.0,
+                y: 0.0,
+                width: 40.0,
+                height: 80.0,
+                is_grey: false,
+            },
+        );
+        state.dragging = true;
+        state
+    }
+
+    // CourseTableView.kt:1310-1318: 拖动中且当前周等于起拖周时, 才有置灰
+    // 目标, 且只认那一张原占位卡的身份。
+    #[test]
+    fn schedule_drag_dim_target_marks_the_dragged_card_in_origin_week() {
+        let course = week_only_course(1, "g-a", 1, 20);
+        let state = dragging_float_state(course.clone(), 1);
+        let target = schedule_drag_dim_target(&state, 1, std::slice::from_ref(&course), None)
+            .expect("拖拽中+起拖周应有置灰目标");
+        assert!(target.matches(&course));
+        assert!(!target.matches(&week_only_course(2, "g-b", 1, 20)));
+    }
+
+    // 没有拖动: 不置灰。
+    #[test]
+    fn schedule_drag_dim_target_none_when_not_dragging() {
+        let course = week_only_course(1, "g-a", 1, 20);
+        let mut state = dragging_float_state(course.clone(), 1);
+        state.dragging = false;
+        assert!(schedule_drag_dim_target(&state, 1, std::slice::from_ref(&course), None).is_none());
+    }
+
+    // 换到别的周(非起拖周): 不置灰。
+    #[test]
+    fn schedule_drag_dim_target_none_on_other_week() {
+        let course = week_only_course(1, "g-a", 1, 20);
+        let state = dragging_float_state(course.clone(), 1);
+        assert!(schedule_drag_dim_target(&state, 2, std::slice::from_ref(&course), None).is_none());
+    }
+
+    // 冲突簇里的课不变暗(优先用 sleepy_core::conflict::find_clusters 的
+    // 结果): 同日同时段两门课互相重叠, 即便正在拖的是其中一门也不置灰。
+    #[test]
+    fn schedule_drag_dim_target_none_when_course_in_conflict_cluster() {
+        let course = week_only_course(1, "g-a", 1, 20);
+        let overlapping = week_only_course(2, "g-b", 1, 20);
+        let state = dragging_float_state(course.clone(), 1);
+        let courses = vec![course, overlapping];
+        assert!(schedule_drag_dim_target(&state, 1, &courses, None).is_none());
     }
 }

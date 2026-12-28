@@ -540,6 +540,11 @@ pub struct SchedulePageEnv {
     /// :87-88), 并把日头高度从 52 改 56(:1835)。isToday 高亮不受本开关限制, 只要
     /// ScheduleDateContext::start_date 非空就生效(:1836-1842 runCatching isDateToday)。
     pub show_date: bool,
+    /// 拖拽置灰目标(CourseTableView.kt:1310-1318/1763): 命中身份的那张
+    /// 网格卡底色/文字一起乘 FLOAT_DRAG_DIM_ALPHA; 冲突簇已在宿主侧排除
+    /// (route_seam/schedule_page.rs)。默认 None = 不置灰 —
+    /// 小组件/截图目标/周视图等入口不设置本字段, 画面与现状逐像素相同。
+    pub drag_dim: Option<crate::screens::schedule::float_drag::DragDimTarget>,
 }
 
 impl Default for SchedulePageEnv {
@@ -560,6 +565,7 @@ impl Default for SchedulePageEnv {
             header_hide_time: false,
             header_time_alignment: "dash",
             show_date: false,
+            drag_dim: None,
         }
     }
 }
@@ -1225,6 +1231,21 @@ fn paint_course_card(
     } else {
         bg
     };
+    // 拖拽置灰(CourseTableView.kt:1310-1318/1763): 命中身份的原占位卡
+    // 底色乘 FLOAT_DRAG_DIM_ALPHA; 浮卡自身(float_host::paint_float_card)
+    // 不走这条路径, 恒全亮。
+    let dimmed = env
+        .drag_dim
+        .as_ref()
+        .is_some_and(|target| target.matches(course));
+    let bg = if dimmed {
+        crate::render::theme::multiply_alpha(
+            bg,
+            crate::screens::schedule::float_drag::FLOAT_DRAG_DIM_ALPHA,
+        )
+    } else {
+        bg
+    };
     let corner = crate::screens::schedule::grid::course_card_corner_dp(env.scale, env.corner_ratio);
     painter.rect_filled(card_rect, corner, bg);
     paint_course_card_contents(
@@ -1237,12 +1258,17 @@ fn paint_course_card(
         style,
         is_grey,
         palette_dark,
+        dimmed,
     );
 }
 
 /// 卡内文字管线(CourseOverlayCard 文字段): 浮卡(FloatingOccurrenceCard
 /// 复用 CourseOverlayCard)与网格卡共用单点。底色由调用方落形后传入
 /// (浮卡灰日只降底 alpha, 文字基线走 effectiveFg 同网格 — 保持一致)。
+/// dimmed 由调用方显式传入(不在本函数内按 env+course 重新判定): 浮卡
+/// (float_host::paint_float_card)与网格卡共用本函数, 若在此处按身份重判,
+/// 正在被拖拽的浮卡会与它自身的原占位身份同日同节次而被误置灰 —
+/// 浮卡必须恒全亮(基线注释 "浮卡跟手恒全亮"), 故只能由网格调用方显式给值。
 #[allow(clippy::too_many_arguments)]
 pub fn paint_course_card_contents(
     painter: &egui::Painter,
@@ -1254,6 +1280,7 @@ pub fn paint_course_card_contents(
     style: &ScheduleCardStyle,
     is_grey: bool,
     palette_dark: bool,
+    dimmed: bool,
 ) {
     use crate::render::theme::with_alpha;
     use crate::theme::course_color::text_color_on_color;
@@ -1262,6 +1289,15 @@ pub fn paint_course_card_contents(
     let fg = text_color_on_color(bg, palette_dark, scheme.on_surface);
     let fg = if is_grey {
         with_alpha(fg, alpha::INACTIVE)
+    } else {
+        fg
+    };
+    // 拖拽置灰文字(:1763 graphicsLayer alpha 对整卡生效, 文字随底色同乘)。
+    let fg = if dimmed {
+        crate::render::theme::multiply_alpha(
+            fg,
+            crate::screens::schedule::float_drag::FLOAT_DRAG_DIM_ALPHA,
+        )
     } else {
         fg
     };
