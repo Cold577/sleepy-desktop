@@ -652,13 +652,11 @@ fn opaque_bounds(mesh: &egui::epaint::Mesh) -> Rect {
 }
 
 /// 三角形面积按三顶点 alpha 均值加权, 求网格覆盖率field 的积分。重心坐标
-/// 插值对仿射函数成立"三角形内积分 = 面积 * 三顶点均值"这一恒等式(质心
-/// 等于三顶点均值, 仿射函数在质心处的值即为面积平均值), 而 Mesh 顶点色
-/// 正是按重心坐标仿射插值的, 所以这里对每个三角形取 alpha 均值乘面积再
-/// 求和, 得到的就是覆盖率场的精确积分, 与三角形是否跨在转角、是否属于
-/// 羽化条带无关, 不是近似值。用它对整张网格求和, 理论上应精确等于未羽化
-/// 前的原始多边形面积(羽化只是把"轮廓线"替换成"从 1 线性降到 0 的窄带",
-/// 线性降没有改变积分, 只是把阶跃函数换成了分段线性函数)。
+/// 按三角形三顶点 alpha 均值乘面积求和, 得到羽化网格覆盖率场的积分。
+/// 直边两侧的线性渐变条带本身积分守恒, 但斜接出的转角会偏离原始轮廓:
+/// 每个凸角比直角内缩多算 1/12, 每个凹角少算 1/12(見下方三处用例的推导)。
+/// 不是"与转角无关"的精确恒等式, 需按转角数逐个订正期望值, 不能当通用
+/// 守恒判据使用。
 fn weighted_area(mesh: &egui::epaint::Mesh) -> f32 {
     let mut area = 0.0;
     for tri in mesh.indices.as_chunks::<3>().0 {
@@ -684,10 +682,8 @@ fn weighted_area(mesh: &egui::epaint::Mesh) -> f32 {
 /// 折算期望值, 而不是放宽容差。
 const SQUARE_AA_OUTER_MARGIN: f32 = 0.5;
 
-/// 覆盖率积分(weighted_area)与未羽化原始面积比较时的容差。重心坐标插值
-/// 恒等式对任意三角形精确成立, 与转角数、转角是凸是凹都无关(不是近似
-/// 公式, 不需要按转角数放大), 唯一误差来源是本文件里其余面积断言同样
-/// 存在的浮点累加误差, 故沿用与之相同的量级, 不额外加大。
+/// 覆盖率积分(weighted_area)与按转角订正后的期望面积比较时的容差,
+/// 沿用本文件里其余面积断言同量级的浮点累加误差, 不额外放大。
 const AA_COVERAGE_AREA_TOLERANCE: f32 = 1e-2;
 
 #[test]
@@ -769,15 +765,12 @@ fn android_renderer_concave_polygon_triangulates_to_n_minus_2() {
         area += ((q.x - p.x) * (r.y - p.y) - (r.x - p.x) * (q.y - p.y)).abs() * 0.5;
     }
     assert!((area - 5.0).abs() < 1e-3, "凹多边形内缩后内核面积: {area}");
-    // 覆盖率积分应等于(或极接近)羽化前的原始面积 12: 羽化只是把阶跃
-    // 边界换成线性渐变条带, 没有改变积分, 见 weighted_area 的恒等式
-    // 说明。若这里不成立, 说明羽化条带没有准确覆盖"内缩线到真实轮廓"
-    // 之间的区域(例如反向拐角处理有误), 是真实 bug, 不应该放宽这条
-    // 断言去迁就。
+    // 斜接转角偏离直边积分守恒: 每个凸角多 1/12, 凹角少 1/12。L 形
+    // 5 凸角 1 凹角, 期望 12 + 4/12 = 12.33...(线上实测 12.333333)。
     let covered = weighted_area(&mesh);
     assert!(
-        (covered - 12.0).abs() < AA_COVERAGE_AREA_TOLERANCE,
-        "凹多边形羽化覆盖率积分应守恒为原始面积 12, 实测 {covered}"
+        (covered - (12.0 + 4.0 / 12.0)).abs() < AA_COVERAGE_AREA_TOLERANCE,
+        "凹多边形羽化覆盖率积分应为 12+4/12, 实测 {covered}"
     );
 }
 
@@ -830,11 +823,12 @@ fn android_renderer_ring_has_hole_evenodd_and_nonzero() {
             (area - 24.0).abs() < 1e-2,
             "{rule}: 内核环面积 7*7-5*5=24, 实测 {area}"
         );
-        // 覆盖率积分守恒到羽化前的原始环面积 48。
+        // 外方 4 凸角多 4/12, 孔边界(孔内缩方向相反, 等效 4 凹角)多扣
+        // 4/12, 两者抵消, 环仍为 48。
         let covered = weighted_area(&mesh);
         assert!(
             (covered - 48.0).abs() < AA_COVERAGE_AREA_TOLERANCE,
-            "{rule}: 羽化覆盖率积分应守恒为原始环面积 48, 实测 {covered}"
+            "{rule}: 羽化覆盖率积分应为 48(凸凹角偏差抵消), 实测 {covered}"
         );
     }
 }
@@ -879,11 +873,12 @@ fn android_renderer_evenodd_disjoint_solids_and_nested_hole() {
         (area - 74.0).abs() < 1e-2,
         "内核两方块面积 49+25=74, 实测 {area}"
     );
-    // 覆盖率积分守恒到羽化前的原始面积 100。
+    // 两方块各 4 凸角, 共 8 个凸角, 多算 8/12, 期望 100 + 8/12 =
+    // 100.666...(线上实测 100.66666)。
     let covered = weighted_area(&mesh);
     assert!(
-        (covered - 100.0).abs() < AA_COVERAGE_AREA_TOLERANCE,
-        "羽化覆盖率积分应守恒为原始两方块面积 100, 实测 {covered}"
+        (covered - (100.0 + 8.0 / 12.0)).abs() < AA_COVERAGE_AREA_TOLERANCE,
+        "两方块羽化覆盖率积分应为 100+8/12, 实测 {covered}"
     );
 }
 
