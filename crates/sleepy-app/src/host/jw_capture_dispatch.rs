@@ -23,10 +23,10 @@
 //!
 //! `CaptureRoute::TreewiseJson` 对应安卓 `JwTreewiseJsonCapture`,
 //! 命中 shuwei_new/jmu/nwpu/cumtb/ahnu/hfu 六个类型共用同一模板按
-//! `__TREEWISE_TYPE__` 替换。本批(总台账 jw-shuwei-new)只落地
-//! `shuwei_new` 这一支的替换结果(`parsers::shuwei_new::script_for`),
-//! 其余五校桌面仍无脚本常量, 命中 `TreewiseJson` 但类型不是
-//! `shuwei_new` 时同样落回 Frame, 不编造脚本。
+//! `__TREEWISE_TYPE__` 替换。总台账 jw-shuwei-new 批次落地 `shuwei_new`
+//! 这一支, 本批(jw-treewise-5)补齐其余五校(jmu/nwpu/cumtb/ahnu/hfu)的
+//! 替换结果, 六个类型均由 `parsers::shuwei_new::script_for` 统一返回
+//! 对应脚本常量, 命中 `TreewiseJson` 时不再落回 Frame。
 
 use sleepy_jw::jw_capture_router::CaptureRoute;
 
@@ -66,9 +66,10 @@ pub fn dispatch_capture(
 ) -> CaptureDispatch {
     let decision =
         sleepy_jw::jw_capture_router::route(school_type, current_url, enable_fetch, school_url);
-    // TreewiseJson 覆盖六个类型, 桌面本批只落地 shuwei_new 的脚本常量,
-    // 不走 script_template_for_route 的单类型固定映射(那张表假设路由
-    // 分支与脚本模板一一对应, TreewiseJson 不满足这个假设)。
+    // TreewiseJson 覆盖六个类型, 六校共用一份脚本按类型替换字面量
+    // (parsers::shuwei_new::script_for 已落地全部六个类型), 不走
+    // script_template_for_route 的单类型固定映射(那张表假设路由分支
+    // 与脚本模板一一对应, TreewiseJson 不满足这个假设)。
     if decision.route == sleepy_jw::jw_capture_router::CaptureRoute::TreewiseJson {
         return match sleepy_jw::parsers::shuwei_new::script_for(school_type) {
             Some(js) => CaptureDispatch::Script {
@@ -374,13 +375,27 @@ mod tests {
     }
 
     #[test]
-    fn other_treewise_types_without_desktop_script_fall_back_to_frame() {
+    fn other_treewise_types_dispatch_their_own_script() {
         // jmu/nwpu/cumtb/ahnu/hfu 同样命中 jw_capture_router 的
-        // TreewiseJson 路由(router 本身早已覆盖六个类型), 但桌面本批只
-        // 落地 shuwei_new 的脚本常量, 其余五校不得编造脚本。
-        for ty in ["jmu", "nwpu", "cumtb", "ahnu", "hfu"] {
+        // TreewiseJson 路由, 本批(jw-treewise-5)补齐桌面脚本常量后应逐
+        // 一分派对应脚本, 不再落回 Frame。
+        let cases: [(&str, &str); 5] = [
+            ("jmu", sleepy_jw::parsers::shuwei_new::JMU_FETCH_JS),
+            ("nwpu", sleepy_jw::parsers::shuwei_new::NWPU_FETCH_JS),
+            ("cumtb", sleepy_jw::parsers::shuwei_new::CUMTB_FETCH_JS),
+            ("ahnu", sleepy_jw::parsers::shuwei_new::AHNU_FETCH_JS),
+            ("hfu", sleepy_jw::parsers::shuwei_new::HFU_FETCH_JS),
+        ];
+        for (ty, expected) in cases {
             let d = dispatch_capture(Some(ty), "https://x.example", false, "");
-            assert_eq!(d, CaptureDispatch::Frame, "type={ty}");
+            assert_eq!(
+                d,
+                CaptureDispatch::Script {
+                    js: expected,
+                    timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+                },
+                "type={ty}"
+            );
         }
     }
 }
