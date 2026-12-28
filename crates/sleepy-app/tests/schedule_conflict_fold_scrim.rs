@@ -257,7 +257,7 @@ fn clicking_scrim_dismisses_and_blocks_course_card_beneath() {
     let courses = vec![course(1, 1, 1, 1), course(2, 1, 1, 1), course(3, 1, 1, 1)];
     let layer_rep_of: std::collections::HashMap<i64, i64> =
         [(1, 1), (2, 2), (3, 3)].into_iter().collect();
-    let bg_id = egui::Id::new("fake_course_card_beneath");
+    let bg_id = egui::Id::unique("fake_course_card_beneath");
     let bg_rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(600.0, 400.0));
 
     // 首帧前先空画两帧暖身, 再跑一帧量尺寸(Area 首帧不可见, 与

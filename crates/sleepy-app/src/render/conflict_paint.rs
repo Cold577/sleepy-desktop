@@ -236,8 +236,6 @@ fn paint_single_card(
     card_rect
 }
 
-/// 一簇叠层绘制: 层序/顶层已由 layout_for_with_session 解出(会话态遮蔽持久化
-/// 默认置顶); 本函数只换算矩形并落画笔, 绘制顺序用 overlay_mark_order。
 /// 单课行坐标换算(自定时间课按真实分钟定位, 不吸整格): 返回
 /// (起始行, 行数, 是否换算出小数坐标/分道模式判据)。
 fn course_row_geom(course: &Course, slots: &[TimeSlot]) -> (f32, f32, bool) {
@@ -261,6 +259,8 @@ fn course_row_geom(course: &Course, slots: &[TimeSlot]) -> (f32, f32, bool) {
     )
 }
 
+/// 一簇叠层绘制: 层序/顶层已由 layout_for_with_session 解出(会话态遮蔽持久化
+/// 默认置顶); 本函数只换算矩形并落画笔, 绘制顺序用 overlay_mark_order。
 fn paint_cluster(
     ctx: &ConflictColumnCtx,
     key: &str,

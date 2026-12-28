@@ -1060,7 +1060,7 @@ struct ShellApp {
     /// 第 3 步: 选课弹窗开合态(卡 showPicker, 点徽标开, 点遮罩/Esc/选中
     /// 一行关; 纯会话态不落盘, 与 schedule_override_session 同生命周期)。
     conflict_picker: Option<sleepy_app::render::conflict_paint::ConflictBadgeData>,
-    /// 本次选课弹窗是不是「选课次」入口(长按标记/折角/徽标打开): 真则
+    /// 本次选课弹窗是不是「选课次」入口(长按标记/折角打开): 真则
     /// 选中一行后走 chooseOccurrence(resolve_long_press_occurrence + 打开
     /// 单次课编辑), 不切图层; 假(普通点徽标)仍是切换图层那条老路径。
     /// 弹窗关闭(含取消)时清回假。
