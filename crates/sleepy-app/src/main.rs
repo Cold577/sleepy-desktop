@@ -1425,6 +1425,16 @@ impl ShellApp {
         self.schedule_max_week = self.pipeline.display_max_week();
     }
 
+    /// 主偏好帧末/退出落盘单点(安卓 edit().apply() 每改必写语义的桌面对位)。
+    /// JsonFilePrefs::persist_if_changed 内部先查 dirty 哨兵, 没有待写改动时
+    /// 零序列化直接返回; 真有改动时才比较内容、原子写入。失败只记日志,
+    /// dirty 标记留在"待写"状态, 下一帧/下次退出再试, 不丢修改也不崩溃。
+    fn persist_prefs_frame_end(&self) {
+        if let Err(e) = self.repo.prefs().store().persist_if_changed() {
+            eprintln!("主偏好帧末落盘失败, 下次重试: {e}");
+        }
+    }
+
     /// 周翻页落定(ScheduleScreen.kt:361 onWeekSettled=changeWeek):
     /// 越界拒绝保持原周; 接受则写穿管线并同步宿主周字段。
     fn apply_week_bump(&mut self, week: i32) {
@@ -1758,6 +1768,14 @@ impl ShellApp {
             second: now.second(),
             millis: now.and_utc().timestamp_subsec_millis(),
         };
+        // 导出读的是 prefs_files 那份独立文档(entries() 命中缓存就不重读盘);
+        // 先把 self.repo.prefs() 当前内存态落盘, 再丢弃 prefs_files 可能
+        // 已缓存的旧 "sleepy_prefs" 文档, 保证导出拿到的是最新设置而不是
+        // 恢复链/迁移链上一次缓存下来的陈旧快照。
+        if let Err(e) = self.repo.prefs().store().persist_if_changed() {
+            eprintln!("导出前落盘主偏好失败: {e}");
+        }
+        self.prefs_files.reload_main();
         let bytes = self.backup_chain.on_export_click(
             &self.repo,
             &self.prefs_files,
@@ -1854,6 +1872,15 @@ impl ShellApp {
             .confirm_import(mode, &mut self.repo, &mut self.prefs_files);
         if result.is_some() {
             let _ = self.prefs_files.persist_all();
+            // 恢复链写的是 prefs_files 里那份独立 JsonFilePrefs 实例, 不经过
+            // self.repo.prefs() 的 put_*, 所以它的 dirty 哨兵不会被点亮——
+            // 这正是我们想要的: 帧末/退出落盘不会拿内存里的旧值把刚恢复的
+            // 内容覆盖回去。但 self.repo.prefs() 的内存态这时仍是恢复前的
+            // 旧值, 重读主文件追上磁盘, 否则这次恢复在 UI 和后续任何一次
+            // 真实改动都不可见/有被覆盖风险。
+            if let Err(e) = self.repo.prefs_mut().store_mut().reload() {
+                eprintln!("备份恢复后重读主偏好失败: {e}");
+            }
             self.reload_data();
         }
     }
@@ -3743,6 +3770,15 @@ impl eframe::App for ShellApp {
             }
         }
         self.paint_import_message(ui, scheme);
+        // 帧末落盘(安卓 edit().apply() 对位): JsonFilePrefs 内部 dirty 哨兵
+        // 挡在序列化之前, 本帧没有任何 set_xxx 时这里是零 IO 的空操作。
+        self.persist_prefs_frame_end();
+    }
+
+    /// eframe 0.38 (wgpu, 无 glow 特性) 契约: 关闭前再兜底落一次盘,
+    /// 覆盖帧末调用被跳过的收尾场景(例如最后一帧未再进 ui())。
+    fn on_exit(&mut self) {
+        self.persist_prefs_frame_end();
     }
 }
 
@@ -8516,6 +8552,105 @@ mod host_backup_wiring {
             max_y - min_y <= 400.0,
             "远端列表跨度须封 400dp(:383 heightIn), 实得 {}",
             max_y - min_y
+        );
+    }
+}
+
+#[cfg(test)]
+mod prefs_frame_persist_fix {
+    //! 本轮修复: 设置改完重启就丢。帧末/退出落盘单点 + 备份恢复链重读,
+    //! 经生产入口 ShellApp::new 真实文件路径验证(对齐 production_constructor_*
+    //! 系列: TestDataDir 给真实数据根目录, 不是 PrefsFiles::in_memory)。
+
+    use super::*;
+
+    /// 改一个开关(更新检查提醒) + 走一次帧末落盘(persist_prefs_frame_end,
+    /// 不经 egui::Ui/eframe::Frame 的无头调用点, 与 ui() 末尾调用同一函数),
+    /// 重开同一路径的主偏好文件应读到新值; 没有改动时再调一次不应改动磁盘内容。
+    #[test]
+    fn frame_end_persist_writes_changed_setting_and_is_noop_when_unchanged() {
+        let data = TestDataDir::new();
+        let store = JsonFilePrefs::open(data.paths().prefs()).expect("主偏好文档");
+        let mut app = ShellApp::new(AppPrefs::new(store), None, Some(data.paths())).unwrap();
+        assert!(
+            app.repo.prefs().is_update_check_enabled(),
+            "默认开启(基线默认值)"
+        );
+        app.repo.prefs_mut().set_update_check_enabled(false);
+        app.persist_prefs_frame_end();
+
+        let reopened = JsonFilePrefs::open(data.paths().prefs()).expect("主偏好文档");
+        let reread = AppPrefs::new(reopened);
+        assert!(
+            !reread.is_update_check_enabled(),
+            "帧末落盘后重开应读到关闭"
+        );
+
+        let mtime_before = std::fs::metadata(data.paths().prefs())
+            .unwrap()
+            .modified()
+            .unwrap();
+        app.persist_prefs_frame_end();
+        let mtime_after = std::fs::metadata(data.paths().prefs())
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(
+            mtime_before, mtime_after,
+            "没有新改动, 再调一次不应重写磁盘"
+        );
+    }
+
+    /// 恢复备份后再走一次帧末落盘: 恢复进来的值不应被 self.repo.prefs() 里
+    /// 恢复前、尚未落盘的脏内存值覆盖回去。构造的正是用户报告里那条链路:
+    /// 改了一个开关但这一帧还没来得及落盘(dirty 还留着旧值), 这时走一次
+    /// 备份恢复, 磁盘与 prefs_files 都已经是恢复后的内容——如果 repo.prefs()
+    /// 的内存态不重读磁盘, 接下来的帧末落盘会拿着那笔没落盘的旧改动把恢复
+    /// 的内容写掉; 重读之后这次落盘该是空操作, 磁盘保持恢复后的值。
+    #[test]
+    fn frame_end_persist_after_restore_keeps_restored_value() {
+        use sleepy_app::host::backup_chain::BackupChain;
+        use sleepy_core::migration::executor::ImportMode;
+
+        let data = TestDataDir::new();
+        let store = JsonFilePrefs::open(data.paths().prefs()).expect("主偏好文档");
+        let mut app = ShellApp::new(AppPrefs::new(store), None, Some(data.paths())).unwrap();
+        // 关闭更新检查, 导出一份"已关闭"的备份。
+        app.repo.prefs_mut().set_update_check_enabled(false);
+        app.persist_prefs_frame_end();
+        let backup =
+            BackupChain::export_complete_backup(&app.repo, &app.prefs_files, 1_700_000_000_000)
+                .expect("导出成功");
+
+        // 又把开关打开, 但这一帧故意不调 persist_prefs_frame_end:
+        // 内存="打开"且 dirty=true, 磁盘仍是导出时的"关闭"。
+        app.repo.prefs_mut().set_update_check_enabled(true);
+
+        // 这时执行一次备份恢复(导入刚才那份"关闭"备份, Overwrite)。
+        app.backup_chain.stage_import_bytes(backup);
+        app.run_backup_import(ImportMode::Overwrite);
+        assert!(
+            !app.repo.prefs().is_update_check_enabled(),
+            "恢复后内存态应等于恢复内容(reload 已追上磁盘), 不是恢复前残留的\"打开\""
+        );
+
+        // 帧末落盘: 没有新改动(reload 清过 dirty), 必须是空操作;
+        // 旧实现会在这里把恢复前那笔没落盘的"打开"写回磁盘, 覆盖掉恢复内容。
+        app.persist_prefs_frame_end();
+        let on_disk = JsonFilePrefs::open(data.paths().prefs()).expect("主偏好文档");
+        assert!(
+            !AppPrefs::new(on_disk).is_update_check_enabled(),
+            "帧末落盘不得用恢复前那笔没落盘的旧改动把恢复的内容覆盖掉"
+        );
+
+        // 恢复之后接着做一次真实改动, 帧末落盘要能把新值写穿, 证明恢复后
+        // repo.prefs() 的内存态与磁盘仍是同一条真相源。
+        app.repo.prefs_mut().set_update_check_enabled(true);
+        app.persist_prefs_frame_end();
+        let after_real_change = JsonFilePrefs::open(data.paths().prefs()).expect("主偏好文档");
+        assert!(
+            AppPrefs::new(after_real_change).is_update_check_enabled(),
+            "恢复后的真实改动必须能正常落盘"
         );
     }
 }
