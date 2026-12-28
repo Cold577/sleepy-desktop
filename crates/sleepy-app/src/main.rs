@@ -415,6 +415,12 @@ struct ShellApp {
     import_target_table_id: i64,
     /// commitPreview(:190-201) 产物: 预览弹窗真源。
     import_preview: Option<sleepy_jw::pipeline::preview::ImportPreview>,
+    /// jw-shsmu-rebase 批: 对位 `JwImportActivity.kt:894-896`/`:969-979`
+    /// ——按日期采集(shsmu)且已绑定第一周的抓取, 原始 jw 课程 + 绑定起点
+    /// 快照, 供确认页「改开学日期即平移」消费; `None` = 非按日期排课或
+    /// 已清空(见 `begin_import_session`/`finish_import_success`/本对话框
+    /// 取消分支)。
+    jw_dated_rebase_state: Option<sleepy_app::screens::import::dated_rebase::JwDatedRebaseState>,
     /// ImportPreviewDialog rememberSaveable(targetTableId) 三态。
     preview_dialog_state: sleepy_app::screens::import::preview_ui::PreviewDialogState,
     /// 修复轮 1 F1 (义务 3): parseHtml 后 effectiveType 语境
@@ -769,6 +775,7 @@ impl ShellApp {
             import_parsed: None,
             import_target_table_id: 0,
             import_preview: None,
+            jw_dated_rebase_state: None,
             preview_dialog_state: sleepy_app::screens::import::preview_ui::PreviewDialogState::new(
                 0,
             ),
@@ -939,6 +946,9 @@ impl ShellApp {
         }));
         self.import_parsed = None;
         self.import_preview = None;
+        // jw-shsmu-rebase 批: 壳重建(义务 4 同口径) = 下一次导入, 原始
+        // 快照随之清空, 避免跨导入残留。
+        self.jw_dated_rebase_state = None;
         // 义务 4: 壳重建 = Activity 重建, remember :207-208/:211 回初值
         // (控制器裁决对位点); statusMsg(:205) 同清。会话单例不重置
         // (resetSession 唯一挂点 JwWebViewLoginScreen.kt:1063, WebView 面待接)。
@@ -4112,6 +4122,16 @@ impl ShellApp {
         self.host.session_mut().select(Tab::Manage);
         self.push_import_entry(false);
         self.import_school = Some(capture.school.clone());
+        // jw-shsmu-rebase 批: 对位 :894-896/:969-979——落在 `push_import_entry`
+        // (经 `begin_import_session`)清空快照之后, 才按本次抓取写入, 否则
+        // 会被同一调用里的壳重建清掉。只有 shsmu 按日期排课且已绑定第一周
+        // 的抓取才有 `dated_origin`, 其余协议/未绑定恒 `None`。
+        self.jw_dated_rebase_state = capture.dated_origin.clone().map(|origin| {
+            sleepy_app::screens::import::dated_rebase::JwDatedRebaseState {
+                origin,
+                courses: capture.courses.clone(),
+            }
+        });
         let target = self.import_target_table_id;
         let outcome = build_import_preview_from_capture(capture);
         self.dispatch_preview_outcome(outcome, target);
@@ -4469,6 +4489,17 @@ impl ShellApp {
                             ui.add(egui::TextEdit::singleline(&mut self.confirmed_table_name));
                             ui.label(resolve_string("import_week_start"));
                             ui.add(egui::TextEdit::singleline(&mut self.confirmed_start_date));
+                            if self.jw_dated_rebase_state.is_some() {
+                                // jw-shsmu-rebase 批: 对位 :894-896——有
+                                // `datedCourseOrigin` 时起始日期输入框下方的
+                                // 平移提示, 小号正文。
+                                styled_label(
+                                    ui,
+                                    &resolve_string("jw_dated_calendar_rebase_hint"),
+                                    TypeToken::BodySmall,
+                                    scheme.on_surface_variant,
+                                );
+                            }
                             if let Some(err) = &self.confirm_error {
                                 styled_label(ui, err, TypeToken::BodySmall, scheme.error);
                             }
@@ -4552,6 +4583,8 @@ impl ShellApp {
             self.handle_new_table_confirm();
         } else if dismiss {
             self.import_preview = None;
+            // jw-shsmu-rebase 批: 取消导入清快照, 避免影响下一次导入。
+            self.jw_dated_rebase_state = None;
         }
     }
 
@@ -5252,6 +5285,33 @@ impl ShellApp {
             self.confirm_error = Some(resolve_string("start_date_format"));
             return;
         }
+        // jw-shsmu-rebase 批: 对位 :969-979——有原始(未平移)快照时先
+        // `rebase`, 出错写 `confirm_error` 不导入、课程不变; 成功则克隆
+        // 出一份带平移后课程的 `preview` 供下面校验与落库消费, 不改
+        // `self.import_preview`(否则改日期再点一次确认会在已经平移过
+        // 的课程上再平移一次)。恒从快照里的原始课程重算, 不从上一次
+        // 平移结果累加。
+        let preview = if let Some(state) = self.jw_dated_rebase_state.as_ref() {
+            match sleepy_app::screens::import::dated_rebase::rebase_dated_courses(
+                &state.courses,
+                &state.origin,
+                &start,
+                preview.target_table_id,
+                sleepy_app::screens::import::preview_chain::DEFAULT_COLOR,
+            ) {
+                Ok(courses) => {
+                    let mut rebased = preview.clone();
+                    rebased.parse_result.courses = courses;
+                    rebased
+                }
+                Err(err) => {
+                    self.confirm_error = Some(err);
+                    return;
+                }
+            }
+        } else {
+            preview
+        };
         let periods = self.repo.get_all_period_tables();
         let tables: Vec<(i64, String)> = periods
             .iter()
@@ -5360,6 +5420,8 @@ impl ShellApp {
         self.import_preview = None;
         self.import_parsed = None;
         self.pending_selection_preview = None;
+        // jw-shsmu-rebase 批: 导入完成清快照, 避免影响下一次导入。
+        self.jw_dated_rebase_state = None;
         self.show_import_message(resolve_string("import_success"));
         self.reload_data();
         self.close_subpage();

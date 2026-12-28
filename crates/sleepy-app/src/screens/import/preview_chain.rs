@@ -17,7 +17,9 @@ use crate::jw_login::capture_bridge::ParsedCapture;
 use crate::screens::import::entry::ImportError;
 
 /// ScheduleParser.parse 默认课色(ScheduleParser.kt:100 默认参数逐字)。
-const DEFAULT_COLOR: &str = "#FF6750A4";
+/// jw-shsmu-rebase 批: 原为私有, 改 `pub` 供 `main.rs` 的确认页平移接线
+/// (`dated_rebase::rebase_dated_courses`)复用同一常量, 不重复字面量。
+pub const DEFAULT_COLOR: &str = "#FF6750A4";
 
 /// buildImportPreview 出口: 解析成功产物 / 统一错误弹窗入参。
 /// ParseResult 无 PartialEq(core 只读), Rejected 分支断言用 rejected()。
