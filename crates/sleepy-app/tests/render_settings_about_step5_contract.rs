@@ -123,7 +123,7 @@ fn source_card_blank_area_not_clickable_but_link_and_icon_are() {
     let ctx = new_ctx();
     let scheme = light_scheme();
     let (shapes, _) = run(&ctx, base_input());
-    let (title, card) = card_for(&shapes, &scheme, "开源地址");
+    let (_title, card) = card_for(&shapes, &scheme, "开源地址");
     // 卡片内边距左上角(前导图标区域, 只画图标不带 Sense::click): 不触发任何动作。
     let blank_action = click(&ctx, pos2(card.rect.min.x + 2.0, card.rect.min.y + 2.0));
     assert_eq!(
@@ -135,9 +135,19 @@ fn source_card_blank_area_not_clickable_but_link_and_icon_are() {
     let link_action = click(&ctx, detail.center());
     assert_eq!(link_action, Some(AboutPageAction::Card("about_source")));
 
-    let icon_pos = pos2(card.rect.max.x - 10.0, title.center().y);
+    // 按钮占 48dp 紧贴内容区右边缘(内边距 20), 按钮中心 = card.rect.max.x - 20 - 24,
+    // 竖向取卡片中心(同作者卡)。
+    let icon_pos = pos2(card.rect.max.x - 20.0 - 24.0, card.rect.center().y);
     let icon_action = click(&ctx, icon_pos);
     assert_eq!(icon_action, Some(AboutPageAction::Card("about_source")));
+
+    // 按钮中心左侧 18 点仍在 48dp 触达区内。
+    let inside_action = click(&ctx, pos2(icon_pos.x - 18.0, icon_pos.y));
+    assert_eq!(
+        inside_action,
+        Some(AboutPageAction::Card("about_source")),
+        "18px left of icon center must still be inside the 48dp hit area"
+    );
 }
 
 #[test]
@@ -149,10 +159,20 @@ fn privacy_card_link_text_and_trailing_icon_report_privacy_key() {
     let link_action = click(&ctx, detail.center());
     assert_eq!(link_action, Some(AboutPageAction::Card("about_privacy")));
 
-    let (title, card) = card_for(&shapes, &scheme, "隐私政策");
-    let icon_pos = pos2(card.rect.max.x - 10.0, title.center().y);
+    let (_title, card) = card_for(&shapes, &scheme, "隐私政策");
+    // 按钮占 48dp 紧贴内容区右边缘(内边距 20), 按钮中心 = card.rect.max.x - 20 - 24,
+    // 竖向取卡片中心(同作者卡)。
+    let icon_pos = pos2(card.rect.max.x - 20.0 - 24.0, card.rect.center().y);
     let icon_action = click(&ctx, icon_pos);
     assert_eq!(icon_action, Some(AboutPageAction::Card("about_privacy")));
+
+    // 按钮中心左侧 18 点仍在 48dp 触达区内。
+    let inside_action = click(&ctx, pos2(icon_pos.x - 18.0, icon_pos.y));
+    assert_eq!(
+        inside_action,
+        Some(AboutPageAction::Card("about_privacy")),
+        "18px left of icon center must still be inside the 48dp hit area"
+    );
 }
 
 // ── 许可卡(经典主题): 内部整行可点 ────────────────────────────────────

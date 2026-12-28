@@ -2347,12 +2347,11 @@ fn about_external_link_card(
 ) -> bool {
     let mut clicked = false;
     info_card(ui, scheme, style, |ui| {
-        let text_w = (ui.available_width()
-            - INFO_CARD_ICON_DP
-            - CONTROL_GAP_DP
-            - CONTROL_GAP_DP
-            - INFO_CARD_TRAILING_ICON_DP)
-            .max(0.0);
+        // 尾部按钮占 48dp(IconButton 最小触达区, 同作者卡/反馈卡/QQ 卡), 文字列
+        // 与按钮列之间无额外间距。
+        let text_w =
+            (ui.available_width() - INFO_CARD_ICON_DP - CONTROL_GAP_DP - INFO_CARD_TRAILING_HIT_DP)
+                .max(0.0);
         let title = styled_wrapped_galley(
             ui,
             title_key,
@@ -2362,7 +2361,7 @@ fn about_external_link_card(
         );
         let detail = about_link_detail_galley(ui, detail_key, scheme.primary, text_w);
         let text_h = title.size().y + DESCRIPTION_GAP_DP + detail.size().y;
-        ui.set_min_height(text_h.max(INFO_CARD_ICON_DP));
+        ui.set_min_height(text_h.max(INFO_CARD_TRAILING_HIT_DP));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             paint_icon_slot(ui, icon, INFO_CARD_ICON_DP, scheme.primary);
@@ -2380,14 +2379,12 @@ fn about_external_link_card(
                 },
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (icon_rect, resp) = ui.allocate_exact_size(
-                    egui::vec2(INFO_CARD_TRAILING_ICON_DP, INFO_CARD_TRAILING_ICON_DP),
-                    egui::Sense::click(),
-                );
-                paint_icon(
-                    ui.painter(),
+                let resp = trailing_icon_button(
+                    ui,
+                    title_key,
                     &crate::render::icons::OPEN_IN_NEW_OUTLINED,
-                    icon_rect,
+                    INFO_CARD_TRAILING_ICON_DP,
+                    INFO_CARD_TRAILING_HIT_DP,
                     scheme.primary,
                 );
                 resp.widget_info(|| {
