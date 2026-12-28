@@ -1708,10 +1708,10 @@ mod tests {
         };
         assert_eq!(result.courses.len(), 1, "单段连续周次应收拢成一条记录");
         let course = &result.courses[0];
-        assert_eq!(course.name, "高等代数B");
+        assert_eq!(course.course_name, "高等代数B");
         assert_eq!(course.day, 2);
         assert_eq!(course.start_node, 3);
-        assert_eq!(course.end_node, 4);
+        assert_eq!(course.end_node(), 4);
         assert_eq!(course.start_week, 1);
         assert_eq!(course.end_week, 10);
     }
