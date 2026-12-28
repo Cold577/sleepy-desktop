@@ -206,6 +206,139 @@ fn json_file_missing_file_opens_empty_and_unknown_fields_tolerated() {
 }
 
 #[test]
+fn persist_if_changed_writes_only_when_dirty_and_content_differs() {
+    // 改一个设置后调用 persist_if_changed, 重新打开文件读到新值。
+    let dir = std::env::temp_dir().join(format!("sleepy-prefs-dirty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sleepy_prefs.json");
+    let mut store = JsonFilePrefs::open(&path).unwrap();
+    assert!(
+        !path.is_file(),
+        "open 不建文件, 对齐 SharedPreferences 惰性语义"
+    );
+
+    // 没有任何改动时调用: 不建文件 (dirty 哨兵挡在序列化之前)。
+    store.persist_if_changed().unwrap();
+    assert!(!path.is_file(), "没有改动不应写文件");
+
+    store.put_bool(KEY_DARK, true);
+    store.persist_if_changed().unwrap();
+    assert!(path.is_file(), "有改动应写文件");
+    let reopened = JsonFilePrefs::open(&path).unwrap();
+    assert!(reopened.get_bool(KEY_DARK, false), "重开应读到新值");
+
+    // 记录写入后的 mtime, 再调用一次(没有新改动): 文件不应被重写。
+    let mtime_before = std::fs::metadata(&path).unwrap().modified().unwrap();
+    store.persist_if_changed().unwrap();
+    let mtime_after = std::fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(mtime_before, mtime_after, "无改动不应重写磁盘");
+
+    // 把同一个值再设一次(dirty 哨兵会点亮, 但序列化后内容与上次写入相同):
+    // persist_if_changed 的内容比较兜底同样不应重写磁盘。
+    store.put_bool(KEY_DARK, true);
+    assert!(store.has_pending_changes(), "put_* 后哨兵应点亮");
+    store.persist_if_changed().unwrap();
+    let mtime_same_value = std::fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(
+        mtime_before, mtime_same_value,
+        "同值改动内容不变, 不应重写磁盘"
+    );
+    assert!(
+        !store.has_pending_changes(),
+        "即便内容相同, 比较后也应清哨兵"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn persist_if_changed_keeps_pending_state_on_write_failure() {
+    // 目录只读(临时文件写不进去)时 persist_if_changed 必须把真实 IO 错误
+    // 透传给调用方, 并保留 dirty/旧内容基线, 不悄悄吞错或假装写成功;
+    // 恢复目录可写后立即重试应当成功, 磁盘内容是重试那次写入的新值
+    // (之前失败那次没有留下半个文件)。仅 Unix 适用(chmod 语义)。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("sleepy-prefs-failwrite-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sleepy_prefs.json");
+        let mut store = JsonFilePrefs::open(&path).unwrap();
+        store.put_bool(KEY_DARK, true);
+        store.persist().unwrap();
+        assert!(store.persist_if_changed().is_ok(), "刚写完应是无改动空操作");
+
+        store.put_string(KEY_DISPLAY_MODE, "grid");
+        assert!(store.has_pending_changes());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let write_result = store.persist_if_changed();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            write_result.is_err(),
+            "只读目录应让临时文件写入失败并透传错误"
+        );
+        assert!(
+            store.has_pending_changes(),
+            "写失败必须保留待写状态, 不能悄悄清掉 dirty"
+        );
+        // 原文件应完好(没有被半截临时文件顶替), 仍是失败前的旧值。
+        let on_disk = JsonFilePrefs::open(&path).unwrap();
+        assert!(on_disk.get_bool(KEY_DARK, false));
+        assert_eq!(on_disk.get_string(KEY_DISPLAY_MODE, "time"), "time");
+
+        // 恢复可写后重试, 成功且磁盘读到最新值。
+        store.persist_if_changed().unwrap();
+        assert!(!store.has_pending_changes());
+        let retried = JsonFilePrefs::open(&path).unwrap();
+        assert_eq!(retried.get_string(KEY_DISPLAY_MODE, "time"), "grid");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[test]
+fn reload_after_external_write_is_not_overwritten_by_stale_memory() {
+    // 对齐 backup_chain 恢复链场景: 外部(另一份 JsonFilePrefs 实例)把新内容
+    // 写到同一主文件路径之后, 旧实例 reload() 追上磁盘; 随后它自己的
+    // persist_if_changed 不应把追上来的新值当成"没有改动"而漏写(这里没有
+    // 新改动, 本就不该写), 更不应该在追上之前就把旧值写回去把恢复的内容
+    // 覆盖掉。
+    let dir = std::env::temp_dir().join(format!("sleepy-prefs-reload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sleepy_prefs.json");
+
+    let mut stale = JsonFilePrefs::open(&path).unwrap();
+    stale.put_string(KEY_DISPLAY_MODE, "old");
+    stale.persist().unwrap();
+
+    // 外部恢复链: 独立实例, 覆盖写入新值。
+    {
+        let mut restorer = JsonFilePrefs::open(&path).unwrap();
+        restorer.put_string(KEY_DISPLAY_MODE, "restored");
+        restorer.persist().unwrap();
+    }
+
+    // stale 实例内存里还是旧值; 在它追上磁盘之前, 一次帧末落盘检查
+    // (没有新 put_*, dirty 为假) 必须是空操作, 不能把 "old" 写回去。
+    assert!(!stale.has_pending_changes());
+    stale.persist_if_changed().unwrap();
+    let after_noop = JsonFilePrefs::open(&path).unwrap();
+    assert_eq!(
+        after_noop.get_string(KEY_DISPLAY_MODE, ""),
+        "restored",
+        "没有新改动时, 帧末落盘不得用内存旧值覆盖外部恢复的内容"
+    );
+
+    // reload 追上磁盘后, 内存值与磁盘一致。
+    stale.reload().unwrap();
+    assert_eq!(stale.get_string(KEY_DISPLAY_MODE, ""), "restored");
+    assert!(!stale.has_pending_changes());
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn json_file_corrupt_document_opens_empty_like_shared_preferences() {
     // 安卓 SharedPreferences 文件损坏时系统回空继续可用, open 不得 Err
     let dir = std::env::temp_dir().join(format!("sleepy-prefs-corrupt-{}", std::process::id()));
