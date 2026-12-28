@@ -23,9 +23,7 @@ use rusqlite::Connection;
 use sleepy_core::conflict::prune_conflict_default_top;
 use sleepy_core::migration::database::{CourseDao, PeriodTableDao, SqliteDaos, TimeTableDao};
 use sleepy_core::model::{Course, CourseColor, PeriodTable, TimeTable};
-use sleepy_core::period_deletion::{
-    delete_period_table_atomically, PeriodTableDeletionOps, PeriodTableDeletionStore,
-};
+use sleepy_core::period_deletion::{delete_period_table_atomically, PeriodTableDeletionStore};
 use sleepy_core::prefs::store::{AppPrefs, PrefsStore};
 use sleepy_core::undo::{UndoManager, UndoSnapshot};
 use sleepy_jw::pipeline::preview::ScheduleImportStore;
@@ -1311,7 +1309,9 @@ impl<S: PrefsStore, F: Fn() -> i64 + Clone> ScheduleImportStore for Repo<S, F> {
 impl<S: PrefsStore, F: Fn() -> i64 + Clone> PeriodTableDeletionStore for Repo<S, F> {
     fn atomic(
         &mut self,
-        block: &mut dyn FnMut(&mut dyn PeriodTableDeletionOps) -> Result<bool, String>,
+        block: &mut dyn FnMut(
+            &mut dyn sleepy_core::period_deletion::PeriodTableDeletionOps,
+        ) -> Result<bool, String>,
     ) -> Result<bool, String> {
         let depth = self.tx_depth + 1;
         let begin = if depth == 1 {
@@ -1340,7 +1340,9 @@ impl<S: PrefsStore, F: Fn() -> i64 + Clone> PeriodTableDeletionStore for Repo<S,
 
 /// PeriodTableDeletionOps 适配: 绑定课表查询复用 getAll+filter(同口径
 /// get_bound_tables), capture_undo 转调 capture_for_undo(事务内可调, 纯读写)。
-impl<S: PrefsStore, F: Fn() -> i64 + Clone> PeriodTableDeletionOps for Repo<S, F> {
+impl<S: PrefsStore, F: Fn() -> i64 + Clone> sleepy_core::period_deletion::PeriodTableDeletionOps
+    for Repo<S, F>
+{
     fn get_period(&mut self, id: i64) -> Result<Option<PeriodTable>, String> {
         Ok(Repo::get_period(self, id))
     }
