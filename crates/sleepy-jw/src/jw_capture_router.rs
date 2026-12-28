@@ -7,10 +7,18 @@
 //! 各校定制协议顺序)、G05-084(:798-843 EAMS5/AHU/正方终判)。顺序即安卓行
 //! 为的一部分, 严禁重排、严禁新增安卓没有的分支。
 //!
-//! 本提交先落 G05-081 骨架: 分享链接、拾光树状 JSON(treewise)、分页、JSON
-//! 三校(sustech/shsmu/ygu/zju_post)、buaa/ustc/fdu、school_api 四校。暂未
-//! 命中分支一律落 `Frame` 兜底占位, G05-083/G05-084 的其余分支在后续提交
-//! 里插在兜底之前, 顺序与安卓一致。
+//! 第一提交落 G05-081 骨架(分享链接、拾光树状 JSON、分页、JSON、
+//! buaa/ustc/fdu、school_api)。本提交接入 G05-083: 拾光通用适配脚本
+//! (sg_asset)与 14 个分校定制单类型分支(wisedu/neu/seu/nuit/kust/
+//! yethan/cqu/cf_new/whut/chaoxing/boya_pp/qz_app/bjtu), 插在上一批与
+//! 末尾 `Frame` 兜底之间, 顺序与安卓逐项对齐。G05-084(classic_eams/
+//! eams5/AHU/正方终判)留给下一提交。
+//!
+//! 已知缺口: sg_asset 分支安卓侧依赖会话态(候选适配器列表 sgAdapters、
+//! 已选适配器 sgAdapterChoice、文档是否已用过 sgDocumentUsed), 这些状态
+//! 桌面仍未落地到本模块可读的纯输入里; 本模块只产出"应走 sg_asset 分
+//! 支"这一判定与其 120s 超时, 具体二次选择/刷新重试提示不在本模块范
+//! 围, 由接线方处理。
 //!
 //! 主程序接线缺口(本批不做, 仅在此注明): crates/sleepy-app/src/host/
 //! jw_fetch_runtime.rs 的 `evaluate_fetch_with_timeout` 目前只接收"已选脚
@@ -29,6 +37,10 @@ pub const DEFAULT_TIMEOUT_MS: i64 = 20_000;
 /// JwPagedSchoolCapture / JwJsonSchoolCapture 命中时, evaluateFetchWithTimeout
 /// 均显式传 65_000L(:626、630), 覆盖默认超时。
 pub const PAGED_OR_JSON_TIMEOUT_MS: i64 = 65_000;
+
+/// SG_ASSET_TIMEOUT_MS(JwWebViewLoginScreen.kt:96): 拾光适配脚本逐周请求
+/// 可达 60s+, 独立于默认超时与分页/JSON 超时。
+pub const SG_ASSET_TIMEOUT_MS: i64 = 120_000;
 
 /// JwTreewiseJsonCapture.scriptFor(:5-7) 命中类型集合, 插入序与安卓
 /// setOf(...) 字面量一致(集合本身无序, 但取值逐字核对)。
@@ -64,6 +76,21 @@ pub enum CaptureRoute {
     Fdu,
     /// JwSchoolApiCapture: sues(独立脚本)/ccibe/cppu/jlu_post(共享模板)。
     SchoolApi,
+    /// type == sg_asset。桌面缺候选适配器等会话态, 见模块顶部说明。
+    SgAsset,
+    Wisedu,
+    Neu,
+    Seu,
+    Nuit,
+    Kust,
+    Yethan,
+    Cqu,
+    CfNew,
+    Whut,
+    Chaoxing,
+    BoyaPp,
+    QzApp,
+    Bjtu,
     /// 本提交暂未实现的其余分支(G05-083/G05-084)一律落在这里兜底; 后续
     /// 提交会把真正命中的分支插在此兜底之前。
     Frame,
@@ -126,6 +153,48 @@ pub fn route(
         }
         if SCHOOL_API_TYPES.contains(&ty) {
             return CaptureRouteDecision::new(SchoolApi, DEFAULT_TIMEOUT_MS);
+        }
+        if ty == "sg_asset" {
+            return CaptureRouteDecision::new(SgAsset, SG_ASSET_TIMEOUT_MS);
+        }
+        if ty == "wisedu" {
+            return CaptureRouteDecision::new(Wisedu, DEFAULT_TIMEOUT_MS);
+        }
+        if ty == "neu" {
+            return CaptureRouteDecision::new(Neu, DEFAULT_TIMEOUT_MS);
+        }
+        if ty == "seu" {
+            return CaptureRouteDecision::new(Seu, DEFAULT_TIMEOUT_MS);
+        }
+        if ty == "nuit" {
+            return CaptureRouteDecision::new(Nuit, DEFAULT_TIMEOUT_MS);
+        }
+        if ty == "kust" {
+            return CaptureRouteDecision::new(Kust, DEFAULT_TIMEOUT_MS);
+        }
+        if ty == "yethan" {
+            return CaptureRouteDecision::new(Yethan, DEFAULT_TIMEOUT_MS);
+        }
+        if ty == "cqu" {
+            return CaptureRouteDecision::new(Cqu, DEFAULT_TIMEOUT_MS);
+        }
+        if ty == "cf_new" {
+            return CaptureRouteDecision::new(CfNew, DEFAULT_TIMEOUT_MS);
+        }
+        if ty == "whut" {
+            return CaptureRouteDecision::new(Whut, DEFAULT_TIMEOUT_MS);
+        }
+        if ty == "chaoxing" {
+            return CaptureRouteDecision::new(Chaoxing, DEFAULT_TIMEOUT_MS);
+        }
+        if ty == "boya_pp" {
+            return CaptureRouteDecision::new(BoyaPp, DEFAULT_TIMEOUT_MS);
+        }
+        if ty == "qz_app" {
+            return CaptureRouteDecision::new(QzApp, DEFAULT_TIMEOUT_MS);
+        }
+        if ty == "bjtu" {
+            return CaptureRouteDecision::new(Bjtu, DEFAULT_TIMEOUT_MS);
         }
     }
     CaptureRouteDecision::new(Frame, DEFAULT_TIMEOUT_MS)
@@ -213,6 +282,40 @@ mod tests {
             assert_eq!(
                 route(Some(ty), "https://x.example", false, ""),
                 d(&CaptureRoute::SchoolApi, DEFAULT_TIMEOUT_MS),
+                "type={ty}",
+            );
+        }
+    }
+
+    #[test]
+    fn sg_asset_uses_120s() {
+        assert_eq!(
+            route(Some("sg_asset"), "https://x.example", false, ""),
+            d(&CaptureRoute::SgAsset, SG_ASSET_TIMEOUT_MS),
+        );
+    }
+
+    #[test]
+    fn dedicated_single_type_branches() {
+        let cases: [(&str, CaptureRoute); 13] = [
+            ("wisedu", CaptureRoute::Wisedu),
+            ("neu", CaptureRoute::Neu),
+            ("seu", CaptureRoute::Seu),
+            ("nuit", CaptureRoute::Nuit),
+            ("kust", CaptureRoute::Kust),
+            ("yethan", CaptureRoute::Yethan),
+            ("cqu", CaptureRoute::Cqu),
+            ("cf_new", CaptureRoute::CfNew),
+            ("whut", CaptureRoute::Whut),
+            ("chaoxing", CaptureRoute::Chaoxing),
+            ("boya_pp", CaptureRoute::BoyaPp),
+            ("qz_app", CaptureRoute::QzApp),
+            ("bjtu", CaptureRoute::Bjtu),
+        ];
+        for (ty, expect) in cases {
+            assert_eq!(
+                route(Some(ty), "https://x.example", false, ""),
+                d(&expect, DEFAULT_TIMEOUT_MS),
                 "type={ty}",
             );
         }
