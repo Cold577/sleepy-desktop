@@ -1,18 +1,19 @@
-//! 冲突课叠层绘制(第 1 步: 只画, 不接点击/折角/徽标)。
+//! 冲突课叠层绘制(第 2 步: 接上切换/详情点击, 不画折角翻片与徽标视觉)。
 //! 聚簇/层序/矩形几何单一真值在 sleepy_core::conflict 与
 //! screens::schedule::conflict(layout_for_with_session); 本文件只做列内
-//! 簇定位换算与画笔落地, 文字复用 pages::paint_course_card_contents。
+//! 簇定位换算、画笔落地与命中矩形产出, 文字复用
+//! pages::paint_course_card_contents, 手势判型归 host 层(main.rs)。
 
 use std::collections::HashMap;
 
 use egui::{Color32, Rect, Stroke};
 
-use sleepy_core::conflict::{conflict_card_rect_frac, conflict_mark_rect_frac};
+use sleepy_core::conflict::{conflict_card_rect_frac, conflict_mark_rect_frac, ConflictVariant};
 use sleepy_core::model::Course;
 
 use crate::screens::schedule::conflict::{
-    assign_lanes, cluster_y_offset_dp, layout_for_with_session, overlay_mark_order, CourseDrawItem,
-    LaidOutCourse,
+    assign_lanes, cluster_y_offset_dp, fold_switch_hit_area, layout_for_with_session,
+    member_to_layer_rep, overlay_mark_order, CourseDrawItem, LaidOutCourse,
 };
 use crate::screens::schedule::grid::GridGeometry;
 use crate::screens::schedule::ScheduleOverrideSession;
@@ -43,15 +44,22 @@ pub enum ConflictHitKind {
     Mark,
 }
 
-/// 冲突命中矩形(ScheduleGridSnapshot::conflict_hits 元素)。
+/// 冲突命中矩形(ScheduleGridSnapshot::conflict_hits 元素, 第 2 步手势
+/// 消费入口): course/layer_rep_id 直带, 手势层不重算聚簇。
 #[derive(Debug, Clone)]
 pub struct ConflictHit {
     pub cluster_key: String,
     pub course_id: i64,
+    /// 命中对应的课程(Card = 自身, Mark = 被隐藏的那门), 供手势层打开
+    /// 详情/浮起/选课次直用, 不必反查课表全量课程。
+    pub course: Course,
     pub kind: ConflictHitKind,
     pub rect: Rect,
     pub layer_count: i32,
     pub layer_index: i32,
+    /// memberToLayerRep(该课所在层的整层代表课 id, 卡 :664/:682/:928):
+    /// 两层簇点击置顶时的目标 id(layerCount>=3 走轮换, 不消费本字段)。
+    pub layer_rep_id: i64,
 }
 
 /// 单列绘制上下文(字段数超过函数形参上限, 用结构体打包避免 clippy
@@ -233,6 +241,23 @@ fn paint_cluster(
     let outer = 2.0 * ctx.env.scale;
     let mut hits = Vec::new();
 
+    // memberToLayerRep(卡 :664): 两层簇点击置顶的目标 id 直带进命中矩形,
+    // 手势层(main.rs)不必反查聚簇。
+    let cluster_courses: Vec<Course> = laid.iter().map(|l| l.course.clone()).collect();
+    let layer_rep_of = member_to_layer_rep(&cluster_courses);
+    let layer_rep_id_of =
+        |course_id: i64| layer_rep_of.get(&course_id).copied().unwrap_or(course_id);
+
+    // foldSwitchHitArea 锚点(卡 :839 cardYOf(topCourse)): fold 命中区贴顶卡
+    // 右上角, 顶卡 y 与 Card 分支同式(span_dp_of(min_start_row, 自身起行)),
+    // 这里只取 y, 不重复走整条 conflict_card_rect_frac。
+    let top_card_y = laid
+        .iter()
+        .find(|l| l.z_rank == 0)
+        .map(|l| pos_span(min_start_row, (l.course.start_node - 1).max(0) as f32))
+        .unwrap_or(0.0);
+    let cluster_content_h = content_span(min_start_row, max_end_row);
+
     for item in &draw_items {
         match item {
             CourseDrawItem::Card(l) => {
@@ -273,6 +298,7 @@ fn paint_cluster(
                 hits.push(ConflictHit {
                     cluster_key: key.to_string(),
                     course_id: l.course.id,
+                    course: l.course.clone(),
                     kind: if is_top {
                         ConflictHitKind::FrontCard
                     } else {
@@ -281,6 +307,7 @@ fn paint_cluster(
                     rect: card_rect,
                     layer_count,
                     layer_index: l.z_rank,
+                    layer_rep_id: layer_rep_id_of(l.course.id),
                 });
             }
             CourseDrawItem::Mark {
@@ -292,36 +319,63 @@ fn paint_cluster(
                 };
                 let start_row = (l.course.start_node - 1).max(0) as f32;
                 let own_rows = l.course.step.max(1) as f32;
-                let mark_frac = conflict_mark_rect_frac(
-                    start_row,
-                    own_rows,
-                    *variant,
-                    ctx.col_w,
-                    ctx.row_h,
-                    ctx.gap_h,
-                    min_start_row,
-                    cluster_h,
-                    top_inset,
-                    Some(&pos_span),
-                    Some(&content_span),
-                );
-                if mark_frac.width <= 0.0 || mark_frac.height <= 0.0 {
+                // FOLD 命中区(卡 :827-840 foldSwitchHitArea): 右上角贴顶卡,
+                // conflict_mark_rect_frac 对 FOLD 恒返回零矩形(第 1 步已确认),
+                // 单独按安卓公式算; STACK/RAIL 仍走该函数(视觉区即命中区)。
+                let mark_rect = if *variant == ConflictVariant::Fold {
+                    let (hit_w, hit_h) =
+                        fold_switch_hit_area(*variant, ctx.col_w, cluster_content_h, cfg.fold_size);
+                    if hit_w <= 0.0 || hit_h <= 0.0 {
+                        None
+                    } else {
+                        let x0 = ctx.col_x + ctx.col_w - hit_w;
+                        let y0 = cluster_top_y + top_card_y;
+                        Some(Rect::from_min_max(
+                            egui::pos2(x0, y0),
+                            egui::pos2(x0 + hit_w, y0 + hit_h),
+                        ))
+                    }
+                } else {
+                    let mark_frac = conflict_mark_rect_frac(
+                        start_row,
+                        own_rows,
+                        *variant,
+                        ctx.col_w,
+                        ctx.row_h,
+                        ctx.gap_h,
+                        min_start_row,
+                        cluster_h,
+                        top_inset,
+                        Some(&pos_span),
+                        Some(&content_span),
+                    );
+                    if mark_frac.width <= 0.0 || mark_frac.height <= 0.0 {
+                        None
+                    } else {
+                        let x0 = ctx.col_x + mark_frac.x;
+                        let y0 = cluster_top_y + mark_frac.y;
+                        Some(Rect::from_min_max(
+                            egui::pos2(x0, y0),
+                            egui::pos2(x0 + mark_frac.width, y0 + mark_frac.height),
+                        ))
+                    }
+                };
+                let Some(mark_rect) = mark_rect else {
                     continue;
+                };
+                // fold 样式下隐藏的卡不画(折角翻片视觉留第 3 步), 但命中区本步保留。
+                if *variant != ConflictVariant::Fold {
+                    paint_hidden_mark(ctx, mark_rect, color_of(&l.course));
                 }
-                let x0 = ctx.col_x + mark_frac.x;
-                let y0 = cluster_top_y + mark_frac.y;
-                let mark_rect = Rect::from_min_max(
-                    egui::pos2(x0, y0),
-                    egui::pos2(x0 + mark_frac.width, y0 + mark_frac.height),
-                );
-                paint_hidden_mark(ctx, mark_rect, color_of(&l.course));
                 hits.push(ConflictHit {
                     cluster_key: key.to_string(),
                     course_id: *hidden_course_id,
+                    course: l.course.clone(),
                     kind: ConflictHitKind::Mark,
                     rect: mark_rect,
                     layer_count,
                     layer_index: l.z_rank,
+                    layer_rep_id: layer_rep_id_of(*hidden_course_id),
                 });
             }
         }

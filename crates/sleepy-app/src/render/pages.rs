@@ -1169,15 +1169,20 @@ pub fn show_schedule_page_dated(
                 cfg,
                 &color_of,
             );
+            // 第 2 步: 手势层(main.rs feed_float_gestures)对前层/后层卡与普通
+            // 单卡走同一套 snapshot.cards 长按浮起判型(安卓同一 onLongClick 回调);
+            // 标记(Mark)不是真卡, 不进 cards, 只进 conflict_hits 供点击/长按分流。
             for hit in &hits {
-                card_hits.push((
-                    courses
-                        .iter()
-                        .find(|c| c.id == hit.course_id)
-                        .cloned()
-                        .unwrap_or_else(|| day_courses[0].clone()),
-                    hit.rect.translate(-rect.left_top().to_vec2()),
-                ));
+                if matches!(
+                    hit.kind,
+                    crate::render::conflict_paint::ConflictHitKind::FrontCard
+                        | crate::render::conflict_paint::ConflictHitKind::BackCard
+                ) {
+                    card_hits.push((
+                        hit.course.clone(),
+                        hit.rect.translate(-rect.left_top().to_vec2()),
+                    ));
+                }
             }
             conflict_hits.extend(hits.into_iter().map(|mut h| {
                 h.rect = h.rect.translate(-rect.left_top().to_vec2());

@@ -1051,6 +1051,12 @@ struct ShellApp {
     /// 空格子长按判型(FloatOccurrence 同判型; 桌面 floatAware 恒真,
     /// B 契约轻点无动作、长按才起选区)。
     quick_add_press: sleepy_app::screens::schedule::QuickAddPressTracker,
+    /// 第 2 步: 冲突标记长按判型(卡 noRippleCombinedClickable 同口径,
+    /// 轻点=切换/长按=选具体课次), 与 quick_add_press 同结构独立计时。
+    conflict_mark_press: sleepy_app::screens::schedule::ConflictMarkPressTracker,
+    /// 第 2 步: 本帧按下命中的后层卡/标记(轻点目标), Tap 效果触发时消费
+    /// (Some = 切换该簇, None = 走原详情打开路径)。
+    pending_conflict_tap: Option<sleepy_app::screens::schedule::ConflictTapTarget>,
     /// 胶囊矩形逐帧登记(窗口逻辑坐标; outside_press 消费判定用,
     /// QuickAddCourse.kt:86 capsuleBounds 对位)。
     quick_add_capsule: Option<egui::Rect>,
@@ -1357,6 +1363,8 @@ impl ShellApp {
             window_was_foreground: true,
             was_on_week_display_tab: true,
             quick_add_press: Default::default(),
+            conflict_mark_press: Default::default(),
+            pending_conflict_tap: None,
             quick_add_capsule: None,
             schedule_session_active: true,
             edit_error: None,
@@ -3664,6 +3672,9 @@ impl eframe::App for ShellApp {
         // 判定驱动同一 CourseFloatState; 落库回调 = course-edit 批 Dropped 分支。
         if !quick_add_consumed {
             self.feed_float_gestures(ui, now);
+            // 第 2 步: 冲突标记独立判型, 与浮起状态机互斥(on_mark 闸),
+            // 顺序对结果无影响, 紧跟浮起喂入保持两套手势入口相邻好读。
+            self.feed_conflict_mark_gestures(ui, now);
             self.feed_quick_add_gestures(ui, now);
         }
 
@@ -4061,7 +4072,16 @@ impl ShellApp {
                     } => {
                         let local = *pos - origin.to_vec2();
                         // 命中判定只在按下拍: 逐卡矩形与 lift 几何同本地域。
-                        let hit = if *pressed {
+                        // 第 2 步(义务 13 命中序「标记优先于被盖住的卡」): 落在
+                        // 标记区的按下整条交给 feed_conflict_mark_gestures 专判
+                        // (标记非真卡, 无浮起几何), 本状态机不接管。
+                        let on_mark = snapshot.conflict_hits.iter().any(|h| {
+                            matches!(
+                                h.kind,
+                                sleepy_app::render::conflict_paint::ConflictHitKind::Mark
+                            ) && h.rect.contains(local)
+                        });
+                        let hit = if *pressed && !on_mark {
                             snapshot.cards.iter().find(|(_, r)| r.contains(local)).map(
                                 |(course, r)| sleepy_app::host::float_gestures::GridCardHit {
                                     course: course.clone(),
@@ -4110,9 +4130,15 @@ impl ShellApp {
             for effect in effects {
                 match effect {
                     sleepy_app::host::float_gestures::GestureEffect::Tap => {
-                        // onTap = 课程详情弹层(基线 onCourseClick →
-                        // :553-560 全表聚簇/时间域/置顶偏好注入)。
-                        if let Some(hit) = self.last_tapped_course.take() {
+                        // 第 2 步(卡 :757-770 switchTap/onPickTop): 后层卡轻点
+                        // 不开详情, 改切换该簇(层数>=3 轮换一步, 否则该层置顶)。
+                        if let Some(target) = self.pending_conflict_tap.take() {
+                            self.last_tapped_course = None;
+                            self.apply_conflict_tap(&target);
+                            ui.ctx().request_repaint();
+                        } else if let Some(hit) = self.last_tapped_course.take() {
+                            // onTap = 课程详情弹层(基线 onCourseClick →
+                            // :553-560 全表聚簇/时间域/置顶偏好注入)。
                             self.open_course_detail(&hit);
                         }
                     }
@@ -4138,16 +4164,171 @@ impl ShellApp {
                 }
             }
         }
-        // 轻点课程暂存: 按下拍命中即记(松手拍无 hit)。
+        // 轻点课程暂存: 按下拍命中即记(松手拍无 hit)。第 2 步: 后层卡
+        // 命中额外记切换目标(义务 13 命中序取最后画的那个), 前层卡/普通
+        // 单卡清空切换目标, 保证 Tap 效果走详情路径(卡 :704-717 顶卡
+        // onClick=onCourseClick, 不经 switchTap)。
         if self.float_state.course.is_none() {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 if ui.input(|i| i.pointer.primary_pressed()) {
                     let local = pos - origin.to_vec2();
-                    if let Some((course, _)) =
+                    let back_hit = snapshot.conflict_hits.iter().rev().find(|h| {
+                        matches!(
+                            h.kind,
+                            sleepy_app::render::conflict_paint::ConflictHitKind::BackCard
+                        ) && h.rect.contains(local)
+                    });
+                    if let Some(h) = back_hit {
+                        self.last_tapped_course = Some(h.course.clone());
+                        self.pending_conflict_tap =
+                            Some(sleepy_app::screens::schedule::ConflictTapTarget {
+                                cluster_key: h.cluster_key.clone(),
+                                course_id: h.course_id,
+                                course: h.course.clone(),
+                                layer_count: h.layer_count,
+                                layer_rep_id: h.layer_rep_id,
+                            });
+                    } else if let Some((course, _)) =
                         snapshot.cards.iter().find(|(_, r)| r.contains(local))
                     {
                         self.last_tapped_course = Some(course.clone());
+                        self.pending_conflict_tap = None;
                     }
+                }
+            }
+        }
+    }
+
+    /// 第 2 步切换出口(卡 :757-770 switchTap/onPickTop 直译): 层数>=3 轮换
+    /// 一步(步数在当前值上加 1), 否则该层整层置顶; 两者都只改会话态,
+    /// 不写偏好(持久化默认置顶另有 radio 入口, 本步不碰)。
+    fn apply_conflict_tap(&mut self, target: &sleepy_app::screens::schedule::ConflictTapTarget) {
+        if target.layer_count >= 3 {
+            let step = self
+                .schedule_override_session
+                .rotation_steps
+                .get(&target.cluster_key)
+                .copied()
+                .unwrap_or(0);
+            self.schedule_override_session
+                .on_rotation_step(&target.cluster_key, step + 1);
+        } else {
+            self.schedule_override_session
+                .set_top_override(&target.cluster_key, Some(target.layer_rep_id));
+        }
+    }
+
+    /// 第 2 步: 冲突标记独立判型(卡 noRippleCombinedClickable 同口径) —
+    /// 轻点=switchTap/onPickTop(与后层卡同规则), 长按=chooseOccurrence
+    /// (选中该课具体课次)。标记非真卡, 不进 CourseFloatState, 独立计时
+    /// 不占用浮起状态机(与 feed_float_gestures 命中互斥, 见 on_mark 闸)。
+    fn feed_conflict_mark_gestures(&mut self, ui: &egui::Ui, now: f64) {
+        if self.float_state.course.is_some() {
+            return;
+        }
+        let Some(snapshot) = self.schedule_snapshot.clone() else {
+            return;
+        };
+        let origin = snapshot.origin;
+        type MarkSample = (
+            egui::Pos2,
+            bool,
+            Option<sleepy_app::screens::schedule::ConflictTapTarget>,
+        );
+        let samples: Vec<MarkSample> = ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        ..
+                    } => {
+                        let local = *pos - origin.to_vec2();
+                        let target = if *pressed {
+                            snapshot
+                                .conflict_hits
+                                .iter()
+                                .rev()
+                                .find(|h| {
+                                    matches!(
+                                        h.kind,
+                                        sleepy_app::render::conflict_paint::ConflictHitKind::Mark
+                                    ) && h.rect.contains(local)
+                                })
+                                .map(|h| sleepy_app::screens::schedule::ConflictTapTarget {
+                                    cluster_key: h.cluster_key.clone(),
+                                    course_id: h.course_id,
+                                    course: h.course.clone(),
+                                    layer_count: h.layer_count,
+                                    layer_rep_id: h.layer_rep_id,
+                                })
+                        } else {
+                            None
+                        };
+                        Some((local, *pressed, target))
+                    }
+                    egui::Event::PointerMoved(pos) => Some((*pos - origin.to_vec2(), true, None)),
+                    _ => None,
+                })
+                .collect()
+        });
+        for (pos, pressed, target) in samples {
+            if let Some((outcome, target)) =
+                self.conflict_mark_press
+                    .on_sample((pos.x, pos.y), now * 1000.0, pressed, target)
+            {
+                self.apply_conflict_mark_outcome(outcome, &target, ui);
+            }
+        }
+        // 长按等待期逐帧续喂(帧粒度计时, 与 quick_add_press 同口径):
+        // 静止不动也要推进超时判定。
+        if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+            if ui.input(|i| i.pointer.primary_down()) {
+                let local = pos - origin.to_vec2();
+                if let Some((outcome, target)) =
+                    self.conflict_mark_press
+                        .on_sample((local.x, local.y), now * 1000.0, true, None)
+                {
+                    self.apply_conflict_mark_outcome(outcome, &target, ui);
+                }
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
+    /// 轻点 = switchTap/onPickTop(复用 apply_conflict_tap), 长按 =
+    /// chooseOccurrence(resolve_long_press_occurrence + 打开单次课编辑,
+    /// 与周视图长按入口 route_seam::week 装配同口径)。
+    fn apply_conflict_mark_outcome(
+        &mut self,
+        outcome: sleepy_app::screens::schedule::ConflictPressOutcome,
+        target: &sleepy_app::screens::schedule::ConflictTapTarget,
+        ui: &egui::Ui,
+    ) {
+        use sleepy_app::screens::schedule::ConflictPressOutcome;
+        match outcome {
+            ConflictPressOutcome::Tap => {
+                self.apply_conflict_tap(target);
+                ui.ctx().request_repaint();
+            }
+            ConflictPressOutcome::LongPress => {
+                let week = self.schedule_week;
+                let Some(table) = self.pipeline.effective_current_table().cloned() else {
+                    return;
+                };
+                if let Some(occ) = route_seam::schedule_page::resolve_long_press_occurrence(
+                    self,
+                    week,
+                    &table,
+                    &target.course,
+                ) {
+                    self.occurrence_editor = Some(
+                        sleepy_app::screens::edit::occurrence_editor::OccurrenceEditor::new(
+                            occ, table, false,
+                        ),
+                    );
                 }
             }
         }
