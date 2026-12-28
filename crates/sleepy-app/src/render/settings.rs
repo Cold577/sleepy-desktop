@@ -1453,7 +1453,7 @@ fn reminder_daily_card(
                         crate::render::time_picker_field::time_field_with_dialog(
                             ui,
                             scheme,
-                            egui::Id::new("daily_today_time"),
+                            egui::Id::unique("reminder_daily_today_time"),
                             &mut choices.today_time,
                             &crate::render::strings::resolve_string("reminder_daily_today_time"),
                             ui.available_width(),
@@ -1487,7 +1487,7 @@ fn reminder_daily_card(
                         crate::render::time_picker_field::time_field_with_dialog(
                             ui,
                             scheme,
-                            egui::Id::new("daily_tomorrow_time"),
+                            egui::Id::unique("reminder_daily_tomorrow_time"),
                             &mut choices.tomorrow_time,
                             &crate::render::strings::resolve_string("reminder_tomorrow_time"),
                             ui.available_width(),

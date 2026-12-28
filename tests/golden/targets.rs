@@ -755,6 +755,33 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                         });
                     }
                 }
+                // B06 增补: 提醒页整页比单栏画布高(每日提醒/上课免打扰/权限与后台
+                // 运行三卡叠加), 单屏截图看不到底部两卡。画布尺寸不变, 只加一个
+                // 滚动到底部的场景核对三卡都能画出 (header_variant 复用既有字段,
+                // "scroll_bottom" 只在 Reminder 路由下被 paint_settings_page_frame 消费)。
+                for theme in &themes {
+                    out.push(GoldenTarget {
+                        id: leak_id(format!(
+                            "component/settings_reminder_scroll_bottom/{}.png",
+                            theme.slug()
+                        )),
+                        family: GoldenFamily::SettingsPage,
+                        theme: *theme,
+                        widget_form: None,
+                        width,
+                        height,
+                        seed: GOLDEN_SEED,
+                        tab: None,
+                        nav_dock: false,
+                        long_names: false,
+                        header_variant: "scroll_bottom",
+                        dropdown_component: None,
+                        picker_component: None,
+                        component_family: None,
+                        component_form: None,
+                        settings_route: Some(SettingsRoute::Reminder),
+                    });
+                }
             }
             "week_page" => {
                 // B06: 周视图整页, variants[] 给出宽度变体 (normal/narrow), narrow 用于核对
@@ -1090,6 +1117,7 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
             target.settings_route.expect("settings route"),
             w,
             h,
+            target.header_variant,
         ),
         GoldenFamily::WeekPage => paint_week_page_frame(ui, &scheme2, dark, w, h),
     });
@@ -1480,6 +1508,7 @@ fn paint_settings_page_frame(
     route: SettingsRoute,
     w: f32,
     h: f32,
+    header_variant: &'static str,
 ) {
     use sleepy_app::screens::mine::settings::layout::SettingsStyle;
     ui.painter()
@@ -1489,7 +1518,16 @@ fn paint_settings_page_frame(
     let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
     ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
         ui.set_clip_rect(area);
-        egui::ScrollArea::vertical().show(ui, |ui| match route {
+        // "scroll_bottom" 只有 Reminder 增补场景使用, 把滚动偏移钉在底部
+        // (f32::MAX 由 egui 按本帧内容高度钉死在最大可滚动位置), 核对三卡
+        // 都在同一次 compose 里画出; 其余场景 header_variant="default" 不受影响。
+        let scroll = egui::ScrollArea::vertical();
+        let scroll = if header_variant == "scroll_bottom" {
+            scroll.vertical_scroll_offset(f32::MAX)
+        } else {
+            scroll
+        };
+        scroll.show(ui, |ui| match route {
             SettingsRoute::General => {
                 use sleepy_app::render::choice_menu::ChoiceSession;
                 let mut session = ChoiceSession::idle();
@@ -1523,6 +1561,7 @@ fn paint_settings_page_frame(
                         fluid_enabled: true,
                         daily_enabled: true,
                         date_rules_enabled: true,
+                        class_dnd_enabled: true,
                     };
                 let mut before = sleepy_app::render::settings::BeforeClassState::new(
                     10,
@@ -1535,6 +1574,43 @@ fn paint_settings_page_frame(
                     makeup_workday: true,
                     ordinary_weekend: true,
                 };
+                // 时间与安卓默认值一致 (AppPrefs.kt: KEY_DAILY_TIME 默认 "07:00",
+                // KEY_TOMORROW_REMINDER_TIME 默认 "22:00")。预览文字不手写, 用生产
+                // 拼装函数 build_daily_preview_text 对固定种子日期(与 scenes.json
+                // clock.date 一致, 2026-12-07/12-08)生成"暂无课程"态文案。
+                let mut daily_choices =
+                    sleepy_app::screens::mine::settings::reminder::DailyReminderChoices {
+                        today_enabled: true,
+                        tomorrow_enabled: true,
+                        today_time: "07:00".into(),
+                        tomorrow_time: "22:00".into(),
+                    };
+                let today_date = chrono::NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid date");
+                let tomorrow_date = today_date.succ_opt().expect("valid date");
+                let today_day = sleepy_app::screens::mine::settings::reminder::ReminderDayPreview {
+                    date: today_date,
+                    courses: Vec::new(),
+                    first_course: None,
+                };
+                let tomorrow_day =
+                    sleepy_app::screens::mine::settings::reminder::ReminderDayPreview {
+                        date: tomorrow_date,
+                        courses: Vec::new(),
+                        first_course: None,
+                    };
+                let today_preview =
+                    sleepy_app::screens::mine::settings::reminder::build_daily_preview_text(
+                        &today_day, "今日",
+                    );
+                let tomorrow_preview =
+                    sleepy_app::screens::mine::settings::reminder::build_daily_preview_text(
+                        &tomorrow_day,
+                        "明日",
+                    );
+                // 权限快照: 桌面生产代码当前给出的那组状态(通知未知,
+                // 精确闹钟/电池优化/小组件绑定三项结构性不适用), 不自造字段值。
+                let reliability =
+                    sleepy_app::screens::mine::settings::reminder::desktop_reliability_snapshot();
                 let _ = sleepy_app::render::settings::show_reminder_page(
                     ui,
                     scheme,
@@ -1543,6 +1619,10 @@ fn paint_settings_page_frame(
                     false,
                     &mut choices,
                     &mut before,
+                    &mut daily_choices,
+                    &today_preview,
+                    &tomorrow_preview,
+                    &reliability,
                 );
             }
             SettingsRoute::Widget => {
