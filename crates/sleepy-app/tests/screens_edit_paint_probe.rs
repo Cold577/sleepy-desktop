@@ -7,7 +7,7 @@
 
 use egui::{Context, Event, Key, Modifiers, PointerButton, RawInput, Shape};
 use sleepy_app::render::edit_paint::{
-    show_course_editor, show_occurrence_editor, OccurrenceEditAction,
+    show_course_editor, show_occurrence_editor, CourseEditAction, OccurrenceEditAction,
 };
 use sleepy_app::screens::edit::course_editor::CourseEditor;
 use sleepy_app::screens::edit::course_occurrence::CourseOccurrence;
@@ -547,5 +547,165 @@ fn course_week_slider_out_of_range_value_not_rewritten_without_drag() {
         (ed.start_week, ed.end_week),
         (20, 25),
         "未拖动时不改写越界原值, 只在摘要/滑杆显示上夹取"
+    );
+}
+
+// ---- 星期/周次色块格与开关行(render/edit_paint.rs 第 2 步) ----
+
+fn course_editor_paint(
+    c: &Context,
+    input: RawInput,
+    ed: &mut CourseEditor,
+    max_week: i32,
+) -> (egui::FullOutput, Vec<CourseEditAction>) {
+    let scheme = light_scheme();
+    let mut actions = Vec::new();
+    let out = c.run_ui(input, |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                actions = show_course_editor(
+                    ui,
+                    &scheme,
+                    ed,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    max_week,
+                    false,
+                );
+            });
+    });
+    (out, actions)
+}
+
+/// 三帧点击(与 `click_text` 同口径: 布局 → 按下 → 抬起), 点文本 `text` 命中的格。
+fn click_course_text(
+    c: &Context,
+    ed: &mut CourseEditor,
+    max_week: i32,
+    text: &str,
+) -> Vec<CourseEditAction> {
+    let base = base_input();
+    let (mut warm, _) = course_editor_paint(c, base.clone(), ed, max_week);
+    warm.textures_delta.clear();
+    let (mut first, _) = course_editor_paint(c, base.clone(), ed, max_week);
+    first.textures_delta.clear();
+    let pos = text_pos(&first, text);
+    let press = RawInput {
+        events: vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+        ],
+        ..base.clone()
+    };
+    let (mut mid, _) = course_editor_paint(c, press, ed, max_week);
+    mid.textures_delta.clear();
+    let release = RawInput {
+        events: vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }],
+        ..base
+    };
+    let (mut out, actions) = course_editor_paint(c, release, ed, max_week);
+    out.textures_delta.clear();
+    actions
+}
+
+#[test]
+fn day_tile_click_toggles_saturday() {
+    let c = ctx();
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    ed.blocks[0].expanded = true;
+    assert!(!ed.blocks[0].days.contains(&6), "初始未选周六");
+    let actions = click_course_text(&c, &mut ed, 16, "周六");
+    assert!(
+        actions.is_empty(),
+        "星期色块格直接改 block.days, 不经动作发射: {actions:?}"
+    );
+    assert!(ed.blocks[0].days.contains(&6), "点周六格应把 6 加入 days");
+}
+
+#[test]
+fn week_tile_click_emits_toggle_week_on_block() {
+    let c = ctx();
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    let id = ed.blocks[0].id;
+    ed.blocks[0].expanded = true;
+    ed.blocks[0].week_type = 3;
+    let actions = click_course_text(&c, &mut ed, 16, "8");
+    assert!(
+        actions.contains(&CourseEditAction::ToggleWeekOnBlock(id, 8)),
+        "点第 8 周格应发 ToggleWeekOnBlock: {actions:?}"
+    );
+}
+
+fn switch_thumb_center(out: &egui::FullOutput) -> egui::Pos2 {
+    out.shapes
+        .iter()
+        .find_map(|cl| match &cl.shape {
+            // 开关拇指: 未选中半径 8(SWITCH_THUMB_UNCHECKED_R_DP), 区别于
+            // 滑杆柄半径 10(range_drag)。
+            Shape::Circle(cs) if (cs.radius - 8.0).abs() < 0.05 => Some(cs.center),
+            _ => None,
+        })
+        .expect("未找到开关拇指圆(半径 8)")
+}
+
+#[test]
+fn switch_click_emits_action_exactly_once() {
+    let c = ctx();
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    // 不展开非常规选项栏: 画面只剩自定义颜色一个开关, 拇指半径 8 唯一。
+    ed.blocks[0].expanded = true;
+    ed.blocks[0].irregular_options_expanded = false;
+    let base = base_input();
+    let (mut warm, _) = course_editor_paint(&c, base.clone(), &mut ed, 16);
+    warm.textures_delta.clear();
+    let (mut first, _) = course_editor_paint(&c, base.clone(), &mut ed, 16);
+    first.textures_delta.clear();
+    let pos = switch_thumb_center(&first);
+    let press = RawInput {
+        events: vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+        ],
+        ..base.clone()
+    };
+    let (mut mid, _) = course_editor_paint(&c, press, &mut ed, 16);
+    mid.textures_delta.clear();
+    let release = RawInput {
+        events: vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }],
+        ..base
+    };
+    let (mut out, actions) = course_editor_paint(&c, release, &mut ed, 16);
+    out.textures_delta.clear();
+    let color_actions: Vec<_> = actions
+        .iter()
+        .filter(|a| matches!(a, CourseEditAction::BlockColorMode(_, _)))
+        .collect();
+    assert_eq!(
+        color_actions.len(),
+        1,
+        "点一次开关只应发一次 BlockColorMode: {actions:?}"
     );
 }

@@ -5,6 +5,7 @@
 
 use egui::{Color32, Ui};
 
+use crate::render::segmented::{show_segmented_at, SegmentOption};
 use crate::render::strings::resolve_string;
 use crate::screens::edit::course_editor::CourseEditor;
 use crate::screens::edit::save_dialogs::Question;
@@ -363,22 +364,27 @@ pub fn show_course_editor(
                     }
                 });
                 if block.expanded {
-                    ui.horizontal(|ui| {
-                        for day in 1..=7 {
+                    let mut day_cells: Vec<Option<(bool, String)>> = (1..=7)
+                        .map(|day| {
                             let selected = block.days.contains(&day);
                             let label = crate::screens::today::model::localized_day(
                                 day,
                                 &crate::screens::today::model::DAY_NAMES,
                             );
-                            if ui.selectable_label(selected, label).clicked() {
-                                if selected {
-                                    block.days.retain(|d| *d != day);
-                                } else {
-                                    block.days.push(day);
-                                }
+                            Some((selected, label))
+                        })
+                        .collect();
+                    day_cells.push(None); // 周一到周四四格, 周五到周日补一个空位凑四格。
+                    for flat in tile_grid(ui, scheme, &day_cells, 4, 8.0, 8.0, 40.0) {
+                        let day = flat as i32 + 1;
+                        if day <= 7 {
+                            if block.days.contains(&day) {
+                                block.days.retain(|d| *d != day);
+                            } else {
+                                block.days.push(day);
                             }
                         }
-                    });
+                    }
                     // ---- 修复轮 1 接线: 逐卡节次双头滑杆(MeetingBlockEditor :1518-1549) ----
                     // 标准卡才渲染滑杆; 非常规节次卡走槽位选择。
                     if !block.is_irregular_node {
@@ -441,17 +447,15 @@ pub fn show_course_editor(
                         actions.push(CourseEditAction::ToggleIrregularOptions(id));
                     }
                     if block.irregular_options_expanded {
-                        ui.horizontal(|ui| {
-                            ui.label(resolve_string("irregular_node_switch"));
-                            let mut node_on = block.is_irregular_node;
-                            if ui.checkbox(&mut node_on, "").changed() {
-                                actions.push(CourseEditAction::ToggleIrregularNode(id, node_on));
-                            }
-                        });
-                        ui.colored_label(
-                            scheme.on_surface_variant,
-                            resolve_string("irregular_node_switch_sub"),
-                        );
+                        if let Some(next) = switch_row(
+                            ui,
+                            scheme,
+                            "irregular_node_switch",
+                            Some("irregular_node_switch_sub"),
+                            block.is_irregular_node,
+                        ) {
+                            actions.push(CourseEditAction::ToggleIrregularNode(id, next));
+                        }
                         if block.is_irregular_node {
                             let candidates = &candidates;
                             if let Some(selected) = candidates
@@ -482,17 +486,15 @@ pub fn show_course_editor(
                                 ));
                             }
                         }
-                        ui.horizontal(|ui| {
-                            ui.label(resolve_string("irregular_time_switch"));
-                            let mut time_on = block.is_irregular_time;
-                            if ui.checkbox(&mut time_on, "").changed() {
-                                actions.push(CourseEditAction::ToggleIrregularTime(id, time_on));
-                            }
-                        });
-                        ui.colored_label(
-                            scheme.on_surface_variant,
-                            resolve_string("irregular_time_switch_sub"),
-                        );
+                        if let Some(next) = switch_row(
+                            ui,
+                            scheme,
+                            "irregular_time_switch",
+                            Some("irregular_time_switch_sub"),
+                            block.is_irregular_time,
+                        ) {
+                            actions.push(CourseEditAction::ToggleIrregularTime(id, next));
+                        }
                         if block.is_irregular_time {
                             ui.horizontal(|ui| {
                                 // B04/G07-011 接线: 起止时间改走 TimePickerField(弹 24h 表盘)。
@@ -552,59 +554,81 @@ pub fn show_course_editor(
                         }
                     }
                     // 单双周 + 按周次 4 态(:1587-1604)。
-                    ui.horizontal(|ui| {
-                        for (ty, key) in [
-                            (0, "week_every"),
-                            (1, "week_odd"),
-                            (2, "week_even"),
-                            (3, "week_custom"),
-                        ] {
-                            if ui
-                                .selectable_label(block.week_type == ty, resolve_string(key))
-                                .clicked()
-                            {
-                                actions.push(CourseEditAction::SetWeekType(id, ty));
+                    let week_type_options = [
+                        (0, "week_every"),
+                        (1, "week_odd"),
+                        (2, "week_even"),
+                        (3, "week_custom"),
+                    ]
+                    .map(|(ty, key)| SegmentOption::new(ty, resolve_string(key)));
+                    if let Some(next) = show_segmented_at(
+                        ui,
+                        scheme,
+                        glass,
+                        ("week_type", id),
+                        &week_type_options,
+                        &block.week_type,
+                        ui.available_width(),
+                        None,
+                        Some(scheme.surface_container_highest),
+                    ) {
+                        actions.push(CourseEditAction::SetWeekType(id, next));
+                    }
+                    if block.week_type == 3 {
+                        styled_label(
+                            ui,
+                            &fill(
+                                "week_pick_summary",
+                                &[&block
+                                    .selected_weeks
+                                    .iter()
+                                    .filter(|w| **w >= 1 && **w <= max_week)
+                                    .count()
+                                    .to_string()],
+                            ),
+                            TypeToken::LabelMedium,
+                            scheme.on_surface_variant,
+                        );
+                        ui.add_space(8.0);
+                        let mut week_cells: Vec<Option<(bool, String)>> = (1..=max_week)
+                            .map(|week| {
+                                let selected = block.selected_weeks.contains(&week);
+                                Some((selected, week.to_string()))
+                            })
+                            .collect();
+                        let remainder = week_cells.len() % 7;
+                        if remainder != 0 {
+                            for _ in 0..(7 - remainder) {
+                                week_cells.push(None);
                             }
                         }
-                    });
-                    if block.week_type == 3 {
-                        ui.label(fill(
-                            "week_pick_summary",
-                            &[&block
-                                .selected_weeks
-                                .iter()
-                                .filter(|w| **w >= 1 && **w <= max_week)
-                                .count()
-                                .to_string()],
-                        ));
-                        ui.horizontal_wrapped(|ui| {
-                            for week in 1..=max_week {
-                                let selected = block.selected_weeks.contains(&week);
-                                if ui.selectable_label(selected, week.to_string()).clicked() {
-                                    actions.push(CourseEditAction::ToggleWeekOnBlock(id, week));
-                                }
+                        for flat in tile_grid(ui, scheme, &week_cells, 7, 6.0, 8.0, 40.0) {
+                            let week = flat as i32 + 1;
+                            if week <= max_week {
+                                actions.push(CourseEditAction::ToggleWeekOnBlock(id, week));
                             }
-                        });
+                        }
                     }
                     field(ui, scheme, "course_teacher", &mut block.teacher);
                     field(ui, scheme, "course_room", &mut block.room);
                     field(ui, scheme, "course_note", &mut block.note);
                     // ---- 每卡颜色三态(ColorSection :2200-2312) ----
-                    ui.horizontal(|ui| {
-                        ui.label(resolve_string("course_color"));
-                        ui.label(resolve_string("color_custom_switch"));
-                        let use_different =
-                            block.color_mode != sleepy_core::model::course_color_mode::GROUP;
-                        let mut diff_on = use_different;
-                        if ui.checkbox(&mut diff_on, "").changed() {
-                            let next = if diff_on {
-                                sleepy_core::model::course_color_mode::AUTO
-                            } else {
-                                sleepy_core::model::course_color_mode::GROUP
-                            };
-                            actions.push(CourseEditAction::BlockColorMode(id, next));
-                        }
-                    });
+                    let use_different =
+                        block.color_mode != sleepy_core::model::course_color_mode::GROUP;
+                    if let Some(next) = switch_row(
+                        ui,
+                        scheme,
+                        "course_color",
+                        Some("color_custom_switch"),
+                        use_different,
+                    ) {
+                        let mode = if next {
+                            sleepy_core::model::course_color_mode::AUTO
+                        } else {
+                            sleepy_core::model::course_color_mode::GROUP
+                        };
+                        actions.push(CourseEditAction::BlockColorMode(id, mode));
+                    }
                     if block.color_mode == sleepy_core::model::course_color_mode::GROUP {
                         ui.label(
                             if crate::theme::course_color::has_custom_color_hex(&source_hex) {
@@ -1112,6 +1136,121 @@ fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32)
     format.color = color;
     let job = egui::text::LayoutJob::single_section(text.to_string(), format);
     ui.add(egui::Label::new(job));
+}
+
+/// 等分色块格(MultiDayPicker/MultiWeekPicker 共用, 安卓 2357-2445): `cells` 按行
+/// 主序排布, `columns` 定每行格数, `None` 画空位占位不可点; 选中 primary 底
+/// on_primary 字, 未选 surface_container_highest 底 on_surface 字, 圆角 Medium,
+/// labelLarge 居中, 整格可点。返回被点击格的扁平下标(调用方按业务含义映射回天/周)。
+fn tile_grid(
+    ui: &mut Ui,
+    scheme: &WakeUpColorScheme,
+    cells: &[Option<(bool, String)>],
+    columns: usize,
+    column_gap: f32,
+    row_gap: f32,
+    cell_height: f32,
+) -> Vec<usize> {
+    let mut clicked = Vec::new();
+    let columns = columns.max(1);
+    let available = ui.available_width();
+    let cell_width = ((available - column_gap * (columns - 1) as f32) / columns as f32).max(1.0);
+    for (row_index, row) in cells.chunks(columns).enumerate() {
+        if row_index > 0 {
+            ui.add_space(row_gap);
+        }
+        ui.horizontal(|ui| {
+            for (col_index, cell) in row.iter().enumerate() {
+                if col_index > 0 {
+                    ui.add_space(column_gap);
+                }
+                let flat = row_index * columns + col_index;
+                match cell {
+                    Some((selected, label)) => {
+                        let (rect, response) = ui.allocate_exact_size(
+                            egui::vec2(cell_width, cell_height),
+                            egui::Sense::click(),
+                        );
+                        if ui.is_rect_visible(rect) {
+                            let (fill_color, text_color) = if *selected {
+                                (scheme.primary, scheme.on_primary)
+                            } else {
+                                (scheme.surface_container_highest, scheme.on_surface)
+                            };
+                            ui.painter().rect_filled(
+                                rect,
+                                corner_radius(ShapeToken::Medium),
+                                fill_color,
+                            );
+                            let mut format = text_format(TypeToken::LabelLarge);
+                            format.color = text_color;
+                            let galley =
+                                ui.painter()
+                                    .layout_job(egui::text::LayoutJob::single_section(
+                                        label.clone(),
+                                        format,
+                                    ));
+                            let pos = rect.center() - galley.size() / 2.0;
+                            ui.painter().galley(pos, galley, text_color);
+                        }
+                        if response.clicked() {
+                            clicked.push(flat);
+                        }
+                    }
+                    None => {
+                        ui.allocate_exact_size(
+                            egui::vec2(cell_width, cell_height),
+                            egui::Sense::hover(),
+                        );
+                    }
+                }
+            }
+        });
+    }
+    clicked
+}
+
+/// 开关行(SwitchRow 共用, 安卓 1407-1440): 左列标签 bodyMedium + 可选副标题
+/// labelSmall on_surface_variant(行距 2), 右边距 12, 右侧 material_switch。
+/// `material_switch` 会直接写本地副本, 本函数按翻转前后值比较决定是否发射,
+/// 避免调用方对同一次点击重复发动作。
+fn switch_row(
+    ui: &mut Ui,
+    scheme: &WakeUpColorScheme,
+    label_key: &str,
+    sub_key: Option<&str>,
+    value: bool,
+) -> Option<bool> {
+    let mut next = value;
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::render::settings::material_switch(ui, scheme, &mut next);
+            ui.add_space(12.0);
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                styled_label(
+                    ui,
+                    &resolve_string(label_key),
+                    TypeToken::BodyMedium,
+                    scheme.on_surface,
+                );
+                if let Some(sub_key) = sub_key {
+                    ui.add_space(2.0);
+                    styled_label(
+                        ui,
+                        &resolve_string(sub_key),
+                        TypeToken::LabelSmall,
+                        scheme.on_surface_variant,
+                    );
+                }
+            });
+        });
+    });
+    if next != value {
+        Some(next)
+    } else {
+        None
+    }
 }
 
 fn field(ui: &mut Ui, scheme: &WakeUpColorScheme, label_key: &str, value: &mut String) {
