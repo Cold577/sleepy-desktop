@@ -64,9 +64,31 @@ pub fn time_field_with_dialog(
     width: f32,
     compact: bool,
 ) -> bool {
+    let open_now = time_picker::paint_time_field(ui, scheme, value, label, width, compact);
+    time_dialog_for_field(ui, scheme, id, value, open_now)
+}
+
+/// 弹窗开合与绘制部分(原 `time_field_with_dialog` 的后半段, 字段本体改由
+/// `open_now` 从外部传入, 不再要求调用点一并画 `paint_time_field` 那种填充
+/// 输入框)。供只想要"点一下开弹窗"而字段本体自己画(如
+/// `settings::reminder_time_row` 的无填充文字行)的调用点复用, 不复刻一份
+/// 弹窗开合状态管理。
+///
+/// - `id`：字段的稳定唯一标识, 与原函数一致语义。
+/// - `open_now`：本帧字段本体是否被点击(调用点自己判定), true 时打开弹窗
+///   并把当前 `value` 带入表盘编辑态, 其余与原逻辑一致。
+///
+/// 返回 true 表示 `value` 在本帧被写回。
+pub fn time_dialog_for_field(
+    ui: &mut Ui,
+    scheme: &WakeUpColorScheme,
+    id: Id,
+    value: &mut String,
+    open_now: bool,
+) -> bool {
     let mut memory: DialogMemory = ui.memory(|m| m.data.get_temp(id)).unwrap_or_default();
 
-    if time_picker::paint_time_field(ui, scheme, value, label, width, compact) {
+    if open_now {
         memory.open = true;
         memory.state = Some(TimePickerState::from_value(value));
     }

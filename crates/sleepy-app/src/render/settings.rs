@@ -31,6 +31,9 @@ use crate::screens::mine::settings::layout::{
     disabled_alpha, group_corner_dp, preference_row_height, preference_row_vertical_padding,
     section_top_pad, SettingsStyle, SECTION_GAP_DP,
 };
+use crate::screens::mine::settings::reminder::{
+    DailyReminderChoices, DateRuleChoices, ReliabilitySnapshot, ReminderGatesSnapshot,
+};
 use crate::theme::mode::alpha;
 use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
@@ -299,6 +302,60 @@ fn styled_wrapped_galley(
     job.wrap =
         egui::text::TextWrapping::from_wrap_mode_and_width(egui::TextWrapMode::Wrap, max_width);
     ui.painter().layout_job(job)
+}
+
+/// styled_wrapped_galley 的 Bold 版, 字阶见 bold_text_format。
+fn styled_bold_wrapped_galley(
+    ui: &egui::Ui,
+    text: &str,
+    token: TypeToken,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut format = bold_text_format(token);
+    format.color = color;
+    let text = crate::render::strings::resolve_string(text);
+    let mut job = egui::text::LayoutJob::single_section(text, format);
+    job.wrap =
+        egui::text::TextWrapping::from_wrap_mode_and_width(egui::TextWrapMode::Wrap, max_width);
+    ui.painter().layout_job(job)
+}
+
+/// 带可选说明的行/卡片头先用(已按可用宽折行量出的)标题、说明 galley 算出文字总高, 行高取
+/// `min_height` 与文字总高两者较大值, 用 allocate_exact_size 一次性分配整行, 再把文字块用
+/// painter 钉在行内纵向居中的位置画出; 返回整行矩形, 供调用方按同一条纵向中线摆放开关
+/// (以及卡片头的前导图标), 对齐安卓 ReminderToggleRow verticalAlignment = CenterVertically
+/// (文字列与开关共用一条中线)。不走 ui.horizontal 里 allocate_ui_with_layout 声明高度 0
+/// 那条路径: egui 的横排把声明高度 0 的子区钉在行纵向中线上, 内容只能往下长, 整体偏下
+/// (settings_toggle_row、reminder_date_rules_card、reminder_daily_card 卡片头原先的
+/// 排版缺陷)。
+fn centered_toggle_text_row(
+    ui: &mut egui::Ui,
+    row_w: f32,
+    min_height: f32,
+    title_galley: std::sync::Arc<egui::Galley>,
+    title_color: Color32,
+    subtitle_galley: Option<std::sync::Arc<egui::Galley>>,
+    subtitle_color: Color32,
+) -> egui::Rect {
+    let text_h = title_galley.size().y
+        + subtitle_galley
+            .as_ref()
+            .map_or(0.0, |g| DESCRIPTION_GAP_DP + g.size().y);
+    let row_h = min_height.max(text_h);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(row_w, row_h), egui::Sense::hover());
+    let mut y = rect.center().y - text_h / 2.0;
+    ui.painter().galley(
+        egui::pos2(rect.left(), y),
+        title_galley.clone(),
+        title_color,
+    );
+    if let Some(sub) = subtitle_galley {
+        y += title_galley.size().y + DESCRIPTION_GAP_DP;
+        ui.painter()
+            .galley(egui::pos2(rect.left(), y), sub, subtitle_color);
+    }
+    rect
 }
 
 /// StatsCard 的 Row 内容(MineScreen.kt:262-286): StatItem、VerticalDivider、StatItem、
@@ -844,6 +901,95 @@ pub fn material_switch(
     response
 }
 
+fn settings_dropdown(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    overlay: &str,
+    session: &mut crate::render::choice_menu::ChoiceSession,
+    title_text: &str,
+    label: &str,
+    options: &[crate::render::choice_menu::ChoiceOption],
+    current: &str,
+) -> Option<String> {
+    use crate::render::choice_menu::{self, ChoiceViewport};
+    let screen = ui.ctx().viewport_rect();
+    let viewport = ChoiceViewport::new(screen.width(), screen.height());
+    let was_open = session.is_open();
+    // 字段本身恒常画在原行序位置(两态都用), 展开态下方各行跟着
+    // 照常绘制, 不再停帧吞没下方内容。
+    let (field_rect, field_response) = if style.is_glasmio() {
+        choice_menu::paint_glass_field(ui, scheme, title_text, label, true, was_open)
+    } else {
+        choice_menu::paint_material_field(ui, scheme, title_text, label, true, was_open)
+    };
+    let mut picked = None;
+    if was_open {
+        let overlay_id = ui.scope_id().with(overlay);
+        let item_ids: Vec<egui::Id> = options
+            .iter()
+            .map(|option| overlay_id.with(("item", option.id.as_str())))
+            .collect();
+        egui::Area::new(overlay_id)
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::Pos2::ZERO)
+            .movable(false)
+            .show(ui.ctx(), |area_ui| {
+                // 全屏透明接收层先画(同层后画的部件判线优先), 借
+                // Foreground 层序盖住下方 Middle 层的全部行; 浮层外部
+                // (含字段本身)的点击都会先落到这层上, 只关菜单、不
+                // 下穿到被盖住的下方行。
+                let catcher = area_ui.interact(
+                    screen,
+                    overlay_id.with("outside_catcher"),
+                    egui::Sense::click(),
+                );
+                let item_rects: Vec<egui::Rect> = if style.is_glasmio() {
+                    let menu_height = choice_menu::glass_menu_estimated_height(options.len())
+                        .min(choice_menu::glass_menu_max_height(viewport));
+                    let menu_rect = choice_menu::glass_menu_rect(field_rect, menu_height, viewport);
+                    choice_menu::paint_glass_menu_with_alpha(
+                        area_ui, scheme, menu_rect, options, current, None, 1.0,
+                    )
+                } else {
+                    let width = choice_menu::material_menu_width(field_rect.width());
+                    let height = choice_menu::material_menu_estimated_height(options.len());
+                    let placement = choice_menu::place_material_menu(
+                        field_rect,
+                        egui::vec2(width, height),
+                        viewport,
+                    );
+                    choice_menu::paint_material_menu(
+                        area_ui,
+                        scheme,
+                        placement.rect,
+                        options,
+                        current,
+                        true,
+                    )
+                };
+                for ((rect, option), item_id) in
+                    item_rects.iter().zip(options.iter()).zip(item_ids.iter())
+                {
+                    let resp = area_ui.interact(*rect, *item_id, egui::Sense::click());
+                    if resp.clicked() {
+                        if let Some(chosen) = session.pick(&option.id, true, options) {
+                            session.finish();
+                            picked = Some(chosen);
+                        }
+                    }
+                }
+                if picked.is_none() && catcher.clicked() {
+                    session.close(None);
+                    session.finish();
+                }
+            });
+    } else if field_response.clicked() {
+        session.open(true, options.len());
+    }
+    picked
+}
+
 /// 通用设置页(GeneralSettingsScreen 消费面): 行序走 general_page_rows 单点。
 /// 撤回三段的选择回传由宿主按 key 路由, 本层只画行与开关。
 /// 语言行(I18N-07/M-156): 接 B05 下拉选择器组件(render::choice_menu), 经典/玻璃
@@ -864,7 +1010,7 @@ pub fn show_general_page(
     high_refresh: &mut bool,
     undo_depth_text: &mut String,
 ) -> Option<&'static str> {
-    use crate::render::choice_menu::{self, ChoiceOption, ChoiceViewport};
+    use crate::render::choice_menu::ChoiceOption;
     use crate::screens::mine::settings::general::{
         language_label, normalize_language_code, LANGUAGE_OPTIONS,
     };
@@ -886,95 +1032,21 @@ pub fn show_general_page(
                 // resolve_string 单点解析(与 show_settings_row 内部 formatted_label
                 // 的解析口径一致), 语言展示名本身已是人读文本不必再解析。
                 let title_text = crate::render::strings::resolve_string(row.key);
-                let screen = ui.ctx().viewport_rect();
-                let viewport = ChoiceViewport::new(screen.width(), screen.height());
-                let was_open = language_menu.is_open();
-                // 字段本身恒常画在原行序位置(两态都用), 展开态下方各行跟着
-                // 照常绘制, 不再停帧吞没下方内容。
-                let (field_rect, field_response) = if style.is_glasmio() {
-                    choice_menu::paint_glass_field(ui, scheme, &title_text, label, true, was_open)
-                } else {
-                    choice_menu::paint_material_field(
-                        ui,
-                        scheme,
-                        &title_text,
-                        label,
-                        true,
-                        was_open,
-                    )
-                };
-                let mut picked_this_frame = false;
-                if was_open {
-                    let overlay_id = ui.scope_id().with("general_language_menu_overlay");
-                    let item_ids: Vec<egui::Id> = options
-                        .iter()
-                        .map(|option| overlay_id.with(("item", option.id.as_str())))
-                        .collect();
-                    egui::Area::new(overlay_id)
-                        .order(egui::Order::Foreground)
-                        .fixed_pos(egui::Pos2::ZERO)
-                        .movable(false)
-                        .show(ui.ctx(), |area_ui| {
-                            // 全屏透明接收层先画(同层后画的部件判线优先), 借
-                            // Foreground 层序盖住下方 Middle 层的全部行; 浮层外部
-                            // (含字段本身)的点击都会先落到这层上, 只关菜单、不
-                            // 下穿到被盖住的下方行。
-                            let catcher = area_ui.interact(
-                                screen,
-                                overlay_id.with("outside_catcher"),
-                                egui::Sense::click(),
-                            );
-                            let item_rects: Vec<egui::Rect> = if style.is_glasmio() {
-                                let menu_height =
-                                    choice_menu::glass_menu_estimated_height(options.len())
-                                        .min(choice_menu::glass_menu_max_height(viewport));
-                                let menu_rect =
-                                    choice_menu::glass_menu_rect(field_rect, menu_height, viewport);
-                                choice_menu::paint_glass_menu_with_alpha(
-                                    area_ui, scheme, menu_rect, &options, current, None, 1.0,
-                                )
-                            } else {
-                                let width = choice_menu::material_menu_width(field_rect.width());
-                                let height =
-                                    choice_menu::material_menu_estimated_height(options.len());
-                                let placement = choice_menu::place_material_menu(
-                                    field_rect,
-                                    egui::vec2(width, height),
-                                    viewport,
-                                );
-                                choice_menu::paint_material_menu(
-                                    area_ui,
-                                    scheme,
-                                    placement.rect,
-                                    &options,
-                                    current,
-                                    true,
-                                )
-                            };
-                            for ((rect, option), item_id) in
-                                item_rects.iter().zip(options.iter()).zip(item_ids.iter())
-                            {
-                                let resp = area_ui.interact(*rect, *item_id, egui::Sense::click());
-                                if resp.clicked() {
-                                    if let Some(chosen) =
-                                        language_menu.pick(&option.id, true, &options)
-                                    {
-                                        language_menu.finish();
-                                        picked_this_frame = true;
-                                        let resolved = normalize_language_code(&chosen);
-                                        if resolved != current {
-                                            selected_language = Some(resolved);
-                                        }
-                                    }
-                                }
-                            }
-                            if !picked_this_frame && catcher.clicked() {
-                                language_menu.close(None);
-                                language_menu.finish();
-                            }
-                        });
-                } else if field_response.clicked() {
-                    language_menu.open(true, options.len());
+                if let Some(chosen) = settings_dropdown(
+                    ui,
+                    scheme,
+                    style,
+                    "general_language_menu_overlay",
+                    language_menu,
+                    &title_text,
+                    label,
+                    &options,
+                    current,
+                ) {
+                    let resolved = normalize_language_code(&chosen);
+                    if resolved != current {
+                        selected_language = Some(resolved);
+                    }
                 }
             }
             "settings_high_refresh" => {
@@ -1107,23 +1179,35 @@ fn settings_toggle_row(
 ) {
     let has_sub = subtitle.is_some();
     ui.horizontal(|ui| {
-        ui.set_min_height(list_row_min_height(style, has_sub));
+        ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
         let text_w = (ui.available_width() - SWITCH_TRACK_W_DP - CONTROL_GAP_DP).max(0.0);
+        let title_galley =
+            styled_wrapped_galley(ui, title, TypeToken::BodyMedium, scheme.on_surface, text_w);
+        let subtitle_galley = subtitle.map(|sub| {
+            styled_wrapped_galley(
+                ui,
+                sub,
+                TypeToken::BodySmall,
+                scheme.on_surface_variant,
+                text_w,
+            )
+        });
+        let row_rect = centered_toggle_text_row(
+            ui,
+            text_w,
+            list_row_min_height(style, has_sub),
+            title_galley,
+            scheme.on_surface,
+            subtitle_galley,
+            scheme.on_surface_variant,
+        );
         ui.allocate_ui_with_layout(
-            egui::vec2(text_w, 0.0),
-            egui::Layout::top_down(egui::Align::Min),
+            egui::vec2(SWITCH_TRACK_W_DP, row_rect.height()),
+            egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.set_width(text_w);
-                ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
-                styled_label(ui, title, TypeToken::BodyMedium, scheme.on_surface);
-                if let Some(sub) = subtitle {
-                    styled_label(ui, sub, TypeToken::BodySmall, scheme.on_surface_variant);
-                }
+                material_switch(ui, scheme, value);
             },
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            material_switch(ui, scheme, value);
-        });
     });
 }
 
@@ -1216,21 +1300,563 @@ fn reminder_master_card(
         });
 }
 
+/// 按日期设置提醒卡内分隔线(ReminderScreen.kt SubDivider :1500-1506): classic 用
+/// outline@hairline 整宽横线, glasmio 直接不画(:1502 早退)。
+fn reminder_sub_divider(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, style: SettingsStyle) {
+    if style.is_glasmio() {
+        return;
+    }
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        0.0,
+        crate::render::theme::with_alpha(scheme.outline, alpha::HAIRLINE),
+    );
+}
+
+/// ReminderToggleRow 的经典行上下各留 8 dp，玻璃样式允许点击整行。
+fn reminder_choice_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    key: &str,
+    value: &mut bool,
+) {
+    let glass = style.is_glasmio();
+    let height = if glass {
+        list_row_min_height(style, false)
+    } else {
+        SWITCH_TRACK_H_DP + 16.0
+    };
+    let row = ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_height(height);
+            ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
+            let width = (ui.available_width() - SWITCH_TRACK_W_DP - CONTROL_GAP_DP).max(0.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, height),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(width);
+                    styled_label(ui, key, TypeToken::BodyMedium, scheme.on_surface);
+                },
+            );
+            material_switch(ui, scheme, value)
+        },
+    );
+    if glass && row.response.interact(egui::Sense::click()).clicked() && !row.inner.clicked() {
+        *value = !*value;
+    }
+}
+
+/// ReminderScreen.kt 1087–1190。总开关在本帧决定下方内容。
+fn reminder_date_rules_card(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    enabled: &mut bool,
+    choices: &mut DateRuleChoices,
+) -> bool {
+    use crate::screens::mine::settings::reminder::date_rules_card_rows;
+    let outer_w = ui.available_width();
+    let mut advanced_clicked = false;
+    egui::Frame::new()
+        .fill(scheme.surface_container)
+        .corner_radius(egui::CornerRadius::same(REMINDER_CARD_RADIUS_DP))
+        .inner_margin(egui::Margin::same(REMINDER_CARD_PADDING_DP))
+        .show(ui, |ui| {
+            ui.set_width(outer_w - 2.0 * f32::from(REMINDER_CARD_PADDING_DP));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
+                let width = (ui.available_width() - SWITCH_TRACK_W_DP - CONTROL_GAP_DP).max(0.0);
+                let title_galley = if style.is_glasmio() {
+                    styled_wrapped_galley(
+                        ui,
+                        "reminder_date_rules_title",
+                        TypeToken::LabelLarge,
+                        scheme.on_surface,
+                        width,
+                    )
+                } else {
+                    styled_bold_wrapped_galley(
+                        ui,
+                        "reminder_date_rules_title",
+                        TypeToken::TitleSmall,
+                        scheme.on_surface,
+                        width,
+                    )
+                };
+                let subtitle_galley = styled_wrapped_galley(
+                    ui,
+                    "reminder_date_rules_subtitle",
+                    TypeToken::BodySmall,
+                    scheme.on_surface_variant,
+                    width,
+                );
+                let row_rect = centered_toggle_text_row(
+                    ui,
+                    width,
+                    list_row_min_height(style, false) - 8.0,
+                    title_galley,
+                    scheme.on_surface,
+                    Some(subtitle_galley),
+                    scheme.on_surface_variant,
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(SWITCH_TRACK_W_DP, row_rect.height()),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        material_switch(ui, scheme, enabled);
+                    },
+                );
+            });
+            ui.add_space(4.0);
+            for row in date_rules_card_rows(*enabled).into_iter().skip(1) {
+                match row.key {
+                    "reminder_date_rules_inactive" => {
+                        ui.add_space(4.0);
+                        styled_label(ui, row.key, TypeToken::BodySmall, scheme.on_surface_variant);
+                        ui.add_space(4.0);
+                    }
+                    "reminder_date_rules_advanced_subtitle" => {
+                        reminder_sub_divider(ui, scheme, style);
+                        egui::Frame::new().inner_margin(4).show(ui, |ui| {
+                            styled_label(
+                                ui,
+                                row.key,
+                                TypeToken::BodySmall,
+                                scheme.on_surface_variant,
+                            );
+                        });
+                    }
+                    "reminder_date_rules_public_holiday" => {
+                        reminder_choice_row(ui, scheme, style, row.key, &mut choices.public_holiday)
+                    }
+                    "reminder_date_rules_transfer_holiday" => reminder_choice_row(
+                        ui,
+                        scheme,
+                        style,
+                        row.key,
+                        &mut choices.transfer_holiday,
+                    ),
+                    "reminder_date_rules_makeup_workday" => {
+                        reminder_choice_row(ui, scheme, style, row.key, &mut choices.makeup_workday)
+                    }
+                    "reminder_date_rules_ordinary_weekend" => reminder_choice_row(
+                        ui,
+                        scheme,
+                        style,
+                        row.key,
+                        &mut choices.ordinary_weekend,
+                    ),
+                    "reminder_date_rules_advanced_button" => {
+                        ui.add_space(4.0);
+                        advanced_clicked = tonal_action_button(ui, scheme, row.key);
+                    }
+                    _ => {}
+                }
+            }
+        });
+    advanced_clicked
+}
+
+/// 每日提醒卡时间行(ReminderTimeRow, ReminderScreen.kt:1347-1365, 经典分支
+/// :1358-1374; glasmio 分支 :1349-1357 复用 SettingsListRow, 不在本函数范围内,
+/// 调用点目前只有经典态)。安卓是 `Row` + `Arrangement.spacedBy(controlGap)`:
+/// 左侧标签 `weight(1f)` 占满剩余宽度, 右侧时间定宽贴右; 整行
+/// `noRippleGlassClickable` 可点, 上下各留 12dp, 没有填充底色、没有描边、
+/// 没有悬停底色——与旧的 `time_picker::paint_time_field`(填充输入框样式,
+/// `TimePickerField`:519-614, 安卓侧用在新建/编辑场景, 不是这里)不同。
+/// 标签 `BodyMedium`/`on_surface`, 时间 `BodyLarge` 中等字重/`primary` 色,
+/// 两者水平间距 `CONTROL_GAP_DP`、垂直居中。`value` 是数据面原始时间文本,
+/// 不经 `resolve_string`; `label` 是资源键。返回本帧是否被点击, 供调用点
+/// 把"是否打开弹窗"这件事独立决定(弹窗绘制已抽到
+/// `time_picker_field::time_dialog_for_field`, 字段本体与弹窗开合解耦)。
+fn reminder_time_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    value: &str,
+    label: &str,
+) -> bool {
+    let width = ui.available_width();
+    let label_format = text_format(TypeToken::BodyMedium);
+    let mut time_format = text_format(TypeToken::BodyLarge);
+    time_format.font_id.family = crate::theme::fonts::medium_family();
+
+    let label_text = crate::render::strings::resolve_string(label);
+    let label_galley =
+        ui.painter()
+            .layout_no_wrap(label_text, label_format.font_id.clone(), scheme.on_surface);
+    let time_galley = ui.painter().layout_no_wrap(
+        value.to_string(),
+        time_format.font_id.clone(),
+        scheme.primary,
+    );
+
+    let content_h = label_galley.size().y.max(time_galley.size().y);
+    let row_h = content_h + 24.0; // 上 12 + 下 12 (ReminderTimeRow padding(vertical = 12.dp))
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::click());
+
+    let painter = ui.painter();
+    painter.galley(
+        egui::pos2(rect.left(), rect.center().y - label_galley.size().y / 2.0),
+        label_galley,
+        scheme.on_surface,
+    );
+    painter.galley(
+        egui::pos2(
+            rect.right() - time_galley.size().x,
+            rect.center().y - time_galley.size().y / 2.0,
+        ),
+        time_galley,
+        scheme.primary,
+    );
+
+    response.clicked()
+}
+
+/// ReminderScreen.kt 1003–1084。总开关(Icons.Outlined.AccessTime)决定下方内容;
+/// 子开关各自门控自己的时间行, 不受对方影响(:1035-1072 today/tomorrow 并列独立)。
+fn reminder_daily_card(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    enabled: &mut bool,
+    choices: &mut DailyReminderChoices,
+    today_preview: &str,
+    tomorrow_preview: &str,
+) {
+    use crate::screens::mine::settings::reminder::daily_card_rows;
+    let outer_w = ui.available_width();
+    egui::Frame::new()
+        .fill(scheme.surface_container)
+        .corner_radius(egui::CornerRadius::same(REMINDER_CARD_RADIUS_DP))
+        .inner_margin(egui::Margin::same(REMINDER_CARD_PADDING_DP))
+        .show(ui, |ui| {
+            ui.set_width(outer_w - 2.0 * f32::from(REMINDER_CARD_PADDING_DP));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
+                let (icon, _) = ui.allocate_exact_size(
+                    egui::Vec2::splat(REMINDER_ICON_BOX_DP),
+                    egui::Sense::hover(),
+                );
+                let width = (ui.available_width() - SWITCH_TRACK_W_DP - CONTROL_GAP_DP).max(0.0);
+                let title_galley = styled_bold_wrapped_galley(
+                    ui,
+                    "reminder_daily",
+                    TypeToken::TitleSmall,
+                    scheme.on_surface,
+                    width,
+                );
+                let subtitle_galley = styled_wrapped_galley(
+                    ui,
+                    "reminder_daily_sub",
+                    TypeToken::BodySmall,
+                    scheme.on_surface_variant,
+                    width,
+                );
+                let row_rect = centered_toggle_text_row(
+                    ui,
+                    width,
+                    list_row_min_height(style, true) - 8.0,
+                    title_galley,
+                    scheme.on_surface,
+                    Some(subtitle_galley),
+                    scheme.on_surface_variant,
+                );
+                let center = egui::pos2(icon.center().x, row_rect.center().y);
+                ui.painter().rect_filled(
+                    egui::Rect::from_center_size(center, icon.size()),
+                    REMINDER_ICON_BOX_RADIUS_DP,
+                    scheme.primary_container,
+                );
+                paint_icon(
+                    ui.painter(),
+                    &crate::render::icons::ACCESS_TIME_OUTLINED,
+                    egui::Rect::from_center_size(center, egui::Vec2::splat(REMINDER_ICON_DP)),
+                    scheme.on_primary_container,
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(SWITCH_TRACK_W_DP, row_rect.height()),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        material_switch(ui, scheme, enabled);
+                    },
+                );
+            });
+            ui.add_space(4.0);
+            for row in daily_card_rows(*enabled).into_iter().skip(1) {
+                match row.key {
+                    "reminder_daily_today_toggle" => {
+                        reminder_sub_divider(ui, scheme, style);
+                        ui.add_space(8.0);
+                        settings_toggle_row(
+                            ui,
+                            scheme,
+                            style,
+                            "reminder_daily_today_toggle",
+                            Some("reminder_daily_today_toggle_sub"),
+                            &mut choices.today_enabled,
+                        );
+                        ui.add_space(8.0);
+                    }
+                    "reminder_daily_today_time" => {
+                        let id = egui::Id::unique("reminder_daily_today_time");
+                        let clicked = reminder_time_row(
+                            ui,
+                            scheme,
+                            &choices.today_time,
+                            "reminder_daily_time_label",
+                        );
+                        crate::render::time_picker_field::time_dialog_for_field(
+                            ui,
+                            scheme,
+                            id,
+                            &mut choices.today_time,
+                            clicked,
+                        );
+                        ui.add_space(4.0);
+                    }
+                    "reminder_daily_today_preview" => {
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin {
+                                left: 4,
+                                right: 4,
+                                top: 4,
+                                bottom: 8,
+                            })
+                            .show(ui, |ui| {
+                                styled_label(
+                                    ui,
+                                    today_preview,
+                                    TypeToken::BodySmall,
+                                    scheme.on_surface_variant,
+                                );
+                            });
+                    }
+                    "reminder_tomorrow_toggle" => {
+                        reminder_sub_divider(ui, scheme, style);
+                        ui.add_space(8.0);
+                        settings_toggle_row(
+                            ui,
+                            scheme,
+                            style,
+                            "reminder_tomorrow_toggle",
+                            Some("reminder_tomorrow_toggle_sub"),
+                            &mut choices.tomorrow_enabled,
+                        );
+                        ui.add_space(8.0);
+                    }
+                    "reminder_tomorrow_time" => {
+                        let id = egui::Id::unique("reminder_daily_tomorrow_time");
+                        let clicked = reminder_time_row(
+                            ui,
+                            scheme,
+                            &choices.tomorrow_time,
+                            "reminder_tomorrow_time_label",
+                        );
+                        crate::render::time_picker_field::time_dialog_for_field(
+                            ui,
+                            scheme,
+                            id,
+                            &mut choices.tomorrow_time,
+                            clicked,
+                        );
+                        ui.add_space(4.0);
+                    }
+                    "reminder_tomorrow_preview" => {
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin {
+                                left: 4,
+                                right: 4,
+                                top: 4,
+                                bottom: 8,
+                            })
+                            .show(ui, |ui| {
+                                styled_label(
+                                    ui,
+                                    tomorrow_preview,
+                                    TypeToken::BodySmall,
+                                    scheme.on_surface_variant,
+                                );
+                            });
+                    }
+                    _ => {}
+                }
+            }
+        });
+}
+
+mod before_class;
+pub use before_class::BeforeClassState;
+
+/// 上课免打扰卡(ReminderScreen.kt:1192-1217): 单层 ReminderCard 包一行
+/// ReminderToggleRow, 无前导图标盒。桌面没有系统勿扰授权页(:1199-1215 安卓需
+/// NotificationManager 策略访问才能开), 开关直接写真实设置, 只影响本应用
+/// 通知静音(desktop::reminder_runtime::dnd_runtime::should_suppress_now 消费
+/// 同一个 class_dnd_enabled key)。
+fn reminder_class_dnd_card(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    enabled: &mut bool,
+) {
+    let outer_w = ui.available_width();
+    egui::Frame::new()
+        .fill(scheme.surface_container)
+        .corner_radius(egui::CornerRadius::same(REMINDER_CARD_RADIUS_DP))
+        .inner_margin(egui::Margin::same(REMINDER_CARD_PADDING_DP))
+        .show(ui, |ui| {
+            ui.set_width(outer_w - 2.0 * f32::from(REMINDER_CARD_PADDING_DP));
+            settings_toggle_row(
+                ui,
+                scheme,
+                style,
+                "reminder_class_dnd_title",
+                Some("reminder_class_dnd_sub"),
+                enabled,
+            );
+        });
+}
+
+/// 权限与后台运行卡(ReminderReliabilityCard :1509-1562)。标题 + 四项状态行;
+/// 桌面没有可跳转的系统设置页(NotificationManager/exact alarm/电池优化/
+/// 小组件均无对等入口), 不复刻安卓"未满足可点跳设置"的高亮/点击态, 全部
+/// onSurfaceVariant 纯文本——四项里哪些真能探测、哪些结构性不适用,
+/// 由 desktop_reliability_snapshot 如实给出, 本函数只负责照着画。
+/// 卡片最下面再加一行桌面平台特有的运行时说明(`reminder_desktop_runtime_note`):
+/// 安卓侧没有这一行, 因为安卓的提醒走系统 AlarmManager/WorkManager, 进程被杀后
+/// 系统仍能在到点时唤起接收者 (`CourseNotificationScheduler`/`BeforeClassNotifyReceiver`
+/// 对位的闹钟是系统持有, 不随应用进程存亡); 桌面没有这类系统级闹钟服务, 提醒完全
+/// 靠应用自己的 `SchedulerLoop::tick` 定时轮询驱动 (desktop/reminder_runtime/
+/// scheduler_loop.rs), 应用进程整个退出后轮询器随之停止、不存在。已核实
+/// `SchedulerLoop::tick` 懒初始化(`recalc_due_targets`, scheduler_loop.rs:285-291)
+/// 在下次启动时只是"按当前时刻重新武装下一次触发", 不读取、也不存在任何跨进程
+/// 持久化的"上次已错过的触发点"状态；课前精确闹钟那条链路同理, `resync_before_class`
+/// 的 `collect_table_slots` 本就把已经过去的课前槽位直接丢弃、不排闹钟
+/// (persistence.rs:13-14/28-29 注释), 重启后也不会倒查过去补发。因此完全退出期间
+/// 到点的提醒(每日/明日摘要、课前提醒)在下次启动后都不会被补发, 用户看不到这个
+/// 限制, 这行文字把它写明。
+/// 精确闹钟/电池两行(ReminderReliabilityCard:1522-1548
+/// `heightIn(min = 44.dp).padding(vertical = 8.dp)`): 整行最小高度 44, 文字垂直
+/// 居中(内容+16 超过 44 时按内容撑高, 否则固定 44), BodySmall、on_surface_variant。
+/// 桌面 reliability 快照只读给出纯文本, 不复刻点击态/高亮(既有先例), 这里只负责
+/// 高度几何, 以保证相邻两行文字中心间距恰为 44。
+fn reminder_reliability_min_height_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, text: &str) {
+    let width = ui.available_width();
+    let galley = styled_wrapped_galley(
+        ui,
+        text,
+        TypeToken::BodySmall,
+        scheme.on_surface_variant,
+        width,
+    );
+    let row_h = (galley.size().y + 16.0).max(44.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::hover());
+    // SettingsCards.kt:1527-1553: 行高至少 44、内边距上下各 8, 文字从行顶 8 处起排,
+    // 不随行高(44 下限)居中。
+    ui.painter().galley(
+        egui::pos2(rect.left(), rect.top() + 8.0),
+        galley,
+        scheme.on_surface_variant,
+    );
+}
+
+fn reminder_permissions_card(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    snapshot: &ReliabilitySnapshot,
+) {
+    use crate::render::strings::resolve_string;
+    let outer_w = ui.available_width();
+    // :1521-1559 逐项模板带 %1$s(状态词), 与 school_select/manage 同一套
+    // replacen 单点, 不另写格式化; 数据面纯文本透传给 styled_label(未知键原样返回)。
+    let status_line =
+        |template_key: &str,
+         status: crate::screens::mine::settings::reminder::ReliabilityStatus| {
+            resolve_string(template_key).replacen("%1$s", &resolve_string(status.string_key()), 1)
+        };
+    egui::Frame::new()
+        .fill(scheme.surface_container)
+        .corner_radius(egui::CornerRadius::same(REMINDER_CARD_RADIUS_DP))
+        .inner_margin(egui::Margin::same(REMINDER_CARD_PADDING_DP))
+        .show(ui, |ui| {
+            ui.set_width(outer_w - 2.0 * f32::from(REMINDER_CARD_PADDING_DP));
+            // ReminderReliabilityCard 整卡是裸 Column, 无 verticalArrangement.spacedBy,
+            // 行间无额外间距(:1515-1561)。
+            ui.spacing_mut().item_spacing.y = 0.0;
+            styled_bold_label(
+                ui,
+                "settings_reminder_permissions",
+                TypeToken::TitleSmall,
+                scheme.on_surface,
+            );
+            styled_label(
+                ui,
+                &status_line("reminder_reliability_notification", snapshot.notification),
+                TypeToken::BodySmall,
+                scheme.on_surface_variant,
+            );
+            reminder_reliability_min_height_row(
+                ui,
+                scheme,
+                &status_line("reminder_reliability_exact_alarm", snapshot.exact_alarm),
+            );
+            reminder_reliability_min_height_row(
+                ui,
+                scheme,
+                &status_line("reminder_reliability_battery", snapshot.battery),
+            );
+            styled_label(
+                ui,
+                &status_line("reminder_reliability_widget", snapshot.widget),
+                TypeToken::BodySmall,
+                scheme.on_surface_variant,
+            );
+            styled_label(
+                ui,
+                "settings_reminder_widget_optional",
+                TypeToken::BodySmall,
+                scheme.on_surface_variant,
+            );
+            reminder_sub_divider(ui, scheme, style);
+            styled_label(
+                ui,
+                &resolve_string("reminder_desktop_runtime_note"),
+                TypeToken::BodySmall,
+                scheme.on_surface_variant,
+            );
+        });
+}
+
 /// 提醒页行序消费(reminder_page_rows 单点): 卡片标题按 key 画, 开关状态回传宿主。
 pub fn show_reminder_page(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     style: SettingsStyle,
-    gates: &crate::screens::mine::settings::reminder::ReminderGatesSnapshot,
+    gates: &mut ReminderGatesSnapshot,
     attention: bool,
-    master: &mut bool,
+    choices: &mut DateRuleChoices,
+    before: &mut BeforeClassState,
+    daily_choices: &mut DailyReminderChoices,
+    today_preview: &str,
+    tomorrow_preview: &str,
+    reliability: &ReliabilitySnapshot,
 ) -> Option<&'static str> {
     use crate::screens::mine::settings::reminder::{reminder_page_rows, ReminderPageRowKind};
     let mut clicked_key = None;
     for row in reminder_page_rows(gates, attention) {
         match row.kind {
             ReminderPageRowKind::MasterCard => {
-                reminder_master_card(ui, scheme, row.key, master);
+                reminder_master_card(ui, scheme, row.key, &mut gates.master_enabled);
                 ui.add_space(REMINDER_CARD_GAP_DP);
             }
             ReminderPageRowKind::AttentionBanner => {
@@ -1253,7 +1879,45 @@ pub fn show_reminder_page(
                     clicked_key = Some(row.key);
                 }
             }
-            ReminderPageRowKind::Card | ReminderPageRowKind::Navigate => {
+            ReminderPageRowKind::BeforeClassCard => {
+                if before_class::show(ui, scheme, style, gates, before) {
+                    clicked_key = Some("reminder_fluid_test_button");
+                }
+                ui.add_space(REMINDER_CARD_GAP_DP);
+            }
+            ReminderPageRowKind::DateRulesCard => {
+                if reminder_date_rules_card(
+                    ui,
+                    scheme,
+                    style,
+                    &mut gates.date_rules_enabled,
+                    choices,
+                ) {
+                    clicked_key = Some("reminder_date_rules_advanced_button");
+                }
+                ui.add_space(REMINDER_CARD_GAP_DP);
+            }
+            ReminderPageRowKind::DailyCard => {
+                reminder_daily_card(
+                    ui,
+                    scheme,
+                    style,
+                    &mut gates.daily_enabled,
+                    daily_choices,
+                    today_preview,
+                    tomorrow_preview,
+                );
+                ui.add_space(REMINDER_CARD_GAP_DP);
+            }
+            ReminderPageRowKind::ClassDndCard => {
+                reminder_class_dnd_card(ui, scheme, style, &mut gates.class_dnd_enabled);
+                ui.add_space(REMINDER_CARD_GAP_DP);
+            }
+            ReminderPageRowKind::PermissionsCard => {
+                reminder_permissions_card(ui, scheme, style, reliability);
+                ui.add_space(REMINDER_CARD_GAP_DP);
+            }
+            ReminderPageRowKind::Navigate => {
                 if show_settings_row(ui, scheme, style, row.key, None, true, false, false, false) {
                     clicked_key = Some(row.key);
                 }

@@ -24,7 +24,7 @@ pub const UNKNOWN_TIME: &str = "时间待定";
 /// 未命名课表兜底 (strings.xml:1229 agenda_table_unknown)。
 pub const UNKNOWN_TABLE: &str = "未命名课表";
 
-/// 桌面通知模型 (平台壳转 notify-rust; ongoing 对位流体云常驻通知)。
+/// 桌面通知模型 (平台壳转 notify-rust)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopNotification {
     pub id: i32,
@@ -47,7 +47,7 @@ pub trait NotificationSink {
     /// (`CHANNEL_DAILY`, IMPORTANCE_DEFAULT) 两个通知渠道都没有调用
     /// `NotificationChannel.setBypassDnd(true)` (已在三个渠道的创建处核实,
     /// CourseNotificationScheduler.kt:79-92), 所以两类通知在安卓免打扰期间
-    /// 待遇完全一致: 仍然进入通知栏 (ongoing 流体云/横幅/摘要都照常可见),
+    /// 待遇完全一致: 仍然进入通知栏 (流体云/横幅/摘要都照常可见),
     /// 只是不响铃、不弹出横幅式打扰。
     /// 桌面没有系统级 `INTERRUPTION_FILTER` 钩子 (批次 1/5 已记录的平台差异),
     /// 只能在"本应用自己要不要发的通知"这一层对齐同一结论: 默认实现转发
@@ -142,7 +142,7 @@ pub fn before_class_notification<S: PrefsStore>(
             title: extras.course_name.clone(),
             body: text.clone(),
             expanded: text,
-            ongoing: true, // :826 setOngoing(fluid); 桌面流体对位常驻通知
+            ongoing: false, // 桌面使用可关闭的普通通知。
         });
     }
     // :792-794 横幅紧凑行: "HH:mm 开始 · 教室" + 〔来源〕。

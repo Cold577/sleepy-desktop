@@ -771,6 +771,33 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                         });
                     }
                 }
+                // B06 增补: 提醒页整页比单栏画布高(每日提醒/上课免打扰/权限与后台
+                // 运行三卡叠加), 单屏截图看不到底部两卡。画布尺寸不变, 只加一个
+                // 滚动到底部的场景核对三卡都能画出 (header_variant 复用既有字段,
+                // "scroll_bottom" 只在 Reminder 路由下被 paint_settings_page_frame 消费)。
+                for theme in &themes {
+                    out.push(GoldenTarget {
+                        id: leak_id(format!(
+                            "component/settings_reminder_scroll_bottom/{}.png",
+                            theme.slug()
+                        )),
+                        family: GoldenFamily::SettingsPage,
+                        theme: *theme,
+                        widget_form: None,
+                        width,
+                        height,
+                        seed: GOLDEN_SEED,
+                        tab: None,
+                        nav_dock: false,
+                        long_names: false,
+                        header_variant: "scroll_bottom",
+                        dropdown_component: None,
+                        picker_component: None,
+                        component_family: None,
+                        component_form: None,
+                        settings_route: Some(SettingsRoute::Reminder),
+                    });
+                }
             }
             "week_page" => {
                 // B06: 周视图整页, variants[] 给出宽度变体 (normal/narrow), narrow 用于核对
@@ -1039,77 +1066,15 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
     });
     let w = target.width as f32;
     let h = target.height as f32;
-    let input = egui::RawInput {
+    let scheme2 = scheme;
+    let make_input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::pos2(0.0, 0.0),
             egui::vec2(w, h),
         )),
         ..Default::default()
     };
-    let scheme2 = scheme;
-    // jw-capture-behavior 批: `jw_import_capture_bar_capturing` 场景在
-    // 绘制层之外额外叠一条 `show_import_message` 悬浮提示条——`egui::Area`
-    // 的锚定位置要靠上一帧记忆的内容尺寸才能落在正确坐标, 本函数平时只
-    // `run_ui` 一次(静态首帧快照), Area 首帧没有记忆尺寸会定位到视口外,
-    // 导致截图里什么都看不到(已用 compare.py 产物核验到这一点)。只给
-    // 这一个场景单独补一次热身帧, 不改变其余场景一贯的单帧快照约定。
-    let mut warmup_textures_delta = None;
-    let mut final_input = input;
-    if matches!(
-        target.component_family,
-        Some(ComponentFamily::JwImportCaptureBarCapturing)
-            | Some(ComponentFamily::JwSgAlertDialog)
-            | Some(ComponentFamily::JwSgPromptDialog)
-            | Some(ComponentFamily::JwSgSelectionDialog)
-    ) {
-        let mut warmup_input = final_input.clone();
-        // jw-capture-behavior 批续: `show_import_message` 的 `egui::Area`
-        // 默认 `fade_in(true)` (egui 0.38 containers/area.rs:152/703-712),
-        // 不透明度 = remap_clamp((当前帧 time - 首次可见 time), 0..=
-        // animation_time, 0..=1) 再 quadratic_out, `animation_time` 默认
-        // 0.2s(egui::Style::default, style/mod.rs:247)。热身帧与最终帧
-        // 都沿用 `RawInput::default()` 时 `time` 字段是 None, egui 对
-        // `time: None` 的处理是 `self.time += predicted_dt`(input_state/
-        // mod.rs:375, predicted_dt 默认 1/60s), 两次 run_ui 合计只推进约
-        // 0.033s, 远小于 0.2s 的动画时长, 于是落盘帧仍停在淡入中途(实测
-        // opacity 远小于 1), 截图里提示文字和底色几乎融在一起, 不是用户
-        // 会看到的稳定画面。这里显式钉死两帧的 `time`: 热身帧在 t=0 让
-        // Area 记下 `last_became_visible_at`, 最终帧跳到 t=1.0(远超过
-        // 0.2s), 让 Area 落在淡入结束后的稳定不透明度, 不改动生产界面
-        // 的动画逻辑本身, 只改测试夹具喂给 egui 的时间。
-        //
-        // jw-sg-asset 批次 2 续: `show_sg_interaction_dialog` 同样用
-        // `egui::Area`(`.anchor(Align2::CENTER_CENTER, ..)`, 未关闭
-        // 默认 `fade_in`), 首帧还要靠 `AreaState.size` 记忆才能在 `anchor`
-        // 分支算出居中位置(area.rs:516-551, 首帧 `size` 为 `None` 时会强制
-        // `sizing_pass = true` 且整帧 `invisible()`), 两点都与
-        // `jw_import_capture_bar_capturing` 同理, 故三个弹窗场景并入同一套
-        // 热身帧 + 钉死时间处理, 不单独另写一套。
-        warmup_input.time = Some(0.0);
-        final_input.time = Some(1.0);
-        let mut warmup = ctx.run_ui(warmup_input, |ui| {
-            paint_component_frame(
-                ui,
-                &scheme2,
-                ui_style,
-                target
-                    .component_family
-                    .expect("热身分支只匹配携带 component_family 的目标"),
-                w,
-                h,
-            );
-        });
-        // 热身帧只为给 Area 预热一帧记忆尺寸; 但热身帧往往是字形纹理/
-        // 字体图集第一次被用到的那一帧, 它的 `textures_delta` 带着真正
-        // 建纹理所需的增量——若在这里直接丢弃(早前版本误用 `clear()`),
-        // 字体上下文会认为该增量已经"发过了", 第二帧(真正落盘的那帧)
-        // 不会再重复带出同一份增量, 于是 renderer 永远拿不到这份纹理,
-        // 截图整帧发黑(已用 CI 实测复现)。正确做法是把热身帧的增量
-        // 挪到最终帧一并带出, 交给 capture_target_to_png 的 renderer 去
-        // 消费, 而不是就地清空。
-        warmup_textures_delta = Some(std::mem::take(&mut warmup.textures_delta));
-    }
-    let output = ctx.run_ui(final_input, |ui| match target.family {
+    let paint = |ui: &mut egui::Ui| match target.family {
         GoldenFamily::Shell | GoldenFamily::Nav => paint_shell_frame(
             ui,
             &scheme2,
@@ -1171,9 +1136,29 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
             target.settings_route.expect("settings route"),
             w,
             h,
+            target.header_variant,
         ),
         GoldenFamily::WeekPage => paint_week_page_frame(ui, &scheme2, dark, w, h),
-    });
+    };
+    let mut final_input = make_input();
+    let mut warmup_textures_delta = None;
+    // 教务提示条和弹窗先让 Area 记住尺寸，再跳过淡入动画。
+    if matches!(
+        target.component_family,
+        Some(ComponentFamily::JwImportCaptureBarCapturing)
+            | Some(ComponentFamily::JwSgAlertDialog)
+            | Some(ComponentFamily::JwSgPromptDialog)
+            | Some(ComponentFamily::JwSgSelectionDialog)
+    ) {
+        let mut warmup_input = make_input();
+        warmup_input.time = Some(0.0);
+        final_input.time = Some(1.0);
+        warmup_textures_delta = Some(ctx.run_ui(warmup_input, paint).textures_delta);
+    } else if target.header_variant == "scroll_bottom" {
+        // 提醒页首帧测量实际滚动范围，正式帧读取偏移。两帧共用字体图集。
+        warmup_textures_delta = Some(ctx.run_ui(make_input(), paint).textures_delta);
+    }
+    let output = ctx.run_ui(final_input, paint);
     let primitives = ctx.tessellate(output.shapes, 1.0);
     let textures_delta = match warmup_textures_delta {
         Some(warmup) => merge_frame_textures(warmup, output.textures_delta),
@@ -1709,6 +1694,7 @@ fn paint_settings_page_frame(
     route: SettingsRoute,
     w: f32,
     h: f32,
+    header_variant: &'static str,
 ) {
     use sleepy_app::screens::mine::settings::layout::SettingsStyle;
     ui.painter()
@@ -1718,7 +1704,28 @@ fn paint_settings_page_frame(
     let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
     ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
         ui.set_clip_rect(area);
-        egui::ScrollArea::vertical().show(ui, |ui| match route {
+        // "scroll_bottom" 只有 Reminder 增补场景使用, 把滚动偏移钉在底部
+        // 这个场景需要钉到底部, 但 compose_target_frame 对每个目标只跑一次
+        // ctx.run_ui, 没有"上一帧"可量: 不能用 vertical_scroll_offset(f32::MAX),
+        // 它当帧直接把内容平移这个值, 之后才收回合法范围, 坐标先变成负的极大值,
+        // 高度算出 NaN 导致崩溃。改成两段式: compose_target_frame 对
+        // scroll_bottom 目标先额外画一遍量高(本函数走 else 分支, 偏移取默认值
+        // 0), 量出的 content_size.y - inner_rect.height() (不小于 0) 存进同一个
+        // ctx 的临时数据; 本函数真正返回帧要用的那一遍再从 ctx 读出这个真实
+        // 偏移量喂给 vertical_scroll_offset, 全程不出现任何任意大数。
+        let scroll_bottom_offset_id = egui::Id::unique("golden_scroll_bottom_offset");
+        let stored_offset = if header_variant == "scroll_bottom" {
+            ui.ctx()
+                .data(|d| d.get_temp::<f32>(scroll_bottom_offset_id))
+        } else {
+            None
+        };
+        let scroll = egui::ScrollArea::vertical();
+        let scroll = match stored_offset {
+            Some(offset) => scroll.vertical_scroll_offset(offset),
+            None => scroll,
+        };
+        let scroll_output = scroll.show(ui, |ui| match route {
             SettingsRoute::General => {
                 use sleepy_app::render::choice_menu::ChoiceSession;
                 let mut session = ChoiceSession::idle();
@@ -1745,21 +1752,75 @@ fn paint_settings_page_frame(
                 );
             }
             SettingsRoute::Reminder => {
-                let gates = sleepy_app::screens::mine::settings::reminder::ReminderGatesSnapshot {
-                    master_enabled: true,
-                    before_class_enabled: true,
-                    fluid_enabled: true,
-                    daily_enabled: true,
-                    date_rules_enabled: true,
+                let mut gates =
+                    sleepy_app::screens::mine::settings::reminder::ReminderGatesSnapshot {
+                        master_enabled: true,
+                        before_class_enabled: true,
+                        fluid_enabled: true,
+                        daily_enabled: true,
+                        date_rules_enabled: true,
+                        class_dnd_enabled: true,
+                    };
+                let mut before = sleepy_app::render::settings::BeforeClassState::new(
+                    10,
+                    "room".into(),
+                    "reminder_before_class_preview".into(),
+                );
+                let mut choices = sleepy_app::screens::mine::settings::reminder::DateRuleChoices {
+                    public_holiday: true,
+                    transfer_holiday: true,
+                    makeup_workday: true,
+                    ordinary_weekend: true,
                 };
-                let mut master = true;
+                // 时间与安卓默认值一致 (AppPrefs.kt: KEY_DAILY_TIME 默认 "07:00",
+                // KEY_TOMORROW_REMINDER_TIME 默认 "22:00")。预览文字不手写, 用生产
+                // 拼装函数 build_daily_preview_text 对固定种子日期(与 scenes.json
+                // clock.date 一致, 2026-12-07/12-08)生成"暂无课程"态文案。
+                let mut daily_choices =
+                    sleepy_app::screens::mine::settings::reminder::DailyReminderChoices {
+                        today_enabled: true,
+                        tomorrow_enabled: true,
+                        today_time: "07:00".into(),
+                        tomorrow_time: "22:00".into(),
+                    };
+                let today_date = chrono::NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid date");
+                let tomorrow_date = today_date.succ_opt().expect("valid date");
+                let today_day = sleepy_app::screens::mine::settings::reminder::ReminderDayPreview {
+                    date: today_date,
+                    courses: Vec::new(),
+                    first_course: None,
+                };
+                let tomorrow_day =
+                    sleepy_app::screens::mine::settings::reminder::ReminderDayPreview {
+                        date: tomorrow_date,
+                        courses: Vec::new(),
+                        first_course: None,
+                    };
+                let today_preview =
+                    sleepy_app::screens::mine::settings::reminder::build_daily_preview_text(
+                        &today_day, "今日",
+                    );
+                let tomorrow_preview =
+                    sleepy_app::screens::mine::settings::reminder::build_daily_preview_text(
+                        &tomorrow_day,
+                        "明日",
+                    );
+                // 权限快照: 桌面生产代码当前给出的那组状态(通知未知,
+                // 精确闹钟/电池优化/小组件绑定三项结构性不适用), 不自造字段值。
+                let reliability =
+                    sleepy_app::screens::mine::settings::reminder::desktop_reliability_snapshot();
                 let _ = sleepy_app::render::settings::show_reminder_page(
                     ui,
                     scheme,
                     style,
-                    &gates,
+                    &mut gates,
                     false,
-                    &mut master,
+                    &mut choices,
+                    &mut before,
+                    &mut daily_choices,
+                    &today_preview,
+                    &tomorrow_preview,
+                    &reliability,
                 );
             }
             SettingsRoute::Widget => {
@@ -1794,6 +1855,12 @@ fn paint_settings_page_frame(
                     sleepy_app::render::settings::show_backup_page(ui, scheme, style, false, false);
             }
         });
+        if header_variant == "scroll_bottom" {
+            let offset =
+                (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(scroll_bottom_offset_id, offset));
+        }
     });
 }
 
