@@ -845,14 +845,24 @@ mod tests {
             &frame.shapes,
             &resolve_string("reminder_tomorrow_toggle_title"),
         );
+        // 两行都带说明文字, 行内垂直居中后开关不再与标题同行(差 < 2), 而是落在标题中心与
+        // 说明文字中心之间(同 class_dnd_toggle_persists_real_setting 的定位写法)。
+        let today_sub = text_pos(
+            &frame.shapes,
+            &resolve_string("reminder_daily_today_toggle_sub"),
+        );
+        let tomorrow_sub = text_pos(
+            &frame.shapes,
+            &resolve_string("reminder_tomorrow_toggle_sub"),
+        );
         let today_toggle = *tracks
             .iter()
-            .find(|pos| (pos.y - today_label.y).abs() < 2.0)
-            .expect("今日摘要开关应与标题同行");
+            .find(|pos| pos.y >= today_label.y - 2.0 && pos.y <= today_sub.y + 2.0)
+            .expect("今日摘要开关应落在标题与说明文字之间");
         let tomorrow_toggle = *tracks
             .iter()
-            .find(|pos| (pos.y - tomorrow_label.y).abs() < 2.0)
-            .expect("明日预告开关应与标题同行");
+            .find(|pos| pos.y >= tomorrow_label.y - 2.0 && pos.y <= tomorrow_sub.y + 2.0)
+            .expect("明日预告开关应落在标题与说明文字之间");
         draw(&mut app, click_at(today_toggle));
         assert!(!app.repo.prefs().is_today_reminder_enabled());
         assert!(!app.repo.prefs().is_tomorrow_reminder_enabled());
@@ -862,6 +872,57 @@ mod tests {
         draw(&mut app, click_at(today_toggle));
         assert!(app.repo.prefs().is_today_reminder_enabled());
         assert!(app.repo.prefs().is_tomorrow_reminder_enabled());
+    }
+
+    // 每日提醒: 文字块(标题顶到说明底)的中心应与开关中心对齐, 对齐安卓
+    // ReminderToggleRow verticalAlignment = CenterVertically(文字列与开关共用一条中线)。
+    #[test]
+    fn daily_sub_toggle_switch_centers_on_text_block() {
+        fn text_rect(shapes: &[egui::epaint::ClippedShape], text: &str) -> egui::Rect {
+            shapes
+                .iter()
+                .find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == text => {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("文案 {text:?} 未上屏"))
+        }
+        let mut app = reminder_app();
+        app.repo.prefs_mut().set_reminder_enabled(true);
+        app.repo.prefs_mut().set_daily_reminder_enabled(true);
+        let ctx = new_ctx();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let frame = paint_reminder_page(&mut app, &ctx, &scheme, style, base_input());
+        let tracks = switches(&frame.shapes);
+        let title_top = text_rect(
+            &frame.shapes,
+            &resolve_string("reminder_daily_today_toggle_title"),
+        )
+        .top();
+        let sub_bottom = text_rect(
+            &frame.shapes,
+            &resolve_string("reminder_daily_today_toggle_sub"),
+        )
+        .bottom();
+        let text_block_center_y = (title_top + sub_bottom) / 2.0;
+        let switch = *tracks
+            .iter()
+            .min_by(|a, b| {
+                (a.y - text_block_center_y)
+                    .abs()
+                    .partial_cmp(&(b.y - text_block_center_y).abs())
+                    .unwrap()
+            })
+            .expect("提醒页应至少画出一个开关");
+        assert!(
+            (switch.y - text_block_center_y).abs() <= 1.0,
+            "开关中心与文字块(标题顶到说明底)中心相差应不超过 1: 开关 {}, 文字块中心 {}",
+            switch.y,
+            text_block_center_y
+        );
     }
 
     // 每日提醒: 时间选择器点开, 表盘选时, 确认后新时间落入对应偏好。

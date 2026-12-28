@@ -304,6 +304,60 @@ fn styled_wrapped_galley(
     ui.painter().layout_job(job)
 }
 
+/// styled_wrapped_galley 的 Bold 版, 字阶见 bold_text_format。
+fn styled_bold_wrapped_galley(
+    ui: &egui::Ui,
+    text: &str,
+    token: TypeToken,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut format = bold_text_format(token);
+    format.color = color;
+    let text = crate::render::strings::resolve_string(text);
+    let mut job = egui::text::LayoutJob::single_section(text, format);
+    job.wrap =
+        egui::text::TextWrapping::from_wrap_mode_and_width(egui::TextWrapMode::Wrap, max_width);
+    ui.painter().layout_job(job)
+}
+
+/// 带可选说明的行/卡片头先用(已按可用宽折行量出的)标题、说明 galley 算出文字总高, 行高取
+/// `min_height` 与文字总高两者较大值, 用 allocate_exact_size 一次性分配整行, 再把文字块用
+/// painter 钉在行内纵向居中的位置画出; 返回整行矩形, 供调用方按同一条纵向中线摆放开关
+/// (以及卡片头的前导图标), 对齐安卓 ReminderToggleRow verticalAlignment = CenterVertically
+/// (文字列与开关共用一条中线)。不走 ui.horizontal 里 allocate_ui_with_layout 声明高度 0
+/// 那条路径: egui 的横排把声明高度 0 的子区钉在行纵向中线上, 内容只能往下长, 整体偏下
+/// (settings_toggle_row、reminder_date_rules_card、reminder_daily_card 卡片头原先的
+/// 排版缺陷)。
+fn centered_toggle_text_row(
+    ui: &mut egui::Ui,
+    row_w: f32,
+    min_height: f32,
+    title_galley: std::sync::Arc<egui::Galley>,
+    title_color: Color32,
+    subtitle_galley: Option<std::sync::Arc<egui::Galley>>,
+    subtitle_color: Color32,
+) -> egui::Rect {
+    let text_h = title_galley.size().y
+        + subtitle_galley
+            .as_ref()
+            .map_or(0.0, |g| DESCRIPTION_GAP_DP + g.size().y);
+    let row_h = min_height.max(text_h);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(row_w, row_h), egui::Sense::hover());
+    let mut y = rect.center().y - text_h / 2.0;
+    ui.painter().galley(
+        egui::pos2(rect.left(), y),
+        title_galley.clone(),
+        title_color,
+    );
+    if let Some(sub) = subtitle_galley {
+        y += title_galley.size().y + DESCRIPTION_GAP_DP;
+        ui.painter()
+            .galley(egui::pos2(rect.left(), y), sub, subtitle_color);
+    }
+    rect
+}
+
 /// StatsCard 的 Row 内容(MineScreen.kt:262-286): StatItem、VerticalDivider、StatItem、
 /// VerticalDivider、StatItem。先量出每个子项, 再一次占下整行(宽为卡内宽, 高为最高子项的高),
 /// 按 SpaceEvenly 横向摆放, 按 CenterVertically 在整行高度内居中; 不用 ui.horizontal 边放边长。
@@ -1102,23 +1156,34 @@ fn settings_toggle_row(
 ) {
     let has_sub = subtitle.is_some();
     ui.horizontal(|ui| {
-        ui.set_min_height(list_row_min_height(style, has_sub));
         let text_w = (ui.available_width() - SWITCH_TRACK_W_DP - CONTROL_GAP_DP).max(0.0);
+        let title_galley =
+            styled_wrapped_galley(ui, title, TypeToken::BodyMedium, scheme.on_surface, text_w);
+        let subtitle_galley = subtitle.map(|sub| {
+            styled_wrapped_galley(
+                ui,
+                sub,
+                TypeToken::BodySmall,
+                scheme.on_surface_variant,
+                text_w,
+            )
+        });
+        let row_rect = centered_toggle_text_row(
+            ui,
+            text_w,
+            list_row_min_height(style, has_sub),
+            title_galley,
+            scheme.on_surface,
+            subtitle_galley,
+            scheme.on_surface_variant,
+        );
         ui.allocate_ui_with_layout(
-            egui::vec2(text_w, 0.0),
-            egui::Layout::top_down(egui::Align::Min),
+            egui::vec2(SWITCH_TRACK_W_DP, row_rect.height()),
+            egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.set_width(text_w);
-                ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
-                styled_label(ui, title, TypeToken::BodyMedium, scheme.on_surface);
-                if let Some(sub) = subtitle {
-                    styled_label(ui, sub, TypeToken::BodySmall, scheme.on_surface_variant);
-                }
+                material_switch(ui, scheme, value);
             },
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            material_switch(ui, scheme, value);
-        });
     });
 }
 
@@ -1285,29 +1350,41 @@ fn reminder_date_rules_card(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
                 let width = (ui.available_width() - SWITCH_TRACK_W_DP - CONTROL_GAP_DP).max(0.0);
-                let text = ui.allocate_ui_with_layout(
-                    egui::vec2(width, 0.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_width(width);
-                        ui.set_min_height(list_row_min_height(style, false) - 8.0);
-                        ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
-                        let title = "reminder_date_rules_title";
-                        if style.is_glasmio() {
-                            styled_label(ui, title, TypeToken::LabelLarge, scheme.on_surface);
-                        } else {
-                            styled_bold_label(ui, title, TypeToken::TitleSmall, scheme.on_surface);
-                        }
-                        styled_label(
-                            ui,
-                            "reminder_date_rules_subtitle",
-                            TypeToken::BodySmall,
-                            scheme.on_surface_variant,
-                        );
-                    },
+                let title_galley = if style.is_glasmio() {
+                    styled_wrapped_galley(
+                        ui,
+                        "reminder_date_rules_title",
+                        TypeToken::LabelLarge,
+                        scheme.on_surface,
+                        width,
+                    )
+                } else {
+                    styled_bold_wrapped_galley(
+                        ui,
+                        "reminder_date_rules_title",
+                        TypeToken::TitleSmall,
+                        scheme.on_surface,
+                        width,
+                    )
+                };
+                let subtitle_galley = styled_wrapped_galley(
+                    ui,
+                    "reminder_date_rules_subtitle",
+                    TypeToken::BodySmall,
+                    scheme.on_surface_variant,
+                    width,
+                );
+                let row_rect = centered_toggle_text_row(
+                    ui,
+                    width,
+                    list_row_min_height(style, false) - 8.0,
+                    title_galley,
+                    scheme.on_surface,
+                    Some(subtitle_galley),
+                    scheme.on_surface_variant,
                 );
                 ui.allocate_ui_with_layout(
-                    egui::vec2(SWITCH_TRACK_W_DP, text.response.rect.height()),
+                    egui::vec2(SWITCH_TRACK_W_DP, row_rect.height()),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         material_switch(ui, scheme, enabled);
@@ -1447,28 +1524,30 @@ fn reminder_daily_card(
                     egui::Sense::hover(),
                 );
                 let width = (ui.available_width() - SWITCH_TRACK_W_DP - CONTROL_GAP_DP).max(0.0);
-                let text = ui.allocate_ui_with_layout(
-                    egui::vec2(width, 0.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_width(width);
-                        ui.set_min_height(list_row_min_height(style, true) - 8.0);
-                        ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
-                        styled_bold_label(
-                            ui,
-                            "reminder_daily",
-                            TypeToken::TitleSmall,
-                            scheme.on_surface,
-                        );
-                        styled_label(
-                            ui,
-                            "reminder_daily_sub",
-                            TypeToken::BodySmall,
-                            scheme.on_surface_variant,
-                        );
-                    },
+                let title_galley = styled_bold_wrapped_galley(
+                    ui,
+                    "reminder_daily",
+                    TypeToken::TitleSmall,
+                    scheme.on_surface,
+                    width,
                 );
-                let center = egui::pos2(icon.center().x, text.response.rect.center().y);
+                let subtitle_galley = styled_wrapped_galley(
+                    ui,
+                    "reminder_daily_sub",
+                    TypeToken::BodySmall,
+                    scheme.on_surface_variant,
+                    width,
+                );
+                let row_rect = centered_toggle_text_row(
+                    ui,
+                    width,
+                    list_row_min_height(style, true) - 8.0,
+                    title_galley,
+                    scheme.on_surface,
+                    Some(subtitle_galley),
+                    scheme.on_surface_variant,
+                );
+                let center = egui::pos2(icon.center().x, row_rect.center().y);
                 ui.painter().rect_filled(
                     egui::Rect::from_center_size(center, icon.size()),
                     REMINDER_ICON_BOX_RADIUS_DP,
@@ -1481,7 +1560,7 @@ fn reminder_daily_card(
                     scheme.on_primary_container,
                 );
                 ui.allocate_ui_with_layout(
-                    egui::vec2(SWITCH_TRACK_W_DP, text.response.rect.height()),
+                    egui::vec2(SWITCH_TRACK_W_DP, row_rect.height()),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         material_switch(ui, scheme, enabled);
