@@ -547,6 +547,27 @@ pub fn data_source_line(state: DataSourceUiState) -> DataSourceLine {
     }
 }
 
+/// 批次D: 数据源卡状态机落点(`HolidaySettingsScreen.load`:218-226) ——
+/// `entries.isEmpty() && isYearFetchFailed(targetYear) -> Failed, 否则 ->
+/// Loaded(entries)`(安卓 `load()` 真实只产出 Loading/Failed/Loaded 三态,
+/// `Empty` 变体在 :103 声明但 `load()` 从未构造, 死分支——本函数逐字对位,
+/// 同样不产出 `Empty`, 不做比安卓多的状态)。`is_loading` 对位局部变量
+/// `isLoading`(loadJob 协程挂起期间为真, 优先于 entries/fetch_failed 判定,
+/// :136, :210, :221 三处读写)。纯函数, 不碰网络/缓存, 供单测零网络覆盖。
+pub fn holiday_data_source_ui_state(
+    is_loading: bool,
+    entries_empty: bool,
+    fetch_failed: bool,
+) -> DataSourceUiState {
+    if is_loading {
+        return DataSourceUiState::Loading;
+    }
+    if entries_empty && fetch_failed {
+        return DataSourceUiState::Failed;
+    }
+    DataSourceUiState::Loaded
+}
+
 /// 调休说明卡内课表切换下拉回显 (:379 activeTableId!=null && tables.size>1 时显示;
 /// 选项文案即表名 `schedule_switch_table`)。按 id 匹配当前课表名, 供绘制层回显
 /// 当前选中项; 未匹配到(课表已被删除等边界)时回落 None, 绘制层不展示选中态。
@@ -605,6 +626,44 @@ mod data_source_and_year_tests {
         assert_eq!(
             data_source_line(DataSourceUiState::Loaded),
             DataSourceLine::None
+        );
+    }
+
+    #[test]
+    fn holiday_data_source_ui_state_loading_takes_priority() {
+        assert_eq!(
+            holiday_data_source_ui_state(true, true, true),
+            DataSourceUiState::Loading
+        );
+        assert_eq!(
+            holiday_data_source_ui_state(true, false, false),
+            DataSourceUiState::Loading
+        );
+    }
+
+    #[test]
+    fn holiday_data_source_ui_state_failed_needs_empty_and_failed() {
+        assert_eq!(
+            holiday_data_source_ui_state(false, true, true),
+            DataSourceUiState::Failed
+        );
+        assert_eq!(
+            holiday_data_source_ui_state(false, false, true),
+            DataSourceUiState::Loaded,
+            "失败但仍有旧缓存条目不算 Failed(对位 :223 entries 非空走 Loaded 分支)"
+        );
+        assert_eq!(
+            holiday_data_source_ui_state(false, true, false),
+            DataSourceUiState::Loaded,
+            "未失败且为空(如未来年份确无节假日)一律 Loaded, 不产出死分支 Empty"
+        );
+    }
+
+    #[test]
+    fn holiday_data_source_ui_state_loaded_when_entries_present() {
+        assert_eq!(
+            holiday_data_source_ui_state(false, false, false),
+            DataSourceUiState::Loaded
         );
     }
 }
