@@ -701,6 +701,100 @@ fn validation_message(validation: &PeriodValidationResult) -> String {
     }
 }
 
+/// 分享面板内点击的动作出口。原在 `route_seam::period_edit`(私有), 金像
+/// 截图批次迁到这里并改 `pub`: `route_seam::period_edit` 的
+/// `paint_share_sheet_modal` 与 `tests/golden` 都要能拿到这个返回值——
+/// 面板状态/写盘副作用仍在 route_seam 侧闭环, 本类型只是动作出口。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareSheetAction {
+    /// 点某一行(原生/JSON): 由 `route_seam::export::period_table_export_payload`
+    /// 生成文件名+内容, 不自动关闭面板。
+    Generate(PeriodTableExportEntry),
+    /// "写入文件": 走 `route_seam::export::write_pending_export_file` 同一条路。
+    Write,
+    /// "取消": 只清待导出态, 不提示(用户取消不提示)。
+    CancelPending,
+}
+
+/// 分享面板内容绘制(PeriodTableShareSheet.kt 对位, C09g 第 5 步; 金像截图
+/// 批次迁到这里, 原在 `route_seam::period_edit`): 标题(titleMedium 半粗,
+/// 左右 16 上下 12), 两行(复用 [`paint_item_row`]/
+/// [`PeriodTableExportEntry::ORDER`]/`.icon()`, 之间一条 [`paint_item_divider`]),
+/// 以及待导出态下的文件名/路径框/写入/取消(文案走 desktop_ 新增键/既有
+/// `cancel` 键)。只画面板本身, 不画外层 `egui::Modal` 遮罩(那层留给
+/// `route_seam::period_edit`, main.rs 持有的仓库/写盘副作用也在那层应用)。
+pub fn draw_period_share_sheet(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: UiStyle,
+    pending: &Option<PendingShareExport>,
+    pending_path: &mut String,
+    status: &Option<String>,
+) -> Option<ShareSheetAction> {
+    let mut action = None;
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            let mut format = text_format(TypeToken::TitleMedium);
+            format.font_id.family = medium_family();
+            format.color = scheme.on_surface;
+            let job = egui::text::LayoutJob::single_section(
+                resolve_string("period_table_share_sheet_title"),
+                format,
+            );
+            ui.add(egui::Label::new(job));
+        });
+    for (idx, entry) in PeriodTableExportEntry::ORDER.into_iter().enumerate() {
+        if idx > 0 {
+            paint_item_divider(ui, scheme);
+        }
+        let text = entry.text();
+        if paint_item_row(ui, scheme, style, entry.icon(), &text.title, &text.subtitle) {
+            action = Some(ShareSheetAction::Generate(entry));
+        }
+    }
+    if let Some(pending) = pending {
+        ui.add_space(8.0);
+        egui::Frame::NONE
+            .fill(scheme.surface_container_high)
+            .corner_radius(12.0)
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let generated_text = resolve_string("desktop_export_generated_file")
+                    .replacen("%1$s", &pending.file_name, 1)
+                    .replacen("%2$d", &pending.content.len().to_string(), 1);
+                ui.label(generated_text);
+                filled_text_field(
+                    ui,
+                    scheme,
+                    pending_path,
+                    FilledTextFieldOptions {
+                        label: Some(&resolve_string("desktop_save_path")),
+                        width: Some(360.0),
+                        ..Default::default()
+                    },
+                );
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(resolve_string("desktop_export_write_file"))
+                        .clicked()
+                    {
+                        action = Some(ShareSheetAction::Write);
+                    }
+                    if ui.button(resolve_string("cancel")).clicked() {
+                        action = Some(ShareSheetAction::CancelPending);
+                    }
+                });
+            });
+    }
+    if let Some(status) = status {
+        ui.add_space(8.0);
+        ui.label(status);
+    }
+    action
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -815,98 +909,4 @@ mod tests {
         let config = state.form.stored_config.expect("应能派生智能配置");
         assert!(config.total_periods >= 2);
     }
-}
-
-/// 分享面板内点击的动作出口。原在 `route_seam::period_edit`(私有), 金像
-/// 截图批次迁到这里并改 `pub`: `route_seam::period_edit` 的
-/// `paint_share_sheet_modal` 与 `tests/golden` 都要能拿到这个返回值——
-/// 面板状态/写盘副作用仍在 route_seam 侧闭环, 本类型只是动作出口。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShareSheetAction {
-    /// 点某一行(原生/JSON): 由 `route_seam::export::period_table_export_payload`
-    /// 生成文件名+内容, 不自动关闭面板。
-    Generate(PeriodTableExportEntry),
-    /// "写入文件": 走 `route_seam::export::write_pending_export_file` 同一条路。
-    Write,
-    /// "取消": 只清待导出态, 不提示(用户取消不提示)。
-    CancelPending,
-}
-
-/// 分享面板内容绘制(PeriodTableShareSheet.kt 对位, C09g 第 5 步; 金像截图
-/// 批次迁到这里, 原在 `route_seam::period_edit`): 标题(titleMedium 半粗,
-/// 左右 16 上下 12) + 两行(复用 [`paint_item_row`]/
-/// [`PeriodTableExportEntry::ORDER`]/`.icon()`, 之间一条 [`paint_item_divider`])
-/// + 待导出态下的文件名/路径框/写入/取消(文案走 desktop_ 新增键/既有
-/// `cancel` 键)。只画面板本身, 不画外层 `egui::Modal` 遮罩(那层留给
-/// `route_seam::period_edit`, main.rs 持有的仓库/写盘副作用也在那层应用)。
-pub fn draw_period_share_sheet(
-    ui: &mut egui::Ui,
-    scheme: &WakeUpColorScheme,
-    style: UiStyle,
-    pending: &Option<PendingShareExport>,
-    pending_path: &mut String,
-    status: &Option<String>,
-) -> Option<ShareSheetAction> {
-    let mut action = None;
-    egui::Frame::NONE
-        .inner_margin(egui::Margin::symmetric(16, 12))
-        .show(ui, |ui| {
-            let mut format = text_format(TypeToken::TitleMedium);
-            format.font_id.family = medium_family();
-            format.color = scheme.on_surface;
-            let job = egui::text::LayoutJob::single_section(
-                resolve_string("period_table_share_sheet_title"),
-                format,
-            );
-            ui.add(egui::Label::new(job));
-        });
-    for (idx, entry) in PeriodTableExportEntry::ORDER.into_iter().enumerate() {
-        if idx > 0 {
-            paint_item_divider(ui, scheme);
-        }
-        let text = entry.text();
-        if paint_item_row(ui, scheme, style, entry.icon(), &text.title, &text.subtitle) {
-            action = Some(ShareSheetAction::Generate(entry));
-        }
-    }
-    if let Some(pending) = pending {
-        ui.add_space(8.0);
-        egui::Frame::NONE
-            .fill(scheme.surface_container_high)
-            .corner_radius(12.0)
-            .inner_margin(egui::Margin::same(12))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let generated_text = resolve_string("desktop_export_generated_file")
-                    .replacen("%1$s", &pending.file_name, 1)
-                    .replacen("%2$d", &pending.content.len().to_string(), 1);
-                ui.label(generated_text);
-                filled_text_field(
-                    ui,
-                    scheme,
-                    pending_path,
-                    FilledTextFieldOptions {
-                        label: Some(&resolve_string("desktop_save_path")),
-                        width: Some(360.0),
-                        ..Default::default()
-                    },
-                );
-                ui.horizontal(|ui| {
-                    if ui
-                        .button(resolve_string("desktop_export_write_file"))
-                        .clicked()
-                    {
-                        action = Some(ShareSheetAction::Write);
-                    }
-                    if ui.button(resolve_string("cancel")).clicked() {
-                        action = Some(ShareSheetAction::CancelPending);
-                    }
-                });
-            });
-    }
-    if let Some(status) = status {
-        ui.add_space(8.0);
-        ui.label(status);
-    }
-    action
 }
