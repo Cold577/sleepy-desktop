@@ -587,7 +587,7 @@ fn paint_address_pill(
             sense,
         );
         tap_response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, edit_label.clone())
+            egui::WidgetInfo::labeled(egui::Role::Button, enabled, edit_label.clone())
         });
         if tap_response.clicked() {
             action = JwLoginToolbarAction::StartEditingUrl;
