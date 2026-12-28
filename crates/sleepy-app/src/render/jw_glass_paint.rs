@@ -294,6 +294,15 @@ pub enum JwGlassCaptureBarAction {
 /// 施加的拖拽偏移(`JwGlassControlId::HintCard`/`Capture`, 批一已有
 /// `GlassOffset`), 本批仍只画静态端点, 偏移在绘制前平移矩形即可,
 /// 不在本函数内接鼠标(批七范围)。
+///
+/// 只画 Glasmio 分支(`JwImportGlassChrome.kt:818-825`/`:836-845`), 不保留
+/// 经典 `glassControl`/`GlassButton`分支(`:826-834`/`:846-857`): 判据
+/// `glasmioChromeEnabled()`(`GlasmioChromeBridge.kt:93-94`)= API>=31 &&
+/// `LocalUiStyle.current==LiquidGlass`。桌面没有安卓 API 等级概念, 本函数
+/// 只在调用方已选定液态玻璃主题时才会被调用(批八接线落地前尚无调用方,
+/// 比照 `subpage_shell.rs:51` 的既有做法, "API>=31"半句按桌面恒真处理,
+/// 只保留"主题是否为液态玻璃"这半句), 因此此函数内部不再分支, 经典分支
+/// 数值已随之删除。
 pub fn paint_jw_glass_capture_bar(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -313,26 +322,42 @@ pub fn paint_jw_glass_capture_bar(
     let item_gap = 12.0 * density;
     let avail = ui.max_rect().shrink2(Vec2::new(pad_h, pad_v));
 
-    // 按钮侧量先量: 图标 20dp + 6dp 间距 + 文案(经典分支内距 16/10dp)。
-    let button_pad_h = 16.0 * density;
-    let button_pad_v = 10.0 * density;
+    // Glasmio `GlasmioProminentActionButton`(`GlasmioChromeBridge.kt:403-416`)
+    // 默认 `size=GlasmioButtonSize.Large`, 高度取
+    // `GlasmioButtonDefaults.LargeHeight`(glasmio-ui 0.1.4 `GlassButtons.kt:100`)
+    // = 50dp, 固定高, 不随文字/图标内容撑高。水平内距取同文件 :141 Large
+    // 档 20dp(`GlasmioButton`的 `horizontalPadding`)。图标仍是调用处字面量
+    // `JwImportGlassChrome.kt:841`/`:852`的 20dp(两分支一致, 不随按钮档位
+    // 变化, 未变)。图标与文案间距取库内 `Row`
+    // `Arrangement.spacedBy(4.dp)`(`GlassButtons.kt:174`); 批六初稿误用了
+    // 经典 `GlassButton`分支的 6dp, 本次改正为 4dp。形状固定胶囊
+    // (`GlassButtons.kt:163` `shape = Capsule()`), 桌面用
+    // `CornerRadius::same(button_height/2)`近似。
+    let button_pad_h = 20.0 * density;
+    let button_height = 50.0 * density;
     let icon_size = 20.0 * density;
-    let icon_text_gap = 6.0 * density;
+    let icon_text_gap = 4.0 * density;
     let button_text = resolve_string_locale("jw_import_page", locale);
-    let button_text_color = if enabled {
-        scheme.on_surface
-    } else {
-        scheme.on_surface_variant
-    };
+    let button_text_color = prominent_button_content_color(scheme, enabled);
+    // 字号/行高/字重取库内 Large 档显式样式(`GlassButtons.kt:144-151`):
+    // 17sp/18sp/510, 不是 `MaterialTheme.typography.labelLarge`的默认值
+    // (桌面 `TypeToken::LabelLarge`现为 14sp, 与此处不同源, 不可复用)。
+    // egui 字体没有数值字重轴, 510 取现有最接近的 `medium_family()`
+    // (与本文件其余"字重 Medium"文案一致的近似, 并非精确对位 510)。
+    const BUTTON_FONT_SIZE_DP: f32 = 17.0;
+    let button_font = egui::FontId::new(BUTTON_FONT_SIZE_DP * density, medium_family());
     let button_galley = ui.fonts(|f| {
         f.layout_job(egui::text::LayoutJob::single_section(
             button_text.clone(),
-            text_format(TypeToken::LabelLarge),
+            egui::TextFormat {
+                font_id: button_font.clone(),
+                color: button_text_color,
+                ..Default::default()
+            },
         ))
     });
     let button_text_size = button_galley.size();
     let button_width = button_pad_h * 2.0 + icon_size + icon_text_gap + button_text_size.x;
-    let button_height = (button_pad_v * 2.0 + icon_size.max(button_text_size.y)).max(44.0);
 
     let capture_button = Rect::from_min_size(
         Pos2::new(
@@ -432,14 +457,20 @@ pub fn paint_jw_glass_capture_bar(
         );
     }
 
-    // 按钮底板: `:858` 经典分支 `GlassButton`, 内距 16/10dp 已用于量尺寸。
+    // 按钮底板: Glasmio 侧真正的材质是 `colors.prominentContainer`
+    // (accent 着色的玻璃, `GlasmioChromeBridge.kt:112` `accent =
+    // MaterialTheme.colorScheme.primary`), 但仓库尚未移植 Glasmio 材质
+    // 渲染管线(计划第四节已注明), 此处延用批五以来的玻璃底近似(非本批
+    // 要求变更范围), 只把形状改为胶囊。
     let button_fill = if enabled {
         scheme.surface_container_high.gamma_multiply(0.92)
     } else {
         scheme.surface_container
     };
+    let button_corner_radius =
+        CornerRadius::same((button_height / 2.0).round().clamp(0.0, 255.0) as u8);
     ui.painter()
-        .rect_filled(capture_button, CornerRadius::same(999), button_fill);
+        .rect_filled(capture_button, button_corner_radius, button_fill);
 
     let capture_button_icon = Rect::from_min_size(
         Pos2::new(
@@ -460,7 +491,7 @@ pub fn paint_jw_glass_capture_bar(
         ),
         egui::Align2::LEFT_CENTER,
         &button_text,
-        egui::FontId::new(font_size_label_large(), egui::FontFamily::Proportional),
+        button_font.clone(),
         button_text_color,
     );
 
@@ -485,8 +516,51 @@ pub fn paint_jw_glass_capture_bar(
     )
 }
 
-fn font_size_label_large() -> f32 {
-    crate::theme::type_scale::font_size(TypeToken::LabelLarge)
+/// `GlasmioProminentActionButton`启用态内容色(图标与文案同色):
+/// `glasmio-glass 0.1.4 GlassSurface.kt:1289-1290`在
+/// `emphasis==Prominent`时转调同库 `NavigationMaterialRenderer.kt:279-288`
+/// `navigationGlassProminentContentColor(tint, isDark, material)`; `tint`
+/// 取 `navigationSurfaceColor ?: surfaceColor`, 本函数调用处两者都未传
+/// `navigationSurfaceColor`, 故取 `surfaceColor = colors.prominentContainer`
+/// (`GlassTokens.kt` `defaultGlassColors()`: `accent.copy(alpha=...)`,
+/// `accent = MaterialTheme.colorScheme.primary`, 桌面取 `scheme.primary`;
+/// `copy(alpha=)`不改 RGB, 该函数只读 RGB 分量, alpha 无关)。判定是
+/// BT.709 相对亮度(`NavigationMaterialRenderer.kt:286`)二值阈值:
+/// `luminance*255<=195`取白, 否则取黑。
+///
+/// 禁用态改走 `glasmio-ui 0.1.4 GlassButtons.kt:111-113`
+/// `disabledButtonColors()`(该函数把 `emphasis`强降为 `Regular`,
+/// `GlassButtons.kt:159`, Prominent 分支的内容色判定不再生效): 浅色主题
+/// 固定 `0xFFBFBFBF`, 深色主题固定 `0xFF404040`。该函数没有显式
+/// `isDark`入参(桌面没有把主题明暗态单独传进本绘制函数), 用
+/// `scheme.surface`的亮度做替代判据(低于 .5 视为深色主题), 是桌面侧的
+/// 替代判据而非安卓原值, 在此注明。
+fn prominent_button_content_color(scheme: &WakeUpColorScheme, enabled: bool) -> Color32 {
+    let is_dark = bt709_luminance(scheme.surface) < 0.5;
+    if !enabled {
+        return if is_dark {
+            Color32::from_rgb(0x40, 0x40, 0x40)
+        } else {
+            Color32::from_rgb(0xBF, 0xBF, 0xBF)
+        };
+    }
+    let luminance = bt709_luminance(scheme.primary);
+    if luminance * 255.0 <= 195.0 {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    }
+}
+
+/// `NavigationMaterialRenderer.kt:286` 的 BT.709(ITU-R BT.709)相对亮度
+/// 权重, 与本文件既有 `color32_luminance`(Rec.601 权重, 服务于
+/// `floating_text_shadow`的亮/暗二分)不是同一公式、不是同一用途, 不能
+/// 合并复用。
+fn bt709_luminance(c: Color32) -> f32 {
+    let r = c.r() as f32 / 255.0;
+    let g = c.g() as f32 / 255.0;
+    let b = c.b() as f32 / 255.0;
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 #[cfg(test)]
@@ -613,10 +687,11 @@ mod tests {
         let (_, rects) = capture_bar(true, None);
         assert_eq!(rects.capture_button_icon.width(), 20.0);
         assert_eq!(rects.capture_button_icon.height(), 20.0);
-        // 按钮内距横 16dp(经典 GlassButton 分支), 图标紧贴左内距起点。
+        // 按钮内距横 20dp(Glasmio Large 档, GlassButtons.kt:141), 图标紧贴
+        // 左内距起点。
         assert_eq!(
             rects.capture_button_icon.min.x,
-            rects.capture_button.min.x + 16.0
+            rects.capture_button.min.x + 20.0
         );
     }
 
