@@ -14,8 +14,8 @@
 //! (新青果 NTSS, 逐周按页面 `#zc` 下拉动态取周并行请求, 非固定 1..22 周)、
 //! `parsers::seu_capture::FETCH_JS`(东南大学, WISEDU_FETCH_JS 两处替换,
 //! 单独走下方 `CaptureRoute::Seu` 分支, 不在本表里)。
-//! 其余协议分支(nuit/kust/yethan/whut/boya_pp/qz_app/bjtu/
-//! zf_new 等)桌面尚无脚本模板。sg_asset 分支安卓侧另依赖候选适配器/
+//! 其余协议分支(nuit/kust/yethan/whut/boya_pp/qz_app/bjtu
+//! 等)桌面尚无脚本模板。sg_asset 分支安卓侧另依赖候选适配器/
 //! 已选适配器/文档是否已用过三项会话态(jw_capture_router.rs 模块头已记
 //! 的已知缺口, 拾光适配器的
 //! 二次选择与刷新提示不在本批), 同样不得编造脚本。以上分支一律按安卓
@@ -48,6 +48,7 @@ pub fn script_template_for_route(route: CaptureRoute) -> Option<&'static str> {
         CaptureRoute::ClassicEams => Some(sleepy_jw::parsers::classic_eams::FETCH_JS),
         CaptureRoute::Wisedu => Some(sleepy_jw::parsers::wisedu::FETCH_JS),
         CaptureRoute::CfNew => Some(sleepy_jw::parsers::cf_new::FETCH_JS),
+        CaptureRoute::ZfNew => Some(sleepy_jw::parsers::zf_new::FETCH_JS),
         _ => None,
     }
 }
@@ -154,6 +155,27 @@ pub fn dispatch_capture(
             None => CaptureDispatch::Frame,
         };
     }
+    // SchoolApi(sues/ccibe/cppu/jlu_post): sues 单独走
+    // `parsers::sues_capture::script_for`(固定脚本, 无占位符替换,
+    // `&'static str` 直接可用); ccibe/cppu/jlu_post 三校共用同一模板
+    // 按 `__SCHOOL_TYPE__` 替换字面量(`parsers::school_api_capture::
+    // script_for`), 结果非编译期 `'static` 常量, 与 Paged/Eams5 分支
+    // 同一做法用 `Box::leak` 提升到 `'static`(本函数公开签名不变)。
+    if decision.route == sleepy_jw::jw_capture_router::CaptureRoute::SchoolApi {
+        if let Some(js) = sleepy_jw::parsers::sues_capture::script_for(school_type) {
+            return CaptureDispatch::Script {
+                js,
+                timeout_ms: decision.timeout_ms,
+            };
+        }
+        return match sleepy_jw::parsers::school_api_capture::script_for(school_type) {
+            Some(js) => CaptureDispatch::Script {
+                js: Box::leak(js.into_boxed_str()),
+                timeout_ms: decision.timeout_ms,
+            },
+            None => CaptureDispatch::Frame,
+        };
+    }
     // eams5 / eams5(AHU): 占位符 __EAMS5_PREFIX__ 按 school_url 推断的
     // 前缀替换(parsers::eams5_capture::script_for), 结果随学校地址变化,
     // 不是编译期 'static 常量, 与本函数其余分支(脚本本身仍是固定常量)
@@ -239,11 +261,46 @@ mod tests {
     #[test]
     fn protocols_without_desktop_script_fall_back_to_frame() {
         for ty in [
-            "sustech", "ustc", "sues", "nuit", "kust", "yethan", "whut", "boya_pp", "qz_app",
-            "bjtu",
+            "sustech", "ustc", "nuit", "kust", "yethan", "whut", "boya_pp", "qz_app", "bjtu",
         ] {
             let d = dispatch_capture(Some(ty), "https://x.example", false, "");
             assert_eq!(d, CaptureDispatch::Frame, "type={ty}");
+        }
+    }
+
+    #[test]
+    fn sues_dispatches_fixed_script() {
+        let d = dispatch_capture(Some("sues"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::sues_capture::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn ccibe_cppu_jlu_post_dispatch_type_substituted_script() {
+        for ty in ["ccibe", "cppu", "jlu_post"] {
+            let d = dispatch_capture(Some(ty), "https://x.example", false, "");
+            match d {
+                CaptureDispatch::Script { js, timeout_ms } => {
+                    assert!(!js.contains("__SCHOOL_TYPE__"), "type={ty}");
+                    assert!(js.contains(&format!("var type = '{ty}'")), "type={ty}");
+                    assert_eq!(
+                        js,
+                        sleepy_jw::parsers::school_api_capture::script_for(Some(ty)).unwrap(),
+                        "type={ty}"
+                    );
+                    assert_eq!(
+                        timeout_ms,
+                        sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+                        "type={ty}"
+                    );
+                }
+                other => panic!("{ty} 应走 Script 分支, 实际 {other:?}"),
+            }
         }
     }
 
@@ -427,14 +484,46 @@ mod tests {
     }
 
     #[test]
-    fn zf_new_falls_back_to_frame() {
-        // eams5(含 AHU)本批(jw-buaa-eams5)已接上脚本, 不再落回 Frame,
-        // 旧测试把"桌面尚无脚本"的回落当预期锁死, 随脚本接入已失效,
-        // 迁到 eams5_dispatches_prefix_substituted_script /
-        // eams5_ahu_dispatches_ahu_template_not_plain 覆盖; 这里只留
-        // zf_new(桌面仍无脚本模板, 继续按既有行为落回 Frame)。
+    fn zf_new_dispatches_script() {
+        // 总台账 jw-zf-new-script: zf_new(T5 新版正方兜底)本批接上桌面
+        // 脚本模板, 不再落回 Frame。旧测试把"桌面尚无脚本"的回落当预期
+        // 锁死, 随脚本接入已失效, 删除, 改为按类型与按 URL 两条命中各
+        // 验一次 Script 分支, 与 jw_capture_router 的
+        // zf_new_by_type_or_url_patterns 顺序测试呼应。
+        let by_type = dispatch_capture(Some("zf_new"), "https://x.example", false, "");
         assert_eq!(
-            dispatch_capture(Some("zf_new"), "https://x.example", false, ""),
+            by_type,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::zf_new::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+        let by_url = dispatch_capture(
+            None,
+            "https://portal.example/jwglxt/xskbcx/xskbcx_cxxskbcxIndex.html",
+            false,
+            "",
+        );
+        assert_eq!(
+            by_url,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::zf_new::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn qz_ieas_still_falls_back_to_frame_even_with_zf_new_url_pattern() {
+        // shouldUseZfNewFetch 对强智 ieas 短路排除(jw_capture_router 已
+        // 锁顺序), zf_new 脚本接入后复核 dispatch 层同样不得误吞 ieas。
+        assert_eq!(
+            dispatch_capture(
+                Some("qz_ieas"),
+                "https://portal.example/jwglxt/x",
+                false,
+                ""
+            ),
             CaptureDispatch::Frame,
         );
     }

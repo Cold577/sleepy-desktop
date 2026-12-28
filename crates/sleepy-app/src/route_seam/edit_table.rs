@@ -1,5 +1,8 @@
 //! B00 路由接缝预埋: `Subpage::EditTable` 分支绘制体原样搬迁, 行为零变化。
-use crate::{styled_label, ShellApp};
+//! parity100 批次 3/I: 新增调休入口行点击 → push `Subpage::TableHoliday`
+//! (对位 `EditTableScreen.kt:360-366` `onOpenHoliday(table.id)`), 其余绘制体
+//! 仍零变化。
+use crate::{styled_label, ShellApp, Subpage};
 use sleepy_app::screens::manage::edit_table::SchedulePolicy;
 use sleepy_app::theme::palette::WakeUpColorScheme;
 use sleepy_app::theme::type_scale::TypeToken;
@@ -98,6 +101,13 @@ pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorS
                 ) {
                     app.delete_table_confirm = Some(tid);
                 }
+            }
+        }
+        // 调休入口(EditTableScreen.kt:360-366 `onOpenHoliday(table.id)`):
+        // 携带正在编辑的课表编号, 返回时按栈自然回到本页。
+        Some(sleepy_app::render::manage::EditTableAction::OpenHoliday) => {
+            if let Some(table_id) = app.edit_table_id {
+                app.push_subpage(Subpage::TableHoliday(table_id));
             }
         }
         None => {}

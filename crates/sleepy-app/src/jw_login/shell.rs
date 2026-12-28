@@ -37,6 +37,8 @@ use crate::jw_login::bridge_script::{
 use crate::jw_login::config::{
     should_inject_viewport, DESKTOP_USER_AGENT, DESKTOP_VIEWPORT_JS, VIEWPORT_REINJECT_DELAY_MS,
 };
+use crate::jw_login::diag_network::DIAG_NETWORK_INSTALL_JS;
+use crate::jw_login::frames::capture_script;
 use crate::jw_login::runtime::{
     dispatch_page_load, prepare_rebuild_url, toggle_desktop_ua_and_rebuild, CaptureControl,
     NavigationUrlState, ShellWebView, UaRebuild, ViewportScheduler, ViewportTimer,
@@ -445,6 +447,12 @@ pub fn open_login_webview<W: wry::raw_window_handle::HasWindowHandle>(
         // 其三个方法时经 window.ipc.postMessage 回投, with_ipc_handler 接住后只做
         // 纯解析 + push 事件, 不碰 JwFetchRuntime (留给批次 C/D)。
         .with_initialization_script(SLEEPY_BRIDGE_INIT_JS)
+        // 总台账 jw-zf-new-script 缺口 4: window.__sleepyDiagNetworkRecords
+        // 被动网络记录器(对位安卓 DIAGNOSTIC_NETWORK_INSTALL_JS), zf_new
+        // 拒绝重放 fetch 的学校(jwgl.qdc.edu.cn 等)靠它拿真实 XHR 响应。
+        // document_start 挂载, 早于任何页面自身脚本, 每次导航 wry 都会
+        // 重新执行一次, 不需要额外的 onPageFinished 重注入分支。
+        .with_initialization_script(DIAG_NETWORK_INSTALL_JS)
         .with_ipc_handler({
             let events = events.clone();
             move |request: wry::http::Request<String>| {
