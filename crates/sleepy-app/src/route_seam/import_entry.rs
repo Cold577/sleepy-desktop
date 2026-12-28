@@ -17,10 +17,17 @@ pub(crate) fn paint_import_entry(
     }
     let adding = app.import_adding_courses;
     if app.import_state.is_none() {
+        // 义务 8c(续三): 防御性对齐 begin_import_session 的真实目标表态,
+        // 避免 import_state 在非正常路径被重建时, target_table_id/
+        // has_target_table 恒 0/false 导致加课模式 can_import 判假、
+        // 各行不可点(正常流程 begin_import_session 总先于本函数设置
+        // import_state, 这里只是兜底, 不改变既有正常路径行为)。
+        let target = app.import_target_table_id;
+        let has_target = target > 0 && app.repo.get_table(target).is_some();
         app.import_state = Some(ImportEntryState::new(EntryContext {
             adding_courses: adding,
-            target_table_id: 0,
-            has_target_table: false,
+            target_table_id: target,
+            has_target_table: has_target,
         }));
     }
     let mut action = None;
@@ -77,6 +84,15 @@ pub(crate) fn paint_import_entry(
         ))
     {
         app.push_subpage(crate::Subpage::SchoolSelect);
+    }
+    // app-closeout 义务 8c(续四): ExistingTables 行(ImportSheet.kt:400-406)
+    // 消费 —— 打开"从现有课表加课"弹窗, 选表/空列表/失败分支归弹窗自身。
+    if action
+        == Some(sleepy_app::render::import::EntryPaintAction::Row(
+            sleepy_app::screens::import::entry::EntryKind::ExistingTables,
+        ))
+    {
+        app.open_existing_tables_dialog();
     }
     // app-closeout 义务 8c(续): AiPrompt 行(ImportSheet.kt:484-497,1090-1094)
     // 消费 —— 把 AI 转换提示词写入系统剪贴板, 复用既有 import_toast 短条

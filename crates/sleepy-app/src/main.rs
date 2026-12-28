@@ -901,6 +901,10 @@ struct ShellApp {
     /// 同折算此槽(LaunchedEffect(statusMsg) Snackbar :1559-1564)。
     import_toast: Option<String>,
     import_toast_until: Option<f64>,
+    /// app-closeout 义务 8c(续二): ExistingTables 弹窗(ImportSheet.kt:766)
+    /// showExistingTables remember 对位; 仅加课模式可点, 新建模式本行不画
+    /// (manual_entry_label/ImportEntryState::rows 已排除)。
+    import_existing_tables_open: bool,
     /// app-closeout 义务 4: lastCaptureResult remember(JwImportActivity.kt:207)。
     /// 宿主注入缝 = note_capture_result(WebView 面接真时一行接上)。
     last_capture_result: Option<sleepy_app::jw_login::frames::FrameCaptureResult>,
@@ -1265,6 +1269,7 @@ impl ShellApp {
             selection_selected: Vec::new(),
             import_toast: None,
             import_toast_until: None,
+            import_existing_tables_open: false,
             // app-closeout 义务 4: remember :207-211 初值 null; 会话单例
             // 构造定戳(JwDiagnosticSession.kt:69 Date() 本地钟)。
             last_capture_result: None,
@@ -1409,6 +1414,7 @@ impl ShellApp {
         self.confirmed_bind_period_id = None;
         self.confirm_rows.clear();
         self.pure_period_name.clear();
+        self.import_existing_tables_open = false;
         let has_target = target > 0 && self.repo.get_table(target).is_some();
         self.import_adding_courses = adding_courses;
         self.import_target_table_id = target;
@@ -4979,6 +4985,10 @@ impl ShellApp {
     /// pendingSelection 勾选界面独立于 preview。桌面经典形态 Area+Frame,
     /// 玻璃光学分支归 CI(与复制弹窗同款折算)。
     fn paint_import_dialogs(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+        if self.import_existing_tables_open {
+            self.paint_existing_tables_dialog(ui.ctx());
+            return;
+        }
         if self.pending_jw_update_confirm.is_some() {
             self.paint_jw_update_confirm_dialog(ui, scheme);
             return;
@@ -5075,6 +5085,85 @@ impl ShellApp {
     fn handle_jw_update_cancel(&mut self) {
         self.pending_jw_update_confirm = None;
         self.clear_jw_update_session();
+    }
+
+    /// ExistingTables 入口行点击(ImportSheet.kt:400-406 onClick): 打开弹窗。
+    pub(crate) fn open_existing_tables_dialog(&mut self) {
+        self.import_existing_tables_open = true;
+    }
+
+    /// ExistingTables 弹窗绘制与动作分发(:766-826)。
+    fn paint_existing_tables_dialog(&mut self, ctx: &egui::Context) {
+        let target = self.import_target_table_id;
+        let sources: Vec<(i64, String)> = self
+            .repo
+            .get_all_tables()
+            .into_iter()
+            .filter(|t| t.id != target)
+            .map(|t| (t.id, t.name))
+            .collect();
+        use sleepy_app::render::import::ExistingTablesDialogAction;
+        match sleepy_app::render::import::show_existing_tables_dialog(ctx, &sources) {
+            ExistingTablesDialogAction::None => {}
+            ExistingTablesDialogAction::Cancel => {
+                self.import_existing_tables_open = false;
+            }
+            ExistingTablesDialogAction::Selected(source_id) => {
+                self.handle_existing_table_selected(source_id);
+            }
+        }
+    }
+
+    /// 选中某张现有课表(:784-821): 读表+生效作息(hydratedWith)+全部课程;
+    /// 空课程报 import_content_empty 且弹窗不关; 非空走与粘贴解析相同的
+    /// buildImportPreview/acceptPreview 入口(groupIdsAuthoritative=true,
+    /// 分组编号按原样保留); 读表失败按 read_failed 文案报错, 弹窗同样不关
+    /// (对位 :816-817 catch 分支不收 showExistingTables)。
+    fn handle_existing_table_selected(&mut self, source_id: i64) {
+        let target = self.import_target_table_id;
+        let Some(table) = self.repo.get_table(source_id) else {
+            if let Some(state) = self.import_state.as_mut() {
+                state.report_error(
+                    sleepy_app::screens::import::entry::ImportError::ReadFailed,
+                    &resolve_string("manage_no_table"),
+                );
+            }
+            return;
+        };
+        let bound = sleepy_jw::pipeline::preview::effective_period_table(&mut self.repo, source_id);
+        let today = self.data_now().date();
+        let effective =
+            sleepy_jw::pipeline::import_policy::hydrated_with(&table, bound.as_ref(), today);
+        let courses = self.repo.get_courses(source_id);
+        if courses.is_empty() {
+            if let Some(state) = self.import_state.as_mut() {
+                state.report_error(
+                    sleepy_app::screens::import::entry::ImportError::ContentEmpty,
+                    "",
+                );
+            }
+            return;
+        }
+        let parsed = sleepy_core::format::native_parser::ParseResult {
+            table_name: effective.name,
+            start_date: effective.start_date,
+            courses,
+            time_json: effective.time_json,
+            nodes_per_day: effective.nodes_per_day,
+            dropped_lines: Vec::new(),
+            warnings: Vec::new(),
+            max_week: effective.max_week,
+            group_ids_authoritative: true,
+            period_table: None,
+            import_source_json: String::new(),
+            combo_schedule_json: String::new(),
+            jw_school_source_json: String::new(),
+        };
+        self.dispatch_preview_outcome(
+            sleepy_app::screens::import::preview_chain::PreviewOutcome::Parsed(parsed),
+            target,
+        );
+        self.import_existing_tables_open = false;
     }
 
     /// 教务更新会话结束(确认成功或取消)的公共清理: 恢复
@@ -11821,6 +11910,73 @@ mod host_import_preview_wiring {
             app.import_toast,
             "点击 AiPrompt 行应显示复制提示"
         );
+    }
+
+    #[test]
+    fn existing_tables_dialog_excludes_target_table() {
+        let mut app = import_app();
+        let target = seed_table(&mut app, "甲");
+        seed_table(&mut app, "乙");
+        app.push_import_entry(true);
+        assert_eq!(
+            Some(target),
+            app.pipeline.selected_table_id(),
+            "加课目标=甲"
+        );
+        app.open_existing_tables_dialog();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 1200.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| app.paint_existing_tables_dialog(ui.ctx()));
+        let has_text = |label: &str| {
+            out.shapes.iter().any(
+                |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.job.text == label),
+            )
+        };
+        assert!(!has_text("甲"), "目标课表不应出现在候选列表中");
+        assert!(has_text("乙"), "非目标课表应出现在候选列表中");
+    }
+
+    #[test]
+    fn existing_tables_empty_source_reports_content_empty_and_keeps_dialog_open() {
+        let mut app = import_app();
+        seed_table(&mut app, "甲");
+        let empty_source = seed_table(&mut app, "乙");
+        app.push_import_entry(true);
+        app.open_existing_tables_dialog();
+        app.handle_existing_table_selected(empty_source);
+        assert_eq!(
+            Some("内容为空"),
+            app.import_state.as_ref().unwrap().error_message(),
+            "空课表应报 import_content_empty"
+        );
+        assert!(app.import_existing_tables_open, "空课表报错后弹窗不应关闭");
+        assert!(app.pending_selection_preview.is_none());
+    }
+
+    #[test]
+    fn existing_tables_with_courses_enters_selection_preview_with_course_count() {
+        let mut app = import_app();
+        seed_table(&mut app, "甲");
+        let source = seed_table(&mut app, "乙");
+        seed_course(&mut app, source, "高数", 1);
+        seed_course(&mut app, source, "大学英语", 2);
+        app.push_import_entry(true);
+        app.open_existing_tables_dialog();
+        app.handle_existing_table_selected(source);
+        assert!(!app.import_existing_tables_open, "成功进入预览应关闭弹窗");
+        let staged = app
+            .pending_selection_preview
+            .as_ref()
+            .expect("非空课表应进入勾选预览");
+        assert_eq!(2, staged.parse_result.courses.len(), "课程数应与源课表一致");
+        assert_eq!(app.import_target_table_id, staged.target_table_id);
     }
 
     #[test]
