@@ -21,7 +21,7 @@ use sleepy_app::widgets::scheme_host::{
     argb_to_color32, resolve_widget_color_scheme, scheme_for_appearance,
 };
 use sleepy_core::model::Course;
-use sleepy_core::prefs::store::JsonFilePrefs;
+use sleepy_core::prefs::store::{JsonFilePrefs, PrefsStore};
 use sleepy_core::time_table::{time_slots_for, DEFAULT_TIME_JSON};
 
 /// 金像 widget_tiers 的三档视口: standard、wide、small。
@@ -1458,4 +1458,100 @@ fn week_view_window_reserves_status_height_out_of_range_or_not_normal() {
         assert_eq!(names, 8, "{label}: 应画出 8 门课名");
         assert_eq!(footer.as_deref(), Some("+4"), "{label}: 页脚应为 +4");
     }
+}
+
+/// 一帧里画出的横向分隔线条数(周视图课间分隔线, 1dp 描边, WidgetBitmapRenderers.kt:1340-1349)。
+fn week_view_separator_line_count(shapes: &[Shape]) -> usize {
+    shapes
+        .iter()
+        .filter(|s| matches!(s, Shape::LineSegment { .. }))
+        .count()
+}
+
+/// 只显示周一两门课的周数据, 用于锁课间分隔线开关(一门课之间只有一条分隔线, 便于计数)。
+fn two_course_monday_week() -> WeekData {
+    let courses: Vec<Course> = (1..=2_i64).map(|id| course(id, 1, id as i32, 1)).collect();
+    let mut week = grid_week(&[(1, courses)]);
+    week.visible_days = vec![1];
+    week
+}
+
+/// 不变量(WG9B-004/WG-10): 周视图课间分隔线开关读 AppPrefs.isWidgetSeparator 同款偏好
+/// (`widget_separator`, WidgetBitmapRenderers.kt:1232、renderWeekViewRegular:1340-1349),
+/// 不得像修复前那样硬编码恒真。关闭偏好后分隔线不画, 课间只留纯空白(课名条数不受影响)。
+#[test]
+fn week_view_separator_follows_widget_separator_pref() {
+    let week = two_course_monday_week();
+
+    let mut on_prefs = JsonFilePrefs::in_memory();
+    on_prefs.put_bool(sleepy_core::prefs::keys::KEY_WIDGET_SEPARATOR, true);
+    let on_shapes = form_frame_with_prefs(WidgetFamily::WeekView, &week, 300.0, 250.0, &on_prefs);
+    assert_eq!(
+        week_view_separator_line_count(&on_shapes),
+        1,
+        "widget_separator=true: 两门课之间应画出 1 条分隔线"
+    );
+    let (names_on, _) = week_view_names_and_footer(&on_shapes);
+    assert_eq!(
+        names_on, 2,
+        "widget_separator=true: 课名条数不受分隔线开关影响"
+    );
+
+    let mut off_prefs = JsonFilePrefs::in_memory();
+    off_prefs.put_bool(sleepy_core::prefs::keys::KEY_WIDGET_SEPARATOR, false);
+    let off_shapes = form_frame_with_prefs(WidgetFamily::WeekView, &week, 300.0, 250.0, &off_prefs);
+    assert_eq!(
+        week_view_separator_line_count(&off_shapes),
+        0,
+        "widget_separator=false: 不应画出分隔线"
+    );
+    let (names_off, _) = week_view_names_and_footer(&off_shapes);
+    assert_eq!(names_off, 2, "widget_separator=false: 课名条数仍不受影响");
+}
+
+/// 不变量(WG-10 核实): 安卓 renderWeekViewRegular 对「当天无课」不画任何状态文案
+/// (`day.courses.isEmpty()` 时跳过胶囊与课名块, 列卡与星期标题照画, WidgetBitmapRenderers.kt:1296-1379
+/// 无 else 分支); 桌面 paint_week_family_columns/paint_week_view_face 同口径, 只有列卡与星期标题,
+/// 没有额外文案。本测试锁定这一致性, 防止后续误加「无课」占位文案。
+#[test]
+fn week_view_no_course_day_paints_no_extra_text() {
+    let mut week = grid_week(&[(1, vec![course(1, 1, 1, 1)]), (2, Vec::new())]);
+    week.visible_days = vec![1, 2];
+    let shapes = form_frame(WidgetFamily::WeekView, &week, 300.0, 250.0);
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text(t) => Some(t.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !texts.iter().any(|t| t.contains("无课")),
+        "当天无课不应画出任何「无课」占位文案, 实际文本: {texts:?}"
+    );
+}
+
+/// 不变量(WG-10 核实): 安卓学期外状态行只在学期外整体画一次居中文案
+/// (`semester_not_started`/`semester_ended`), 不逐列重复、不额外画「无课」提示
+/// (renderWeekViewRegular:1266-1278)。桌面 paint_week_family_columns 同口径。
+#[test]
+fn week_view_out_of_range_paints_single_centered_status_text() {
+    use sleepy_app::widgets::models::SemesterStatus;
+    let mut week = standard_week();
+    week.semester_status = SemesterStatus::BeforeStart;
+    let shapes = form_frame(WidgetFamily::WeekView, &week, 300.0, 250.0);
+    let status_texts: Vec<_> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text(t) if t.galley.job.text == "学期未开始" => {
+                Some(t.galley.job.text.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        status_texts.len(),
+        1,
+        "学期未开始: 应只画出 1 条居中状态文案, 不逐列重复"
+    );
 }

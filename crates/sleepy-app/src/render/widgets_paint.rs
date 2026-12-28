@@ -24,7 +24,7 @@ use sleepy_core::model::Course;
 use sleepy_core::prefs::keys::{
     KEY_HOLIDAY_STYLE, KEY_PERIOD_HEADER_HANGING, KEY_PERIOD_HEADER_LAYOUT,
     KEY_PERIOD_HEADER_SHOW_X, KEY_PERIOD_HEADER_STYLE, KEY_PERIOD_HEADER_TIME_ALIGNMENT,
-    KEY_SHOW_DATE,
+    KEY_SHOW_DATE, KEY_WIDGET_SEPARATOR,
 };
 use sleepy_glass::vertical::fit::{
     day_avail_width, unified_char_size, CardBudget, Measure, NameBudget,
@@ -1432,7 +1432,8 @@ fn week_view_name_line_h(painter: &Painter) -> f32 {
 /// 周视图一帧(renderWeekViewRegular, WidgetBitmapRenderers.kt:1220-1379): 整幅底 → 列框 →
 /// 有课列的至多两行课名(9dp, textPad 4dp, 今天 onPrimaryContainer 透明度 0xD1, 否则
 /// onSurfaceVariant)、课间分隔线、列底「+N」。可见课与「+N」取固定窗结果(对应 visibleByCol 与
-/// footerByCol)。分隔线开关桌面读不到偏好, 按默认值(画)处理。
+/// footerByCol)。分隔线开关读 AppPrefs.isWidgetSeparator 同款偏好(WidgetBitmapRenderers.kt:1232、
+/// WG9B-004), 由调用方(show_week_view_widget)传入。
 #[allow(clippy::too_many_arguments)]
 fn paint_week_view_face(
     painter: &Painter,
@@ -1443,6 +1444,7 @@ fn paint_week_view_face(
     windows: &[WindowResult],
     today: NaiveDate,
     use_alias: bool,
+    show_separator: bool,
 ) {
     use crate::widgets::scheme_host::argb_to_color32;
     let density = 1.0;
@@ -1453,7 +1455,6 @@ fn paint_week_view_face(
     else {
         return;
     };
-    let show_separator = true;
     let text_pad = dp(4.0);
     let course_gap = dp(3.0);
     let measure9 = |t: &str| -> f32 { week_view_name_width(painter, t) };
@@ -1593,6 +1594,7 @@ pub fn show_week_view_widget(
         .map(|w| w.visible.len() as f32 * line_h)
         .sum();
     let mode = form_body_mode(family, policy, content_total, height_dp, fits);
+    let show_separator = prefs.get_bool(KEY_WIDGET_SEPARATOR, true);
     let s = widget_bitmap_scheme(
         prefs,
         &data.theme_key,
@@ -1610,6 +1612,7 @@ pub fn show_week_view_widget(
                 &windows,
                 today,
                 use_alias,
+                show_separator,
             );
             ui.advance_cursor_after_rect(rect);
         }
@@ -1626,6 +1629,7 @@ pub fn show_week_view_widget(
                     &windows,
                     today,
                     use_alias,
+                    show_separator,
                 );
             });
         }
