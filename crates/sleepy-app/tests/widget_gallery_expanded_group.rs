@@ -115,20 +115,36 @@ fn expanded_group_header_click_returns_group_key_to_collapse() {
     assert_eq!(clicked, Some(key), "点展开组标题应回传该组 key, 供外层收起");
 }
 
+/// 变体卡预览图纹理矩形: Image::paint_at 最终落地为
+/// RectShape::filled(rect, corner_radius, tint).with_texture(id, uv)
+/// (egui-0.38.0 src/widgets/image.rs::paint_texture_at), 即带 brush 的
+/// Shape::Rect; 组展开底板背景矩形没有纹理, brush 为 None, 据此过滤。
+fn textured_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
+    shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+            _ => None,
+        })
+        .collect()
+}
+
 /// 点变体卡能传回 receiver 名。
 #[test]
 fn expanded_group_variant_click_returns_receiver_name() {
     let ctx = Context::default();
     install_fonts(&ctx);
     let scheme = light_scheme();
-    let groups = build_groups();
     let target = find_group(|g| g.is_multi_size);
     let key = target.key.clone();
     let variant = target.all_variants[0];
+    // 只用目标组一个元素的切片去建行/绘制, 避免把其他收起组的预览图也
+    // 算进来(收起卡也会画真实预览图纹理, 不止展开组里的变体卡)。
+    let only_target = std::slice::from_ref(&target);
 
     let paint = |ui: &mut egui::Ui, interaction: &GalleryInteraction| -> Option<String> {
-        let rows = build_gallery_rows(&groups, Some(key.as_str()));
-        show_gallery(ui, &scheme, &groups, &rows, interaction, style())
+        let rows = build_gallery_rows(only_target, Some(key.as_str()));
+        show_gallery(ui, &scheme, only_target, &rows, interaction, style())
     };
 
     let interaction = GalleryInteraction::default();
@@ -145,19 +161,15 @@ fn expanded_group_variant_click_returns_receiver_name() {
     });
     probe.textures_delta.clear();
 
-    // 变体卡无纹理落地(测试环境未注册纹理), 画面落到底色块兜底矩形;
-    // 取第一个兜底矩形的中心作为点击位置(行排布保证它就是 all_variants[0] 的卡)。
-    // 兜底矩形圆角固定 20.0(gallery_card 的 rect_filled(image_rect, 20.0, ...)),
-    // 与展开组底板圆角(group_corner_dp, classic=16.0)不同, 借此把组底板背景矩形
-    // 过滤掉, 只留变体卡本身。
-    let rect = probe
-        .shapes
-        .iter()
-        .find_map(|c| match &c.shape {
-            Shape::Rect(r) if r.corner_radius == egui::CornerRadius::same(20) => Some(r.rect),
-            _ => None,
-        })
-        .expect("变体卡预览图缺纹理时应兜底画矩形");
+    // widget_preview_images::preview_texture 能正常解码内置预览图, 变体卡
+    // 画的是带纹理的 Image, 不再落到兜底底色块; 取第一张预览图纹理矩形的
+    // 中心作为点击位置(行排布保证它就是 all_variants[0] 的卡, 且已用
+    // only_target 排除了其他组的预览图纹理)。
+    let rects = textured_rects(&probe.shapes);
+    let rect = rects
+        .first()
+        .copied()
+        .expect("变体卡应画出带纹理的预览图矩形");
     let pos = rect.center();
 
     let press = RawInput {
@@ -205,17 +217,19 @@ fn expanded_group_odd_variant_last_row_width_matches_previous_row() {
     let ctx = Context::default();
     install_fonts(&ctx);
     let scheme = light_scheme();
-    let groups = build_groups();
     let target = find_group(|g| g.all_variants.len() % 2 == 1 && g.all_variants.len() > 1);
     assert!(
         target.all_variants.len() >= 3,
         "需要至少 3 个变体的奇数组才能验证最后一行 vs 上一行"
     );
     let key = target.key.clone();
+    // 只用目标组一个元素的切片去建行/绘制, 避免把其他收起组的预览图也
+    // 算进来。
+    let only_target = std::slice::from_ref(&target);
 
     let paint = |ui: &mut egui::Ui, interaction: &GalleryInteraction| -> Option<String> {
-        let rows = build_gallery_rows(&groups, Some(key.as_str()));
-        show_gallery(ui, &scheme, &groups, &rows, interaction, style())
+        let rows = build_gallery_rows(only_target, Some(key.as_str()));
+        show_gallery(ui, &scheme, only_target, &rows, interaction, style())
     };
     let interaction = GalleryInteraction::default();
 
@@ -231,36 +245,26 @@ fn expanded_group_odd_variant_last_row_width_matches_previous_row() {
     });
     probe.textures_delta.clear();
 
-    // 变体卡无纹理落地, 兜底矩形按绘制顺序一一对应 all_variants 的行主序排布:
-    // 两列一行, 奇数组最后一行只画 1 个矩形(左列), 右列补空位不画矩形。
-    // 同上, 用圆角 20.0 把变体卡兜底矩形与组底板背景矩形区分开。
-    let mut rects: Vec<egui::Rect> = probe
-        .shapes
-        .iter()
-        .filter_map(|c| match &c.shape {
-            Shape::Rect(r) if r.corner_radius == egui::CornerRadius::same(20) => Some(r.rect),
-            _ => None,
-        })
-        .collect();
-    // 按绘制顺序本就是行主序, 不需要重排; 仅断言数量与奇数变体数一致。
+    // widget_preview_images::preview_texture 能正常解码内置预览图, 预览图
+    // 纹理矩形按绘制顺序一一对应 all_variants 的行主序排布: 两列一行, 奇数组
+    // 最后一行只画 1 张图(左列), 右列补空位不画。用 only_target 排除了其他
+    // 组的预览图纹理, 剩下的带纹理矩形数就应恰等于该组变体数。
+    let mut rects: Vec<egui::Rect> = textured_rects(&probe.shapes);
     assert_eq!(
         rects.len(),
         target.all_variants.len(),
-        "兜底矩形数应等于该组变体数(每个变体恰一张底色块)"
+        "预览图纹理矩形数应等于该组变体数(每个变体恰一张预览图)"
     );
     rects.sort_by(|a, b| a.min.y.partial_cmp(&b.min.y).unwrap());
     let first_row_left = rects[0];
     let last_row_left = rects[rects.len() - 1];
+    // 预览图按比例 Fit 居中在格子里, 不同变体宽高比不同, 不能再比较图的
+    // 宽度/起点 x 本身; 改为比较同一列(左列)图的中心横坐标, 这仍能验证
+    // 奇数组最后一行单图没有整体错位到别的列。
     assert!(
-        (first_row_left.width() - last_row_left.width()).abs() < 0.5,
-        "最后一行左列宽度应与上一行左列宽度一致: {} vs {}",
-        first_row_left.width(),
-        last_row_left.width()
-    );
-    assert!(
-        (first_row_left.min.x - last_row_left.min.x).abs() < 0.5,
-        "最后一行左列起点 x 应与上一行左列起点 x 一致: {} vs {}",
-        first_row_left.min.x,
-        last_row_left.min.x
+        (first_row_left.center().x - last_row_left.center().x).abs() < 0.5,
+        "最后一行左列图中心横坐标应与上一行左列图中心横坐标一致: {} vs {}",
+        first_row_left.center().x,
+        last_row_left.center().x
     );
 }
