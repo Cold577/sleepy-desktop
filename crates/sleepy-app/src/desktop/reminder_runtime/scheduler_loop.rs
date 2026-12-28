@@ -461,6 +461,9 @@ mod tests {
     #[derive(Default)]
     struct NoopSink {
         shown: Vec<crate::desktop::notify::DesktopNotification>,
+        /// 批次 7: 经 `show_muted` 落地的通知单独记一份, 便于断言"连堂/DND
+        /// 期间第 2 节是静音展示, 不是整条丢弃"。
+        muted_shown: Vec<crate::desktop::notify::DesktopNotification>,
     }
 
     impl NotificationSink for NoopSink {
@@ -469,6 +472,14 @@ mod tests {
             notification: &crate::desktop::notify::DesktopNotification,
         ) -> Result<(), String> {
             self.shown.push(notification.clone());
+            Ok(())
+        }
+
+        fn show_muted(
+            &mut self,
+            notification: &crate::desktop::notify::DesktopNotification,
+        ) -> Result<(), String> {
+            self.muted_shown.push(notification.clone());
             Ok(())
         }
     }
@@ -764,9 +775,9 @@ mod tests {
         );
     }
 
-    // ==================== 7) 连堂课免打扰 ====================
+    // ==================== 7) 连堂课免打扰 (批次 7 改为静音展示, 见下方注记) ====================
     #[test]
-    fn back_to_back_classes_suppress_next_before_class_notification() {
+    fn back_to_back_classes_mute_next_before_class_notification() {
         let mut p = harness_prefs();
         p.set_before_class_enabled(true);
         // 第 2 节课前提醒窗口特意设大 (50 分钟), 让它落在第 1 节的上课区间
@@ -812,18 +823,30 @@ mod tests {
             !r.before_class_sent.is_empty() || !r.before_class_suppressed.is_empty(),
             "到点应该有一次判定 (发送或抑制)"
         );
+        // 批次 7 核实并改正: 安卓免打扰不整条丢弃通知, 只是不响铃
+        // (ClassDndScheduler.applyDnd :210-229, 两个渠道都没有 setBypassDnd,
+        // CourseNotificationScheduler.kt:79-92); `dispatch` 现在对 DND 期间
+        // 的通知改调 `sink.show_muted` 而不是整体返回 `None`, 所以
+        // `before_class_sent` (对位 `dispatch` 返回 `Ok(true)`) 包含第 2 节,
+        // `before_class_suppressed` 为空——"抑制"这个结果分支现在只对应
+        // 业务门控拦截, 不再对应 DND。
         assert!(
-            r.before_class_sent.is_empty(),
-            "连堂期间第 2 节的课前提醒应被 DND 整体静默, 不应真正弹出"
+            r.before_class_suppressed.is_empty(),
+            "DND 不再是「业务门控拦截」分支, 第 2 节不应落进 before_class_suppressed"
         );
         assert_eq!(
-            r.before_class_suppressed,
+            r.before_class_sent,
             vec![crate::desktop::reminder::RC_BEFORE_CLASS_BASE + 8]
         );
         assert_eq!(
             sink.shown.len(),
             1,
-            "只有第 1 节的提醒真正弹出, 第 2 节被静默"
+            "只有第 1 节经正常 show 落地 (不在任何上课区间内, 没有 DND)"
+        );
+        assert_eq!(
+            sink.muted_shown.len(),
+            1,
+            "第 2 节经 show_muted 静音展示, 不是整条丢弃"
         );
     }
 }
