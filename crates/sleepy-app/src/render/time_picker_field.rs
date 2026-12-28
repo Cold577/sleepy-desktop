@@ -17,12 +17,21 @@
 //! `show_color_picker` 弹窗（同样只用经典态按钮、不分玻璃态）先例一致，
 //! 不构成比安卓多做的行为（安卓玻璃态只是经典态的替代观感，功能等价）。
 
-use egui::{Id, Ui};
+use egui::{Color32, Id, Ui};
 
 use crate::render::strings::resolve_string;
 use crate::render::time_picker::{self, TimePickerOutcome, TimePickerState};
 use crate::theme::palette::WakeUpColorScheme;
+use crate::theme::type_scale::{text_format, TypeToken};
 use sleepy_core::prefs::store::UiStyle;
+
+/// 弹窗标题行（`select_time`，`AlertDialog` 标题槽）。
+fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32) {
+    let mut format = text_format(token);
+    format.color = color;
+    let job = egui::text::LayoutJob::single_section(text.to_string(), format);
+    ui.add(egui::Label::new(job));
+}
 
 /// 弹窗帧间临时内存：是否打开 + 当前编辑中的表盘状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,30 +68,39 @@ pub fn time_field_with_dialog(
             .state
             .unwrap_or_else(|| TimePickerState::from_value(value));
         let mut keep_open = true;
-        egui::Window::new(resolve_string("select_time"))
-            .id(id.with("dialog"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ui.ctx(), |ui| {
-                match time_picker::paint_time_dialog(
+        // `egui::Modal`：带背景挡板的居中弹窗；点挡板（弹窗外）视为取消，
+        // `should_close()` 涵盖挡板点击与 Esc（对应 `onDismissRequest`，
+        // 值不写回）；点弹窗内部命中挡板之外的区域不触发关闭。
+        let modal = egui::Modal::new(id.with("dialog")).show(ui.ctx(), |ui| {
+            let mut outcome = TimePickerOutcome::None;
+            ui.vertical(|ui| {
+                styled_label(
                     ui,
-                    scheme,
-                    &mut state,
-                    UiStyle::Classic,
-                    false,
-                ) {
-                    TimePickerOutcome::Confirm(text) => {
-                        *value = text;
-                        changed = true;
-                        keep_open = false;
-                    }
-                    TimePickerOutcome::Cancel => {
-                        keep_open = false;
-                    }
-                    TimePickerOutcome::None => {}
-                }
+                    &resolve_string("select_time"),
+                    TypeToken::HeadlineSmall,
+                    scheme.on_surface,
+                );
+                ui.add_space(8.0);
+                outcome =
+                    time_picker::paint_time_dialog(ui, scheme, &mut state, UiStyle::Classic, false);
             });
+            outcome
+        });
+        match modal.inner {
+            TimePickerOutcome::Confirm(text) => {
+                *value = text;
+                changed = true;
+                keep_open = false;
+            }
+            TimePickerOutcome::Cancel => {
+                keep_open = false;
+            }
+            TimePickerOutcome::None => {
+                if modal.should_close() {
+                    keep_open = false;
+                }
+            }
+        }
         memory.open = keep_open;
         memory.state = if keep_open { Some(state) } else { None };
     } else {
@@ -96,11 +114,154 @@ pub fn time_field_with_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::{Pos2, Rect};
 
     #[test]
     fn dialog_memory_default_is_closed() {
         let memory = DialogMemory::default();
         assert!(!memory.open);
         assert_eq!(memory.state, None);
+    }
+
+    /// 跑一帧：在无边距、不带标题栏、固定在原点的窗口里画字段+弹窗，
+    /// 字段矩形左上角贴在 `(0,0)`（`Frame::NONE`、`fixed_pos(ZERO)`）。
+    fn run_field_frame(
+        ctx: &egui::Context,
+        scheme: &WakeUpColorScheme,
+        id: Id,
+        value: &mut String,
+        width: f32,
+        input: egui::RawInput,
+    ) -> egui::FullOutput {
+        ctx.run_pass(input, |ctx| {
+            egui::Window::new("tp_field_test")
+                .id(egui::Id::new("tp_field_test"))
+                .fixed_pos(Pos2::ZERO)
+                .title_bar(false)
+                .resizable(false)
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    time_field_with_dialog(ui, scheme, id, value, "label", width, false);
+                });
+        })
+    }
+
+    fn screen_input(events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0))),
+            events,
+            ..Default::default()
+        }
+    }
+
+    /// 移动/按下/抬起各一帧，触发一次真实指针点击。
+    fn click_at(
+        ctx: &egui::Context,
+        scheme: &WakeUpColorScheme,
+        id: Id,
+        value: &mut String,
+        width: f32,
+        pos: Pos2,
+    ) {
+        run_field_frame(
+            ctx,
+            scheme,
+            id,
+            value,
+            width,
+            screen_input(vec![egui::Event::PointerMoved(pos)]),
+        );
+        run_field_frame(
+            ctx,
+            scheme,
+            id,
+            value,
+            width,
+            screen_input(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }]),
+        );
+        run_field_frame(
+            ctx,
+            scheme,
+            id,
+            value,
+            width,
+            screen_input(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }]),
+        );
+    }
+
+    #[test]
+    fn clicking_outside_modal_closes_without_writing_back() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        let scheme = crate::theme::palette::light_scheme();
+        let id = Id::new("tp_field_outside_test");
+        let mut value = "09:00".to_string();
+        let width = 120.0;
+        // 字段矩形贴在 (0,0)，宽 120、高 56，点字段中心打开弹窗。
+        click_at(
+            &ctx,
+            &scheme,
+            id,
+            &mut value,
+            width,
+            Pos2::new(width / 2.0, 28.0),
+        );
+        run_field_frame(&ctx, &scheme, id, &mut value, width, screen_input(vec![]));
+        let memory: DialogMemory = ctx
+            .memory(|m| m.data.get_temp(id))
+            .expect("打开弹窗后应有帧间内存");
+        assert!(memory.open, "点字段后弹窗应处于打开状态");
+        // 弹窗居中于 400x400 视口（中心 200,200）；挡板覆盖整个视口，取
+        // 远离弹窗内容的角落点击，等同「点弹窗外部」。
+        click_at(&ctx, &scheme, id, &mut value, width, Pos2::new(390.0, 10.0));
+        let memory: DialogMemory = ctx.memory(|m| m.data.get_temp(id)).unwrap_or_default();
+        assert!(!memory.open, "点弹窗外部应关闭弹窗");
+        assert_eq!(value, "09:00", "点弹窗外部取消，值不写回");
+    }
+
+    #[test]
+    fn clicking_inside_modal_does_not_close() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        let scheme = crate::theme::palette::light_scheme();
+        let id = Id::new("tp_field_inside_test");
+        let mut value = "09:00".to_string();
+        let width = 120.0;
+        click_at(
+            &ctx,
+            &scheme,
+            id,
+            &mut value,
+            width,
+            Pos2::new(width / 2.0, 28.0),
+        );
+        run_field_frame(&ctx, &scheme, id, &mut value, width, screen_input(vec![]));
+        let memory: DialogMemory = ctx
+            .memory(|m| m.data.get_temp(id))
+            .expect("打开弹窗后应有帧间内存");
+        assert!(memory.open);
+        // 视口中心落在居中弹窗的内容区域内（标题/表盘所在的竖排列），
+        // 属于「点弹窗内部」，不应关闭、不应改动值。
+        click_at(
+            &ctx,
+            &scheme,
+            id,
+            &mut value,
+            width,
+            Pos2::new(200.0, 160.0),
+        );
+        let memory: DialogMemory = ctx.memory(|m| m.data.get_temp(id)).unwrap_or_default();
+        assert!(memory.open, "点弹窗内部不应关闭");
+        assert_eq!(value, "09:00");
     }
 }

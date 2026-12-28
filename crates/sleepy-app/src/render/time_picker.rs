@@ -71,6 +71,9 @@ pub struct TimePickerState {
     pub minute: u8,
     /// 当前编辑的是时（true）还是分（false）。
     pub editing_hour: bool,
+    /// 选小时时点一下/拖动松手后，安排在此刻（`egui` 上下文时间，毫秒）
+    /// 自动切到选分钟；`None` 表示未安排。选分钟松手不安排（`:1924-1928`）。
+    pub auto_switch_deadline_ms: Option<u64>,
 }
 
 impl TimePickerState {
@@ -79,6 +82,7 @@ impl TimePickerState {
             hour: hour.min(23),
             minute: minute.min(59),
             editing_hour: true,
+            auto_switch_deadline_ms: None,
         }
     }
 
@@ -103,6 +107,18 @@ impl TimePickerState {
         }
     }
 
+    /// 拖动表盘某处（`onDrag`，`:3068-3073`）：小时仍就近取整到小时刻度（与点
+    /// 一致，`RadiansPerHour` 本身就是最小粒度）；分钟不吸附 5 分钟刻度，按角度
+    /// 就近取任意一分钟（`toMinute()` 以 1 分钟为最小粒度，`:1862-1865`）。
+    pub fn drag_at(&mut self, center: Pos2, point: Pos2) {
+        if self.editing_hour {
+            let (hour, _) = dial_hour_minute(center, point, true);
+            self.hour = hour;
+        } else {
+            self.minute = dial_minute_drag(center, point);
+        }
+    }
+
     /// 切换正在编辑的字段（点表盘外的时/分标签，或键盘切换）。
     pub fn toggle_field(&mut self) {
         self.editing_hour = !self.editing_hour;
@@ -116,7 +132,33 @@ impl TimePickerState {
             self.minute = ((self.minute as i16 + delta as i16 * 5).rem_euclid(60)) as u8;
         }
     }
+
+    /// 选小时时点一下/拖动松手：安排 100ms 后自动切到选分钟
+    /// （`autoSwitchToMinute` + `delay(100)`，`:1924-1928`、`:3071-3073`）。
+    /// 选分钟松手不安排（安卓只在 `selection == Hour` 时触发）。
+    pub fn schedule_auto_switch(&mut self, now_ms: u64) {
+        if self.editing_hour {
+            self.auto_switch_deadline_ms = Some(now_ms + AUTO_SWITCH_DELAY_MS);
+        }
+    }
+
+    /// 每帧轮询：到点则切到选分钟并清空计时，返回 `None`；未到点返回还需
+    /// 等待的毫秒数（供调用方 `request_repaint_after` 确保会被重绘唤醒）。
+    pub fn poll_auto_switch(&mut self, now_ms: u64) -> Option<u64> {
+        match self.auto_switch_deadline_ms {
+            Some(deadline) if now_ms >= deadline => {
+                self.editing_hour = false;
+                self.auto_switch_deadline_ms = None;
+                None
+            }
+            Some(deadline) => Some(deadline - now_ms),
+            None => None,
+        }
+    }
 }
+
+/// 选小时松手后自动切到选分钟的延迟（`delay(100)`，`:1924-1925`）。
+pub const AUTO_SWITCH_DELAY_MS: u64 = 100;
 
 /// 表盘角度→时间：正上方为 12 点，顺时针递增；`editing_hour` 时内圈加 12。
 /// 分钟落到 5 分钟刻度（Material TimePicker 的 snap 行为）。
@@ -141,6 +183,21 @@ pub fn dial_hour_minute(center: Pos2, point: Pos2, editing_hour: bool) -> (u8, u
         let minute = ((((angle / 6.0 / 5.0).round() as i32) * 5).rem_euclid(60)) as u8;
         (0, minute)
     }
+}
+
+/// 拖动分钟表盘（`onDrag`，不吸附 5 分钟刻度）：角度就近取整到单个分钟
+/// （对照 `toMinute()`：`minuteOffset = RadiansPerMinute/2`、
+/// `totalOffset = minuteOffset + QuarterCircle`，`:1862-1865`，
+/// 换算成角度制即“就近取整到 1 分钟”，与 `dial_hour_minute` 用同一套
+/// 顺时针、正上方为 0 的角度定义）。
+pub fn dial_minute_drag(center: Pos2, point: Pos2) -> u8 {
+    let dx = point.x - center.x;
+    let dy = point.y - center.y;
+    let mut angle = dx.atan2(-dy).to_degrees();
+    if angle < 0.0 {
+        angle += 360.0;
+    }
+    ((angle / 6.0).round() as i32).rem_euclid(60) as u8
 }
 
 /// 表盘圆外接矩形（居中于父矩形中心）。
@@ -265,9 +322,16 @@ pub fn paint_time_header(
 
 /// 画 24 小时表盘（不含标题与按钮）。
 pub fn paint_dial(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, state: &mut TimePickerState) {
+    // 轮询自动切换（`:1924-1928`）：到点切到选分钟；未到点申请在剩余时间后
+    // 重绘，保证即使用户不再交互计时也会被唤醒（`ctx.request_repaint_after`）。
+    let now_ms = (ui.input(|i| i.time) * 1000.0) as u64;
+    if let Some(remaining_ms) = state.poll_auto_switch(now_ms) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(remaining_ms.max(1)));
+    }
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(DIAL_DIAMETER_DP, DIAL_DIAMETER_DP),
-        egui::Sense::click(),
+        egui::Sense::click_and_drag(),
     );
     let center = rect.center();
     let painter = ui.painter();
@@ -333,7 +397,16 @@ pub fn paint_dial(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, state: &mut Tim
     if response.clicked() {
         if let Some(pos) = response.interact_pointer_pos() {
             state.tap_at(center, pos);
+            state.schedule_auto_switch(now_ms);
         }
+    }
+    if response.dragged() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            state.drag_at(center, pos);
+        }
+    }
+    if response.drag_stopped() {
+        state.schedule_auto_switch(now_ms);
     }
 }
 
@@ -534,6 +607,10 @@ pub fn paint_time_dialog(
     ui.add_space(36.0);
     paint_dial(ui, scheme, state);
     ui.add_space(24.0);
+    if style == UiStyle::Classic {
+        // 经典态按钮前再留 12dp（玻璃态走原生动作槽，不加这段）。
+        ui.add_space(12.0);
+    }
     let (confirmed, cancelled) = paint_dialog_actions(ui, scheme, style, glass_host_present);
     if confirmed {
         outcome = TimePickerOutcome::Confirm(state.confirm_text());
@@ -861,5 +938,189 @@ mod tests {
         assert!(state.editing_hour, "点时块应切回选小时，时间值不变");
         assert_eq!(state.hour, 9);
         assert_eq!(state.minute, 0);
+    }
+
+    /// 跑一帧：在不带标题栏、无边距的固定位置窗口里画表盘本体，表盘外接矩形
+    /// 左上角贴在 `(0,0)`，中心固定在 `(128,128)`，与既有角度/半径测试同一套
+    /// 坐标系。`time` 显式设置，供自动切换计时断言使用。
+    fn run_dial_frame(
+        ctx: &egui::Context,
+        scheme: &WakeUpColorScheme,
+        state: &mut TimePickerState,
+        input: egui::RawInput,
+    ) -> egui::FullOutput {
+        ctx.run_pass(input, |ctx| {
+            egui::Window::new("tp_dial_test")
+                .id(egui::Id::new("tp_dial_test"))
+                .fixed_pos(Pos2::ZERO)
+                .title_bar(false)
+                .resizable(false)
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    paint_dial(ui, scheme, state);
+                });
+        })
+    }
+
+    fn dial_center() -> Pos2 {
+        Pos2::new(128.0, 128.0)
+    }
+
+    fn point_at_degrees(degrees: f32, radius: f32) -> Pos2 {
+        let rad = degrees.to_radians();
+        let center = dial_center();
+        Pos2::new(center.x + radius * rad.sin(), center.y - radius * rad.cos())
+    }
+
+    fn timed_input(time_s: f64, events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0))),
+            time: Some(time_s),
+            events,
+            ..Default::default()
+        }
+    }
+
+    /// 点一下表盘某处：移动/按下/抬起各一帧，每帧时间显式为 `time_s`。
+    fn tap_dial_at(
+        ctx: &egui::Context,
+        scheme: &WakeUpColorScheme,
+        state: &mut TimePickerState,
+        pos: Pos2,
+        time_s: f64,
+    ) {
+        run_dial_frame(
+            ctx,
+            scheme,
+            state,
+            timed_input(time_s, vec![egui::Event::PointerMoved(pos)]),
+        );
+        run_dial_frame(
+            ctx,
+            scheme,
+            state,
+            timed_input(
+                time_s,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                }],
+            ),
+        );
+        run_dial_frame(
+            ctx,
+            scheme,
+            state,
+            timed_input(
+                time_s,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                }],
+            ),
+        );
+    }
+
+    /// 从 `start` 拖到 `end`：按下、移动（持续按住，触发 `dragged()`）、抬起。
+    fn drag_dial(
+        ctx: &egui::Context,
+        scheme: &WakeUpColorScheme,
+        state: &mut TimePickerState,
+        start: Pos2,
+        end: Pos2,
+        time_s: f64,
+    ) {
+        run_dial_frame(
+            ctx,
+            scheme,
+            state,
+            timed_input(time_s, vec![egui::Event::PointerMoved(start)]),
+        );
+        run_dial_frame(
+            ctx,
+            scheme,
+            state,
+            timed_input(
+                time_s,
+                vec![egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                }],
+            ),
+        );
+        run_dial_frame(
+            ctx,
+            scheme,
+            state,
+            timed_input(time_s, vec![egui::Event::PointerMoved(end)]),
+        );
+        run_dial_frame(
+            ctx,
+            scheme,
+            state,
+            timed_input(
+                time_s,
+                vec![egui::Event::PointerButton {
+                    pos: end,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                }],
+            ),
+        );
+    }
+
+    #[test]
+    fn tapping_hour_then_time_passing_switches_to_minute() {
+        let ctx = no_animation_ctx();
+        let scheme = crate::theme::palette::light_scheme();
+        let mut state = TimePickerState::new(9, 0);
+        assert!(state.editing_hour);
+        // 点外圈 3 点方向，松手安排 100ms 后自动切换（`schedule_auto_switch`）。
+        tap_dial_at(
+            &ctx,
+            &scheme,
+            &mut state,
+            point_at_degrees(90.0, OUTER_RADIUS_DP),
+            0.0,
+        );
+        assert!(state.editing_hour, "刚松手，100ms 还没到，仍选小时");
+        // 再跑一帧，时间推进到 200ms（> 100ms），轮询应触发切换且不依赖新点击。
+        run_dial_frame(&ctx, &scheme, &mut state, timed_input(0.2, vec![]));
+        assert!(!state.editing_hour, "100ms 过后应自动切到选分钟");
+    }
+
+    #[test]
+    fn dragging_to_minute_37_gives_37() {
+        let ctx = no_animation_ctx();
+        let scheme = crate::theme::palette::light_scheme();
+        let mut state = TimePickerState::new(9, 0);
+        state.toggle_field();
+        assert!(!state.editing_hour);
+        let start = point_at_degrees(0.0, OUTER_RADIUS_DP);
+        let end = point_at_degrees(37.0 * 6.0, OUTER_RADIUS_DP);
+        drag_dial(&ctx, &scheme, &mut state, start, end, 0.0);
+        assert_eq!(
+            state.minute, 37,
+            "拖动不吸附 5 分钟刻度，按角度就近取整分钟"
+        );
+    }
+
+    #[test]
+    fn tapping_near_minute_37_snaps_to_35() {
+        let ctx = no_animation_ctx();
+        let scheme = crate::theme::palette::light_scheme();
+        let mut state = TimePickerState::new(9, 0);
+        state.toggle_field();
+        assert!(!state.editing_hour);
+        let pos = point_at_degrees(37.0 * 6.0, OUTER_RADIUS_DP);
+        tap_dial_at(&ctx, &scheme, &mut state, pos, 0.0);
+        assert_eq!(state.minute, 35, "点选分钟就近吸附到 5 的倍数");
     }
 }
