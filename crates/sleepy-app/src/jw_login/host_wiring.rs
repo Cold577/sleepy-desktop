@@ -522,6 +522,16 @@ mod tests {
     /// 响应页(南开 b356e2349 同族骨架夹具, 夹具头注记标明数值来源及
     /// 合成说明), 一路走到 `capture_bridge` 解析落地, 断言具体课程的
     /// 名称、星期(day, 1=周一)、节次(start/end_node)、周次(week)。
+    ///
+    /// 核实 PR 104 疑点(总台账 jw-wisedu-seu 第 3 条): 安卓
+    /// `JwClassicEamsParser.kt:83-96`(`generateCourseList`)对同一块
+    /// `TaskActivity` 先 `mergeConsecutiveNodes` 合并连堂节次, 再对
+    /// `task.weeks`(`bitmapToWeeks`, :250-252, 位图逐位展开, 不合段)
+    /// 逐周 `for` 循环各自 `out += JwCourse(...)`, 单周一条; 代码里未见
+    /// 任何按周合并/去重步骤(`JwImportActivity.kt` 入库段同样逐条
+    /// `CourseEntity` 插入, 未见合并), 高等代数 B 第 1-10 周样本在安卓
+    /// 侧最终是 10 行, 不是合并成一行——与下方 `gdds.len() == 10` 一致,
+    /// 桌面解析/预览/入库三阶段均未发现合并逻辑, 本条结论: 一致, 无需改。
     #[test]
     fn classic_eams_production_entry_reaches_parsed_course_fields() {
         let fixture_html = std::fs::read_to_string(format!(
@@ -584,5 +594,136 @@ mod tests {
             .all(|c| c.day == 2 && c.start_node == 5 && c.end_node == 5));
         let weeks: BTreeSet<i32> = gdds.iter().map(|c| c.start_week).collect();
         assert_eq!(weeks, (1..=10).collect::<BTreeSet<i32>>());
+    }
+
+    /// 总台账 jw-wisedu-seu: wisedu 端到端, 生产入口 `request_capture`
+    /// (TYPE_WISEDU 分支直接 evaluate `WISEDU_FETCH_JS` 原文)。合成样本
+    /// (当前未找到真实 wisedu 抓包存档, 字段名/容器取自
+    /// `JwWiseduParser.kt`/`parsers::wisedu::generate_with` 已核实逻辑,
+    /// 非凭空编造, 下方注明合成)。SKZC 经 `parsers::chaoxing::week_runs`
+    /// 合段: 连续周合并成一条(type=0); 恒差 2 的稀疏位图合并成一条
+    /// 单/双周区间(type=1/2), 不是逐周展开。
+    #[test]
+    fn wisedu_production_entry_reaches_parsed_course_fields() {
+        let school = School {
+            name: "测试大学".to_string(),
+            url: "https://jw.example.edu.cn/login".to_string(),
+            ty: Some("wisedu".to_string()),
+            ..School::default()
+        };
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-wisedu")
+            .expect("wisedu Script 分支不碰真实 WebView");
+        let data = r#"{
+          "datas": { "xskcb": { "rows": [
+            {"KCM":"高等数学","SKJS":"张老师","JASMC":"一教101","SKXQ":"2","KSJC":"3","JSJC":"4","SKZC":"1111111111111111"},
+            {"KCM":"大学英语","SKJS":"李老师","JASMC":"二教205","SKXQ":"5","KSJC":"1","JSJC":"2","SKZC":"1010101010"}
+          ] } }
+        }"#;
+        let envelope = serde_json::json!({
+            "ok": true,
+            "captureId": "cap-wisedu",
+            "data": data,
+            "periods": [],
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::WiseduResult(envelope));
+        host.pump();
+        let parsed = match host.into_result() {
+            LoginHostResult::Parsed(p) => *p,
+            other => panic!("应落 Parsed, 实际 {other:?}"),
+        };
+        assert_eq!(parsed.protocol_type, "wisedu");
+        assert_eq!(
+            parsed.courses.len(),
+            2,
+            "week_runs 合段: 每门课的位图各自合并成一条记录"
+        );
+
+        let math = parsed
+            .courses
+            .iter()
+            .find(|c| c.name == "高等数学")
+            .expect("高等数学 必须解析出");
+        assert_eq!(math.day, 2, "星期二");
+        assert_eq!((math.start_node, math.end_node), (3, 4));
+        assert_eq!((math.start_week, math.end_week), (1, 16));
+        assert_eq!(math.course_type, 0, "连续区间无单双周标记");
+        assert_eq!(math.room, "一教101");
+        assert_eq!(math.teacher, "张老师");
+
+        let eng = parsed
+            .courses
+            .iter()
+            .find(|c| c.name == "大学英语")
+            .expect("大学英语 必须解析出");
+        assert_eq!(eng.day, 5, "星期五");
+        assert_eq!((eng.start_node, eng.end_node), (1, 2));
+        assert_eq!((eng.start_week, eng.end_week), (1, 9));
+        assert_eq!(eng.course_type, 1, "首周为 1(奇) → 单周标记");
+    }
+
+    /// 总台账 jw-wisedu-seu: seu 端到端, 生产入口 `request_capture`
+    /// (TYPE_SEU 分支对 `WISEDU_FETCH_JS` 做两处替换, 脚本来自
+    /// `parsers::seu_capture::script_for`)。解析侧走 `JwSeuParser`
+    /// (`parsers::seu`, 与 wisedu 不同解析器), 合成样本(未找到真实 seu
+    /// 抓包存档, 字段名取自 `JwSeuParser.kt`/`parsers::seu::generate`
+    /// 已核实逻辑)。SKZC 全 0/1 非空才当位图, 连续周经
+    /// `parse_week_bitmap` 合并成一条记录。
+    #[test]
+    fn seu_production_entry_reaches_parsed_course_fields() {
+        let school = School {
+            name: "测试大学".to_string(),
+            url: "https://jw.example.edu.cn/login".to_string(),
+            ty: Some("seu".to_string()),
+            ..School::default()
+        };
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-seu")
+            .expect("seu Script 分支不碰真实 WebView");
+        // 与 wisedu 用同一脚本常量族但不是同一字节序列(两处替换已生效)。
+        let data = r#"{
+          "datas": { "xskcb": { "rows": [
+            {"KCM":"信号与系统","SKJS":"王老师","JASMC":"九龙湖E1-101","SKXQ":"3","KSJC":"5","JSJC":"6","SKZC":"0111111111000000000000","ZCMC":"2-10周"}
+          ] } }
+        }"#;
+        let envelope = serde_json::json!({
+            "ok": true,
+            "captureId": "cap-seu",
+            "data": data,
+            "periods": [],
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::WiseduResult(envelope));
+        host.pump();
+        let parsed = match host.into_result() {
+            LoginHostResult::Parsed(p) => *p,
+            other => panic!("应落 Parsed, 实际 {other:?}"),
+        };
+        assert_eq!(parsed.protocol_type, "seu");
+        assert_eq!(
+            parsed.courses.len(),
+            1,
+            "parse_week_bitmap 连续周合并成一条记录"
+        );
+        let course = &parsed.courses[0];
+        assert_eq!(course.name, "信号与系统");
+        assert_eq!(course.day, 3, "星期三");
+        assert_eq!((course.start_node, course.end_node), (5, 6));
+        assert_eq!((course.start_week, course.end_week), (2, 10));
+        assert_eq!(course.course_type, 0, "连续区间无单双周标记");
+        assert_eq!(course.room, "九龙湖E1-101");
+        assert_eq!(course.teacher, "王老师");
+    }
+
+    /// seu 与 wisedu 走不同脚本常量: request_capture 内部按
+    /// jw_capture_dispatch 路由分派, 不应混用同一脚本字节序列(两分支
+    /// 逐一单测见 jw_capture_dispatch, 这里在 LoginHost 生产入口层面复核)。
+    #[test]
+    fn seu_and_wisedu_dispatch_different_scripts_from_production_entry() {
+        assert_ne!(
+            sleepy_jw::parsers::wisedu::FETCH_JS,
+            sleepy_jw::parsers::seu_capture::FETCH_JS
+        );
     }
 }

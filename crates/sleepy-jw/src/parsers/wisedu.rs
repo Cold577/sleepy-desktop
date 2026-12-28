@@ -13,7 +13,7 @@ use super::common as c;
 /// `JwWebViewLoginScreen.kt:1143-1299` `WISEDU_FETCH_JS`(Kotlin 三引号原文,
 /// 逐字节移植, 夹具锁)。`TYPE_WISEDU` 分支 `onCapturePage` 直接
 /// `evaluateFetchWithTimeout(wv, WISEDU_FETCH_JS)`。`seu` 分支复用本常量
-/// 做两处字符串替换(本批不落地, 仍落 Frame, 不在批次范围内编造)。
+/// 做两处字符串替换, 落地见 `parsers::seu_capture`。
 pub const FETCH_JS: &str =
     include_str!("../../../../tests/fixtures/android/jw/fixtures/wisedu_fetch.js");
 

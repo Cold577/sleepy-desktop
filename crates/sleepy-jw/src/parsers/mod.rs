@@ -67,6 +67,7 @@ pub mod scu;
 pub mod sdu;
 pub mod seig;
 pub mod seu;
+pub mod seu_capture;
 pub mod sg_asset;
 pub mod sg_bridge;
 pub mod shcc;

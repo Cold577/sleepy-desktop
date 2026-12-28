@@ -11,8 +11,10 @@
 //! 新版金智)、`parsers::chaoxing::FETCH_JS`(超星综合教务)、
 //! `parsers::classic_eams::FETCH_JS`(经典正方, 仅 enable_fetch 为真时)、
 //! `parsers::wisedu::FETCH_JS`(金智 jwapp)、`parsers::cf_new::FETCH_JS`
-//! (新青果 NTSS, 逐周按页面 `#zc` 下拉动态取周并行请求, 非固定 1..22 周)。
-//! 其余协议分支(seu/nuit/kust/yethan/cqu/whut/boya_pp/qz_app/bjtu/eams5/
+//! (新青果 NTSS, 逐周按页面 `#zc` 下拉动态取周并行请求, 非固定 1..22 周)、
+//! `parsers::seu_capture::FETCH_JS`(东南大学, WISEDU_FETCH_JS 两处替换,
+//! 单独走下方 `CaptureRoute::Seu` 分支, 不在本表里)。
+//! 其余协议分支(nuit/kust/yethan/cqu/whut/boya_pp/qz_app/bjtu/eams5/
 //! zf_new 等)桌面尚无脚本模板。sg_asset 分支安卓侧另依赖候选适配器/
 //! 已选适配器/文档是否已用过三项会话态(jw_capture_router.rs 模块头已记
 //! 的已知缺口, 拾光适配器的
@@ -69,6 +71,20 @@ pub fn dispatch_capture(
     // 分支与脚本模板一一对应, TreewiseJson 不满足这个假设)。
     if decision.route == sleepy_jw::jw_capture_router::CaptureRoute::TreewiseJson {
         return match sleepy_jw::parsers::shuwei_new::script_for(school_type) {
+            Some(js) => CaptureDispatch::Script {
+                js,
+                timeout_ms: decision.timeout_ms,
+            },
+            None => CaptureDispatch::Frame,
+        };
+    }
+    // seu(东南大学 ehall.seu.edu.cn/jwapp 网关): 安卓在 WISEDU_FETCH_JS 上
+    // 做两处字符串替换(JwWebViewLoginScreen.kt:698-721), 不是单类型固定
+    // 映射表里"一个路由对一个静态常量"的形状, 与 TreewiseJson 分支一样
+    // 单独处理, 脚本来自 `parsers::seu_capture::script_for`(替换结果锁
+    // 进夹具 seu_fetch.js, 本身与 script_template_for_route 的表无关)。
+    if decision.route == sleepy_jw::jw_capture_router::CaptureRoute::Seu {
+        return match sleepy_jw::parsers::seu_capture::script_for(school_type) {
             Some(js) => CaptureDispatch::Script {
                 js,
                 timeout_ms: decision.timeout_ms,
@@ -140,8 +156,8 @@ mod tests {
     #[test]
     fn protocols_without_desktop_script_fall_back_to_frame() {
         for ty in [
-            "fstvc", "sustech", "buaa", "ustc", "fdu", "sues", "seu", "nuit", "kust", "yethan",
-            "cqu", "whut", "boya_pp", "qz_app", "bjtu",
+            "fstvc", "sustech", "buaa", "ustc", "fdu", "sues", "nuit", "kust", "yethan", "cqu",
+            "whut", "boya_pp", "qz_app", "bjtu",
         ] {
             let d = dispatch_capture(Some(ty), "https://x.example", false, "");
             assert_eq!(d, CaptureDispatch::Frame, "type={ty}");
@@ -169,6 +185,24 @@ mod tests {
                 js: sleepy_jw::parsers::wisedu::FETCH_JS,
                 timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
             }
+        );
+    }
+
+    #[test]
+    fn seu_dispatches_script() {
+        // TYPE_SEU 分支(JwWebViewLoginScreen.kt:698-721)复用
+        // WISEDU_FETCH_JS 做两处替换, 与 wisedu 本身不是同一个常量。
+        let d = dispatch_capture(Some("seu"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::seu_capture::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+        assert_ne!(
+            sleepy_jw::parsers::seu_capture::FETCH_JS,
+            sleepy_jw::parsers::wisedu::FETCH_JS
         );
     }
 
