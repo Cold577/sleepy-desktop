@@ -27,7 +27,6 @@ use sleepy_app::render::settings::show_settings_row;
 use sleepy_app::render::sheets::{sheet_top_corner, show_course_detail_sheet, DetailSheetAction};
 use sleepy_app::render::strings::resolve_string;
 use sleepy_app::render::theme::{scheme_to_style, EguiOsTheme};
-use sleepy_app::screens::import::draft_box::DraftBox;
 use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
 use sleepy_app::screens::manage::edit_table::{EditTableForm, SchedulePolicy};
 use sleepy_app::screens::mine::model::{build_mine_view_model, MineRoute};
@@ -579,7 +578,6 @@ struct ShellApp {
     show_conflict_sheet: bool,
     /// 换绑确认暂存(:142-150): (目标 id, 元数据, 目标作息内容)。
     pending_rebind: Option<sleepy_app::screens::manage::edit_table::PendingRebind>,
-    draft_box: DraftBox,
     gallery_expanded: Option<String>,
     /// D5: 悬浮小窗实例集(生产运行面)。画廊创建 → register →
     /// show_viewport_immediate 逐帧五形态绘制; 关闭 → float_shell 清理单点。
@@ -853,7 +851,6 @@ impl ShellApp {
             edit_error: None,
             show_conflict_sheet: false,
             pending_rebind: None,
-            draft_box: DraftBox::new(),
             gallery_expanded: None,
             float_widgets: sleepy_app::host::float_runtime::FloatWidgetRuntime::new(),
             float_widget_settings: HashMap::new(),
