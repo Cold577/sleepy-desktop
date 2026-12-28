@@ -155,6 +155,27 @@ pub fn dispatch_capture(
             None => CaptureDispatch::Frame,
         };
     }
+    // SchoolApi(sues/ccibe/cppu/jlu_post): sues 单独走
+    // `parsers::sues_capture::script_for`(固定脚本, 无占位符替换,
+    // `&'static str` 直接可用); ccibe/cppu/jlu_post 三校共用同一模板
+    // 按 `__SCHOOL_TYPE__` 替换字面量(`parsers::school_api_capture::
+    // script_for`), 结果非编译期 `'static` 常量, 与 Paged/Eams5 分支
+    // 同一做法用 `Box::leak` 提升到 `'static`(本函数公开签名不变)。
+    if decision.route == sleepy_jw::jw_capture_router::CaptureRoute::SchoolApi {
+        if let Some(js) = sleepy_jw::parsers::sues_capture::script_for(school_type) {
+            return CaptureDispatch::Script {
+                js,
+                timeout_ms: decision.timeout_ms,
+            };
+        }
+        return match sleepy_jw::parsers::school_api_capture::script_for(school_type) {
+            Some(js) => CaptureDispatch::Script {
+                js: Box::leak(js.into_boxed_str()),
+                timeout_ms: decision.timeout_ms,
+            },
+            None => CaptureDispatch::Frame,
+        };
+    }
     // eams5 / eams5(AHU): 占位符 __EAMS5_PREFIX__ 按 school_url 推断的
     // 前缀替换(parsers::eams5_capture::script_for), 结果随学校地址变化,
     // 不是编译期 'static 常量, 与本函数其余分支(脚本本身仍是固定常量)
@@ -240,11 +261,46 @@ mod tests {
     #[test]
     fn protocols_without_desktop_script_fall_back_to_frame() {
         for ty in [
-            "sustech", "ustc", "sues", "nuit", "kust", "yethan", "whut", "boya_pp", "qz_app",
-            "bjtu",
+            "sustech", "ustc", "nuit", "kust", "yethan", "whut", "boya_pp", "qz_app", "bjtu",
         ] {
             let d = dispatch_capture(Some(ty), "https://x.example", false, "");
             assert_eq!(d, CaptureDispatch::Frame, "type={ty}");
+        }
+    }
+
+    #[test]
+    fn sues_dispatches_fixed_script() {
+        let d = dispatch_capture(Some("sues"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::sues_capture::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn ccibe_cppu_jlu_post_dispatch_type_substituted_script() {
+        for ty in ["ccibe", "cppu", "jlu_post"] {
+            let d = dispatch_capture(Some(ty), "https://x.example", false, "");
+            match d {
+                CaptureDispatch::Script { js, timeout_ms } => {
+                    assert!(!js.contains("__SCHOOL_TYPE__"), "type={ty}");
+                    assert!(js.contains(&format!("var type = '{ty}'")), "type={ty}");
+                    assert_eq!(
+                        js,
+                        sleepy_jw::parsers::school_api_capture::script_for(Some(ty)).unwrap(),
+                        "type={ty}"
+                    );
+                    assert_eq!(
+                        timeout_ms,
+                        sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+                        "type={ty}"
+                    );
+                }
+                other => panic!("{ty} 应走 Script 分支, 实际 {other:?}"),
+            }
         }
     }
 
