@@ -5206,6 +5206,7 @@ dependencies = [
  "indexmap",
  "libc",
  "notify-rust",
+ "png",
  "reqwest",
  "rusqlite",
  "scraper",
