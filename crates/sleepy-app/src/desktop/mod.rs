@@ -13,6 +13,7 @@ pub mod notify;
 pub mod platform;
 pub mod reminder;
 pub mod reminder_holiday;
+pub mod reminder_runtime;
 pub mod single_instance;
 pub mod tray;
 pub mod wakeup_client;
