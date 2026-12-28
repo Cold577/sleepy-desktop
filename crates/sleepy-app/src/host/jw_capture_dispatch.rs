@@ -14,7 +14,7 @@
 //! (新青果 NTSS, 逐周按页面 `#zc` 下拉动态取周并行请求, 非固定 1..22 周)、
 //! `parsers::seu_capture::FETCH_JS`(东南大学, WISEDU_FETCH_JS 两处替换,
 //! 单独走下方 `CaptureRoute::Seu` 分支, 不在本表里)。
-//! 其余协议分支(nuit/kust/yethan/cqu/whut/boya_pp/qz_app/bjtu/eams5/
+//! 其余协议分支(nuit/kust/yethan/whut/boya_pp/qz_app/bjtu/
 //! zf_new 等)桌面尚无脚本模板。sg_asset 分支安卓侧另依赖候选适配器/
 //! 已选适配器/文档是否已用过三项会话态(jw_capture_router.rs 模块头已记
 //! 的已知缺口, 拾光适配器的
@@ -27,6 +27,13 @@
 //! 这一支, 本批(jw-treewise-5)补齐其余五校(jmu/nwpu/cumtb/ahnu/hfu)的
 //! 替换结果, 六个类型均由 `parsers::shuwei_new::script_for` 统一返回
 //! 对应脚本常量, 命中 `TreewiseJson` 时不再落回 Frame。
+//!
+//! `CaptureRoute::Cqu`(重庆大学)/`Fdu`(复旦)各自单类型固定脚本, 脚本
+//! 来自 `parsers::cqu_capture::script_for`/`parsers::fdu_capture::script_for`。
+//! `CaptureRoute::Paged` 对应安卓 `JwPagedSchoolCapture`, 命中
+//! fstvc/gdbh 两校共用同一模板按 `__SCHOOL_TYPE__` 替换, 脚本来自
+//! `parsers::paged_school_capture::script_for`。以上三支为总台账第五批
+//! H(jw-scripts-h)落地, 命中时不再落回 Frame。
 
 use sleepy_jw::jw_capture_router::CaptureRoute;
 
@@ -102,6 +109,46 @@ pub fn dispatch_capture(
         return match sleepy_jw::parsers::buaa_capture::script_for(school_type) {
             Some(js) => CaptureDispatch::Script {
                 js,
+                timeout_ms: decision.timeout_ms,
+            },
+            None => CaptureDispatch::Frame,
+        };
+    }
+    // cqu(重庆大学 my.cqu.edu.cn 门户): 单类型固定脚本, 令牌只在页面
+    // 脚本内从 localStorage 读取, 桌面侧不接触、不记录(见
+    // parsers::cqu_capture 模块头)。脚本常量不在 script_template_for_route
+    // 的表里, 本批(总台账第五批 H)补 cqu 的单独分派, 来自
+    // `parsers::cqu_capture::script_for`。
+    if decision.route == sleepy_jw::jw_capture_router::CaptureRoute::Cqu {
+        return match sleepy_jw::parsers::cqu_capture::script_for(school_type) {
+            Some(js) => CaptureDispatch::Script {
+                js,
+                timeout_ms: decision.timeout_ms,
+            },
+            None => CaptureDispatch::Frame,
+        };
+    }
+    // fdu(复旦本科/研究生教务门户): 单类型固定脚本, 本科/研究生两条
+    // 入口共用同一常量(脚本内部按页面控件判定), 脚本常量不在
+    // script_template_for_route 的表里, 本批补 fdu 的单独分派, 来自
+    // `parsers::fdu_capture::script_for`。
+    if decision.route == sleepy_jw::jw_capture_router::CaptureRoute::Fdu {
+        return match sleepy_jw::parsers::fdu_capture::script_for(school_type) {
+            Some(js) => CaptureDispatch::Script {
+                js,
+                timeout_ms: decision.timeout_ms,
+            },
+            None => CaptureDispatch::Frame,
+        };
+    }
+    // Paged(fstvc/gdbh): 两校共用同一模板按 __SCHOOL_TYPE__ 替换字面量
+    // (parsers::paged_school_capture::script_for), 与 TreewiseJson/Seu 一样
+    // 单独处理, 结果非编译期 'static 常量, 用 Box::leak 提升到 'static
+    // (与 eams5 分支同一做法, 不改公开类型签名)。
+    if decision.route == sleepy_jw::jw_capture_router::CaptureRoute::Paged {
+        return match sleepy_jw::parsers::paged_school_capture::script_for(school_type) {
+            Some(js) => CaptureDispatch::Script {
+                js: Box::leak(js.into_boxed_str()),
                 timeout_ms: decision.timeout_ms,
             },
             None => CaptureDispatch::Frame,
@@ -192,11 +239,71 @@ mod tests {
     #[test]
     fn protocols_without_desktop_script_fall_back_to_frame() {
         for ty in [
-            "fstvc", "sustech", "ustc", "fdu", "sues", "nuit", "kust", "yethan", "cqu", "whut",
-            "boya_pp", "qz_app", "bjtu",
+            "sustech", "ustc", "sues", "nuit", "kust", "yethan", "whut", "boya_pp", "qz_app",
+            "bjtu",
         ] {
             let d = dispatch_capture(Some(ty), "https://x.example", false, "");
             assert_eq!(d, CaptureDispatch::Frame, "type={ty}");
+        }
+    }
+
+    #[test]
+    fn cqu_dispatches_script() {
+        let d = dispatch_capture(Some("cqu"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::cqu_capture::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn fdu_dispatches_script() {
+        let d = dispatch_capture(Some("fdu"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::fdu_capture::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn fstvc_dispatches_type_substituted_script() {
+        let d = dispatch_capture(Some("fstvc"), "https://x.example", false, "");
+        match d {
+            CaptureDispatch::Script { js, timeout_ms } => {
+                assert!(!js.contains("__SCHOOL_TYPE__"));
+                assert!(js.contains("var type='fstvc'"));
+                assert_eq!(
+                    js,
+                    sleepy_jw::parsers::paged_school_capture::script_for(Some("fstvc")).unwrap()
+                );
+                assert_eq!(
+                    timeout_ms,
+                    sleepy_jw::jw_capture_router::PAGED_OR_JSON_TIMEOUT_MS
+                );
+            }
+            other => panic!("fstvc 应走 Script 分支, 实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gdbh_dispatches_type_substituted_script() {
+        let d = dispatch_capture(Some("gdbh"), "https://x.example", false, "");
+        match d {
+            CaptureDispatch::Script { js, timeout_ms } => {
+                assert!(!js.contains("__SCHOOL_TYPE__"));
+                assert!(js.contains("var type='gdbh'"));
+                assert_eq!(
+                    timeout_ms,
+                    sleepy_jw::jw_capture_router::PAGED_OR_JSON_TIMEOUT_MS
+                );
+            }
+            other => panic!("gdbh 应走 Script 分支, 实际 {other:?}"),
         }
     }
 
