@@ -1953,7 +1953,7 @@ mod tests {
             ..School::default()
         };
         let mut host = LoginHost::new_without_window(school, || 0);
-        host.request_capture("cap-buaa")
+        host.request_capture("cap-buaa", "zh-CN")
             .expect("buaa Script 分支不碰真实 WebView");
         let mut title: Vec<serde_json::Value> = (0..8).map(|_| serde_json::json!("")).collect();
         title.push(serde_json::json!("合成样本"));
@@ -2015,7 +2015,7 @@ mod tests {
             ..School::default()
         };
         let mut host = LoginHost::new_without_window(school, || 0);
-        host.request_capture("cap-eams5")
+        host.request_capture("cap-eams5", "zh-CN")
             .expect("eams5 Script 分支不碰真实 WebView");
         let fixture_path = format!(
             "{}/../../tests/fixtures/android/jw/fixtures/eams5/schedule-table-datum.sample.json",
@@ -2065,7 +2065,7 @@ mod tests {
             ..School::default()
         };
         let mut host = LoginHost::new_without_window(school, || 0);
-        host.request_capture("cap-ahu")
+        host.request_capture("cap-ahu", "zh-CN")
             .expect("eams5(AHU) Script 分支不碰真实 WebView");
         let fixture_path = format!(
             "{}/../../tests/fixtures/android/jw/fixtures/eams5/get-data-ahu.sample.json",
