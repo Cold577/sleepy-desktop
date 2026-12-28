@@ -709,3 +709,105 @@ fn switch_click_emits_action_exactly_once() {
         "点一次开关只应发一次 BlockColorMode: {actions:?}"
     );
 }
+
+// ---- 时段卡折叠头: 标题区/删除叉互不重叠, 各自只发一个动作(render/edit_paint.rs 第 3 步) ----
+
+fn mesh_centers(out: &egui::FullOutput) -> Vec<egui::Pos2> {
+    let mut centers: Vec<egui::Pos2> = out
+        .shapes
+        .iter()
+        .filter_map(|cl| match &cl.shape {
+            Shape::Mesh(mesh) => Some(mesh.calc_bounds().center()),
+            _ => None,
+        })
+        .collect();
+    centers.sort_by(|a, b| {
+        a.y.partial_cmp(&b.y)
+            .unwrap()
+            .then(a.x.partial_cmp(&b.x).unwrap())
+    });
+    centers
+}
+
+/// 三帧点击(与 `click_course_text` 同口径), 点 `mesh_index` 命中的图标网格
+/// (按 y 再按 x 排序, 卡头顺序不变量保证"删除叉在箭头左边"): 卡头图标(删除叉/
+/// 箭头)是矢量网格而非文字, 找不到 `text_pos` 可命中的文本, 改按网格中心定位。
+fn click_course_icon(
+    c: &Context,
+    ed: &mut CourseEditor,
+    max_week: i32,
+    mesh_index: usize,
+) -> Vec<CourseEditAction> {
+    let base = base_input();
+    let (mut warm, _) = course_editor_paint(c, base.clone(), ed, max_week);
+    warm.textures_delta.clear();
+    let (mut first, _) = course_editor_paint(c, base.clone(), ed, max_week);
+    first.textures_delta.clear();
+    let centers = mesh_centers(&first);
+    let pos = centers[mesh_index];
+    let press = RawInput {
+        events: vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+        ],
+        ..base.clone()
+    };
+    let (mut mid, _) = course_editor_paint(c, press, ed, max_week);
+    mid.textures_delta.clear();
+    let release = RawInput {
+        events: vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }],
+        ..base
+    };
+    let (mut out, actions) = course_editor_paint(c, release, ed, max_week);
+    out.textures_delta.clear();
+    actions
+}
+
+#[test]
+fn block_title_click_emits_toggle_block_once() {
+    let c = ctx();
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    let id = ed.blocks[0].id;
+    let actions = click_course_text(&c, &mut ed, 16, "时段 1");
+    let toggles = actions
+        .iter()
+        .filter(|a| matches!(a, CourseEditAction::ToggleBlock(_)))
+        .count();
+    assert_eq!(
+        toggles, 1,
+        "点标题区应且只应发一次 ToggleBlock: {actions:?}"
+    );
+    assert!(actions.contains(&CourseEditAction::ToggleBlock(id)));
+    assert!(
+        !actions
+            .iter()
+            .any(|a| matches!(a, CourseEditAction::RemoveBlock(_))),
+        "标题区点击不应触发删除: {actions:?}"
+    );
+}
+
+#[test]
+fn delete_icon_click_emits_only_remove_block() {
+    let c = ctx();
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    let first_id = ed.blocks[0].id;
+    let mut second = ed.blocks[0].clone();
+    second.id = first_id + 1;
+    ed.blocks.push(second); // 两张卡才有删除叉(can_remove)。
+    let actions = click_course_icon(&c, &mut ed, 16, 0);
+    assert_eq!(
+        actions,
+        vec![CourseEditAction::RemoveBlock(first_id)],
+        "点删除叉只应发一个 RemoveBlock, 不触发折叠: {actions:?}"
+    );
+}

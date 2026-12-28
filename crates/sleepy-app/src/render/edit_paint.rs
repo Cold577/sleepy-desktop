@@ -347,22 +347,100 @@ pub fn show_course_editor(
         } else {
             scheme.error_container
         };
+        let effective_range = if block.is_irregular_node {
+            candidates
+                .iter()
+                .find(|c| c.node == block.selected_edge_node && c.exists)
+                .map(|c| (c.start.clone(), c.end.clone()))
+        } else {
+            None
+        };
+        let (calendar_summary, detail_summary) =
+            crate::screens::edit::meeting_block::meeting_block_summary(
+                block,
+                effective_range
+                    .as_ref()
+                    .map(|(s, e)| (s.as_str(), e.as_str())),
+            );
+        let card_corner = if glass {
+            26.0
+        } else {
+            corner_radius(ShapeToken::Large)
+        };
         egui::Frame::new()
+            .corner_radius(card_corner)
             .fill(fill_color)
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
-                // 卡头顺序不变量: 标题+摘要 [删除叉] [折叠箭头]。
+                ui.set_width(ui.available_width());
+                // 卡头顺序不变量: 标题+摘要 [删除叉] [折叠箭头]; 三者互不重叠各自独立
+                // 命中区, 点删除叉只删除, 不会同时触发折叠。
+                let mut toggle_clicked = false;
+                let mut remove_clicked = false;
                 ui.horizontal(|ui| {
-                    if ui.selectable_label(false, &title).clicked() {
-                        actions.push(CourseEditAction::ToggleBlock(id));
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.set_min_height(48.0);
+                    let reserved = 48.0 + 8.0 + if can_remove { 48.0 + 8.0 } else { 0.0 };
+                    let title_width = (ui.available_width() - reserved).max(1.0);
+                    let title_area = ui.allocate_ui_with_layout(
+                        egui::vec2(title_width, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(title_width);
+                            styled_label(ui, &title, TypeToken::TitleSmall, scheme.on_surface);
+                            ui.add_space(3.0);
+                            styled_label(
+                                ui,
+                                &calendar_summary,
+                                TypeToken::LabelSmall,
+                                scheme.on_surface_variant,
+                            );
+                            ui.add_space(3.0);
+                            styled_label(
+                                ui,
+                                &detail_summary,
+                                TypeToken::BodySmall,
+                                scheme.on_surface_variant,
+                            );
+                        },
+                    );
+                    let title_hit = ui.interact(
+                        title_area.response.rect,
+                        ui.scope_id().with(("block_header_toggle", id)),
+                        egui::Sense::click(),
+                    );
+                    if title_hit.clicked() {
+                        toggle_clicked = true;
                     }
-                    if can_remove && ui.button("✕").clicked() {
-                        actions.push(CourseEditAction::RemoveBlock(id));
+                    if can_remove {
+                        let delete_icon = if glass {
+                            &crate::render::icons::CLOSE_ROUNDED
+                        } else {
+                            &crate::render::icons::CLOSE_OUTLINED
+                        };
+                        if icon_tap_button(ui, delete_icon, scheme.on_surface_variant).clicked() {
+                            remove_clicked = true;
+                        }
                     }
-                    if ui.button(if block.expanded { "▴" } else { "▾" }).clicked() {
-                        actions.push(CourseEditAction::ToggleBlock(id));
+                    let chevron_icon: &crate::render::icons::Icon = if glass {
+                        if block.expanded {
+                            &crate::render::icons::KEYBOARD_ARROW_UP_ROUNDED
+                        } else {
+                            &crate::render::icons::KEYBOARD_ARROW_DOWN_ROUNDED
+                        }
+                    } else {
+                        &crate::render::icons::EXPAND_MORE_OUTLINED
+                    };
+                    if icon_tap_button(ui, chevron_icon, scheme.on_surface_variant).clicked() {
+                        toggle_clicked = true;
                     }
                 });
+                if toggle_clicked {
+                    actions.push(CourseEditAction::ToggleBlock(id));
+                }
+                if remove_clicked {
+                    actions.push(CourseEditAction::RemoveBlock(id));
+                }
                 if block.expanded {
                     let mut day_cells: Vec<Option<(bool, String)>> = (1..=7)
                         .map(|day| {
@@ -432,17 +510,59 @@ pub fn show_course_editor(
                     } else {
                         summary
                     };
-                    if ui
-                        .button(format!(
-                            "{} {sub}",
+                    // 栏头(:1762-1830): 标题+摘要整行可点, 箭头只是视觉, 不另设命中区,
+                    // 与命中区重叠会造成同一次点击被两个 Response 分别计一次。
+                    let irregular_header_width = (ui.available_width() - 48.0 - 8.0).max(1.0);
+                    let irregular_header = ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.vertical(|ui| {
+                            ui.set_width(irregular_header_width);
+                            let mut title_format = text_format(TypeToken::BodyMedium);
+                            title_format.color = scheme.on_surface;
+                            title_format.font_id.family = crate::theme::fonts::medium_family();
+                            let title_job = egui::text::LayoutJob::single_section(
+                                resolve_string("irregular_options_section"),
+                                title_format,
+                            );
+                            ui.add(egui::Label::new(title_job));
+                            ui.add_space(2.0);
+                            styled_label(
+                                ui,
+                                &sub,
+                                TypeToken::LabelSmall,
+                                scheme.on_surface_variant,
+                            );
+                        });
+                        let chevron_icon: &crate::render::icons::Icon = if glass {
                             if block.irregular_options_expanded {
-                                "▴"
+                                &crate::render::icons::KEYBOARD_ARROW_UP_ROUNDED
                             } else {
-                                "▾"
+                                &crate::render::icons::KEYBOARD_ARROW_DOWN_ROUNDED
                             }
-                        ))
-                        .clicked()
-                    {
+                        } else {
+                            &crate::render::icons::EXPAND_MORE_OUTLINED
+                        };
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::hover());
+                        if ui.is_rect_visible(icon_rect) {
+                            let painted_rect = egui::Rect::from_center_size(
+                                icon_rect.center(),
+                                egui::vec2(24.0, 24.0),
+                            );
+                            crate::render::icons::paint_icon(
+                                ui.painter(),
+                                chevron_icon,
+                                painted_rect,
+                                scheme.on_surface_variant,
+                            );
+                        }
+                    });
+                    let irregular_header_hit = ui.interact(
+                        irregular_header.response.rect,
+                        ui.scope_id().with(("irregular_options_toggle", id)),
+                        egui::Sense::click(),
+                    );
+                    if irregular_header_hit.clicked() {
                         block.irregular_options_expanded = !block.irregular_options_expanded;
                         actions.push(CourseEditAction::ToggleIrregularOptions(id));
                     }
@@ -660,10 +780,14 @@ pub fn show_course_editor(
                         });
                     }
                 }
-                for issue in &issues {
-                    ui.colored_label(scheme.error, issue);
+                for (index, issue) in issues.iter().enumerate() {
+                    if index > 0 {
+                        ui.add_space(4.0);
+                    }
+                    styled_label(ui, issue, TypeToken::LabelSmall, scheme.error);
                 }
             });
+        ui.add_space(12.0);
     }
     let _ = ids;
     if ui.button(resolve_string("add_slot")).clicked() {
@@ -1136,6 +1260,21 @@ fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32)
     format.color = color;
     let job = egui::text::LayoutJob::single_section(text.to_string(), format);
     ui.add(egui::Label::new(job));
+}
+
+/// 48x48 点击区的图标按钮(AccordionIconButton/IconButton 共用口径, 图标本身
+/// 24dp 居中), 只画图形与命中区, 不画背景态。
+fn icon_tap_button(
+    ui: &mut Ui,
+    icon: &crate::render::icons::Icon,
+    tint: Color32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(24.0, 24.0));
+        crate::render::icons::paint_icon(ui.painter(), icon, icon_rect, tint);
+    }
+    response
 }
 
 /// 等分色块格(MultiDayPicker/MultiWeekPicker 共用, 安卓 2357-2445): `cells` 按行
