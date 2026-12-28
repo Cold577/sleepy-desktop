@@ -6402,7 +6402,7 @@ impl ShellApp {
         self.close_subpage();
     }
 
-    fn show_import_message(&mut self, message: String) {
+    pub(crate) fn show_import_message(&mut self, message: String) {
         self.import_toast = Some(message);
         self.import_toast_until = None;
     }
@@ -11746,6 +11746,81 @@ mod host_import_preview_wiring {
             .as_ref()
             .unwrap()
             .parse_enabled_for(&app.import_text));
+    }
+
+    #[test]
+    fn ai_prompt_row_copies_prompt_and_shows_toast() {
+        let mut app = import_app();
+        app.push_import_entry(false);
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let frame = |app: &mut ShellApp, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 1200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.paint_import_entry(ui, &scheme));
+            out.textures_delta.clear();
+            out
+        };
+        let button = |out: &egui::FullOutput, key| {
+            let label = resolve_string(key);
+            out.shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .expect("AI 提示词入口行已绘制")
+        };
+        let click = |app: &mut ShellApp, pos| -> egui::FullOutput {
+            let mut last = None;
+            for pressed in [true, false] {
+                last = Some(frame(
+                    app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                ));
+            }
+            last.unwrap()
+        };
+        // 首次点击前空跑两帧, 排除帧首状态初始化对点击结果的影响。
+        let _ = frame(&mut app, vec![]);
+        let initial = frame(&mut app, vec![]);
+        let ai_row = button(&initial, "import_ai_title");
+        let out = click(&mut app, ai_row);
+        let copied = out
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            });
+        assert_eq!(
+            Some(resolve_string("ai_prompt_text")),
+            copied,
+            "点击 AiPrompt 行应把转换提示词写入剪贴板"
+        );
+        assert_eq!(
+            Some(resolve_string("import_ai_copied")),
+            app.import_toast,
+            "点击 AiPrompt 行应显示复制提示"
+        );
     }
 
     #[test]

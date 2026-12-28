@@ -1,6 +1,7 @@
 //! B00 路由接缝预埋: `paint_import_entry` 原样搬迁到本文件, 行为零变化。
 use crate::ShellApp;
 use sleepy_app::render::import::show_import_entry;
+use sleepy_app::render::strings::resolve_string;
 use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
 use sleepy_app::theme::palette::WakeUpColorScheme;
 
@@ -54,7 +55,7 @@ pub(crate) fn paint_import_entry(
     // app-closeout 义务 8c: 手动入口行(ImportSheet.kt:502-508)消费。
     // 加课模式 = 手动添加课程(SleepyNavHost.kt:263 openAddCourse);
     // 新建模式 = 新建空白课表(:237/:307 onCreateNewTable →
-    // createTableAndEdit)。其余行(JwDirect/File/ExistingTables/AiPrompt)
+    // createTableAndEdit)。其余行(JwDirect/File/ExistingTables)
     // 平台面归各自批, 本批只接 Manual。
     if action
         == Some(sleepy_app::render::import::EntryPaintAction::Row(
@@ -76,6 +77,17 @@ pub(crate) fn paint_import_entry(
         ))
     {
         app.push_subpage(crate::Subpage::SchoolSelect);
+    }
+    // app-closeout 义务 8c(续): AiPrompt 行(ImportSheet.kt:484-497,1090-1094)
+    // 消费 —— 把 AI 转换提示词写入系统剪贴板, 复用既有 import_toast 短条
+    // 提示通道(main.rs::show_import_message), 不新增提示机制。
+    if action
+        == Some(sleepy_app::render::import::EntryPaintAction::Row(
+            sleepy_app::screens::import::entry::EntryKind::AiPrompt,
+        ))
+    {
+        ui.ctx().copy_text(resolve_string("ai_prompt_text"));
+        app.show_import_message(resolve_string("import_ai_copied"));
     }
     // u11r: 预览三路弹窗 + 勾选界面(基线 :598-764 分支序)。
     app.paint_import_dialogs(ui, scheme);
