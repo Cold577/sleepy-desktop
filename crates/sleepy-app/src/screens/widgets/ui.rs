@@ -977,268 +977,298 @@ fn edit_sections(
                         ui.add_space(8.0);
                     }
                 }
-                // 分组卡(透明度+背景色收进同一张卡, cardGap(8)=分区标题/预览块/卡三者间距)。
-                card_frame(scheme, style).inner_margin(16.0).show(ui, |ui| {
-                    let mut value = state.appearance.opacity as f32;
-                    if ui
-                        .add(egui::Slider::new(&mut value, 0.0..=100.0).show_value(true))
-                        .changed()
-                    {
-                        let (_, write) = opacity_slider_change(&state.appearance, value);
-                        if let Some(next) = write {
-                            action = Some(EditPaintAction::SetAppearance(next));
-                        }
-                    }
-                    reminder_sub_divider(ui, scheme, style);
-                    // 标题行(:264-299): 左标题占满, 右十六进制或默认文案, 可删时再加关闭按钮。
-                    let selected_hex = crate::widgets::appearance::normalize_hex(
-                        state.appearance.background_color_hex.as_deref(),
-                    );
-                    let removable =
-                        removable_hex(&state.appearance, &state.custom_background_colors);
-                    let row_height = 28.0f32;
-                    let desired = egui::vec2(ui.available_width(), row_height);
-                    let (row_rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
-                    let mut remove_resp = None;
-                    if ui.is_rect_visible(row_rect) {
-                        plain_label(
-                            ui,
-                            &crate::render::strings::resolve_string("widget_background_color"),
-                            TypeToken::BodyMedium,
-                            scheme.on_surface,
-                        );
-                        let mut right_x = row_rect.right();
-                        if removable.is_some() {
-                            let button_rect = egui::Rect::from_center_size(
-                                egui::pos2(right_x - 14.0, row_rect.center().y),
-                                egui::vec2(28.0, 28.0),
-                            );
-                            let resp = ui.interact(
-                                button_rect,
-                                ui.scope_id()
-                                    .with(("widget-remove-custom-color", state.widget_id)),
-                                egui::Sense::click(),
-                            );
-                            let resp = resp.on_hover_text(crate::render::strings::resolve_string(
-                                "widget_remove_custom_color",
-                            ));
-                            let icon_rect = egui::Rect::from_center_size(
-                                button_rect.center(),
-                                egui::vec2(16.0, 16.0),
-                            );
-                            icons::paint_icon(
-                                ui.painter(),
-                                &icons::CLOSE_OUTLINED,
-                                icon_rect,
-                                scheme.on_surface_variant,
-                            );
-                            right_x -= 28.0;
-                            remove_resp = Some(resp);
-                        }
-                        let hex_text = selected_hex.clone().unwrap_or_else(|| {
-                            crate::render::strings::resolve_string(
-                                "widget_background_color_default",
-                            )
-                        });
-                        let galley = ui.painter().layout_no_wrap(
-                            hex_text,
-                            text_format(TypeToken::BodySmall).font_id,
-                            scheme.on_surface_variant,
-                        );
-                        let text_pos = egui::pos2(
-                            right_x - galley.size().x,
-                            row_rect.center().y - galley.size().y / 2.0,
-                        );
-                        ui.painter()
-                            .galley(text_pos, galley, scheme.on_surface_variant);
-                    }
-                    if let Some(resp) = remove_resp {
-                        if resp.clicked() {
-                            if let Some(hex) = removable.clone() {
-                                action = Some(EditPaintAction::RemoveCustomColor(hex));
+                // 分组卡(透明度+颜色+开关+重置收进同一张卡, cardGap(8)=分区标题/预览块/卡三者间距;
+                // 卡自身不留内边距, 各块/行自行补左右 16, 避免跟卡边距叠成 32, 开关行与
+                // 重置行走 settings_toggle_row 自带的 0 左右边距再自行加垫)。
+                card_frame(scheme, style).inner_margin(0.0).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(16.0).show(ui, |ui| {
+                        let mut value = state.appearance.opacity as f32;
+                        if ui
+                            .add(egui::Slider::new(&mut value, 0.0..=100.0).show_value(true))
+                            .changed()
+                        {
+                            let (_, write) = opacity_slider_change(&state.appearance, value);
+                            if let Some(next) = write {
+                                action = Some(EditPaintAction::SetAppearance(next));
                             }
                         }
-                    }
-                    // 色板流式排列(:300-341): 默认色块 + 预设/自定义色板 + 加号。
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-                        let default_selected = selected_hex.is_none();
-                        let (rect, resp) =
-                            ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::click());
-                        if ui.is_rect_visible(rect) {
-                            let center = rect.center();
-                            ui.painter().circle_filled(
-                                center,
-                                18.0,
-                                scheme.surface_container_highest,
+                    });
+                    reminder_sub_divider(ui, scheme, style);
+                    egui::Frame::new().inner_margin(16.0).show(ui, |ui| {
+                        // 标题行(:264-299): 左标题占满, 右十六进制或默认文案, 可删时再加关闭按钮。
+                        let selected_hex = crate::widgets::appearance::normalize_hex(
+                            state.appearance.background_color_hex.as_deref(),
+                        );
+                        let removable =
+                            removable_hex(&state.appearance, &state.custom_background_colors);
+                        let row_height = 28.0f32;
+                        let desired = egui::vec2(ui.available_width(), row_height);
+                        let (row_rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+                        let mut remove_resp = None;
+                        if ui.is_rect_visible(row_rect) {
+                            plain_label(
+                                ui,
+                                &crate::render::strings::resolve_string("widget_background_color"),
+                                TypeToken::BodyMedium,
+                                scheme.on_surface,
                             );
-                            let icon_rect =
-                                egui::Rect::from_center_size(center, egui::vec2(18.0, 18.0));
-                            if default_selected {
-                                ui.painter().circle_stroke(
-                                    center,
-                                    18.0,
-                                    egui::Stroke::new(2.0, scheme.primary),
+                            let mut right_x = row_rect.right();
+                            if removable.is_some() {
+                                let button_rect = egui::Rect::from_center_size(
+                                    egui::pos2(right_x - 14.0, row_rect.center().y),
+                                    egui::vec2(28.0, 28.0),
+                                );
+                                let resp = ui.interact(
+                                    button_rect,
+                                    ui.scope_id()
+                                        .with(("widget-remove-custom-color", state.widget_id)),
+                                    egui::Sense::click(),
+                                );
+                                let resp =
+                                    resp.on_hover_text(crate::render::strings::resolve_string(
+                                        "widget_remove_custom_color",
+                                    ));
+                                let icon_rect = egui::Rect::from_center_size(
+                                    button_rect.center(),
+                                    egui::vec2(16.0, 16.0),
                                 );
                                 icons::paint_icon(
                                     ui.painter(),
-                                    &icons::CHECK_OUTLINED,
-                                    icon_rect,
-                                    scheme.primary,
-                                );
-                            } else {
-                                icons::paint_icon(
-                                    ui.painter(),
-                                    &icons::AUTO_AWESOME_OUTLINED,
+                                    &icons::CLOSE_OUTLINED,
                                     icon_rect,
                                     scheme.on_surface_variant,
                                 );
+                                right_x -= 28.0;
+                                remove_resp = Some(resp);
+                            }
+                            let hex_text = selected_hex.clone().unwrap_or_else(|| {
+                                crate::render::strings::resolve_string(
+                                    "widget_background_color_default",
+                                )
+                            });
+                            let galley = ui.painter().layout_no_wrap(
+                                hex_text,
+                                text_format(TypeToken::BodySmall).font_id,
+                                scheme.on_surface_variant,
+                            );
+                            let text_pos = egui::pos2(
+                                right_x - galley.size().x,
+                                row_rect.center().y - galley.size().y / 2.0,
+                            );
+                            ui.painter()
+                                .galley(text_pos, galley, scheme.on_surface_variant);
+                        }
+                        if let Some(resp) = remove_resp {
+                            if resp.clicked() {
+                                if let Some(hex) = removable.clone() {
+                                    action = Some(EditPaintAction::RemoveCustomColor(hex));
+                                }
                             }
                         }
-                        if resp.clicked() {
-                            action = Some(EditPaintAction::SetAppearance(default_swatch_click(
-                                &state.appearance,
-                            )));
-                        }
-                        for hex in swatch_list(&state.custom_background_colors) {
-                            let Some(argb) = crate::widgets::appearance::parse_hex_rgb(Some(&hex))
-                            else {
-                                continue;
-                            };
-                            let fill = egui::Color32::from_rgb(
-                                ((argb >> 16) & 0xFF) as u8,
-                                ((argb >> 8) & 0xFF) as u8,
-                                (argb & 0xFF) as u8,
-                            );
-                            let selected = state
-                                .appearance
-                                .background_color_hex
-                                .as_deref()
-                                .is_some_and(|h| h.eq_ignore_ascii_case(&hex));
+                        // 色板流式排列(:300-341): 默认色块 + 预设/自定义色板 + 加号。
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                            let default_selected = selected_hex.is_none();
                             let (rect, resp) = ui
                                 .allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::click());
                             if ui.is_rect_visible(rect) {
                                 let center = rect.center();
-                                ui.painter().circle_filled(center, 18.0, fill);
-                                if selected {
+                                ui.painter().circle_filled(
+                                    center,
+                                    18.0,
+                                    scheme.surface_container_highest,
+                                );
+                                let icon_rect =
+                                    egui::Rect::from_center_size(center, egui::vec2(18.0, 18.0));
+                                if default_selected {
                                     ui.painter().circle_stroke(
                                         center,
                                         18.0,
                                         egui::Stroke::new(2.0, scheme.primary),
                                     );
-                                    let check_tint = if crate::theme::course_color::luminance_color(
-                                        fill,
-                                    ) < 0.5
-                                    {
-                                        egui::Color32::WHITE
-                                    } else {
-                                        egui::Color32::BLACK
-                                    };
-                                    let icon_rect = egui::Rect::from_center_size(
-                                        center,
-                                        egui::vec2(18.0, 18.0),
-                                    );
                                     icons::paint_icon(
                                         ui.painter(),
                                         &icons::CHECK_OUTLINED,
                                         icon_rect,
-                                        check_tint,
+                                        scheme.primary,
                                     );
                                 } else {
-                                    ui.painter().circle_stroke(
-                                        center,
-                                        18.0,
-                                        egui::Stroke::new(1.0, scheme.outline_variant),
+                                    icons::paint_icon(
+                                        ui.painter(),
+                                        &icons::AUTO_AWESOME_OUTLINED,
+                                        icon_rect,
+                                        scheme.on_surface_variant,
                                     );
                                 }
                             }
                             if resp.clicked() {
-                                action = Some(EditPaintAction::SetAppearance(swatch_click(
-                                    &state.appearance,
-                                    &hex,
-                                )));
+                                action = Some(EditPaintAction::SetAppearance(
+                                    default_swatch_click(&state.appearance),
+                                ));
                             }
-                        }
-                        let (rect, resp) =
-                            ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::click());
-                        if ui.is_rect_visible(rect) {
-                            let center = rect.center();
-                            let stroke_color = with_alpha(scheme.on_surface_variant, 0.6);
-                            dashed_circle_stroke(
-                                ui.painter(),
-                                center,
-                                17.25,
-                                egui::Stroke::new(1.5, stroke_color),
-                                8.0,
-                                6.0,
-                            );
-                            let icon_rect =
-                                egui::Rect::from_center_size(center, egui::vec2(18.0, 18.0));
-                            icons::paint_icon(
-                                ui.painter(),
-                                &icons::ADD_OUTLINED,
-                                icon_rect,
-                                scheme.on_surface_variant,
-                            );
-                        }
-                        if resp.clicked() {
-                            action = Some(EditPaintAction::OpenColorPicker);
-                        }
+                            for hex in swatch_list(&state.custom_background_colors) {
+                                let Some(argb) =
+                                    crate::widgets::appearance::parse_hex_rgb(Some(&hex))
+                                else {
+                                    continue;
+                                };
+                                let fill = egui::Color32::from_rgb(
+                                    ((argb >> 16) & 0xFF) as u8,
+                                    ((argb >> 8) & 0xFF) as u8,
+                                    (argb & 0xFF) as u8,
+                                );
+                                let selected = state
+                                    .appearance
+                                    .background_color_hex
+                                    .as_deref()
+                                    .is_some_and(|h| h.eq_ignore_ascii_case(&hex));
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(36.0, 36.0),
+                                    egui::Sense::click(),
+                                );
+                                if ui.is_rect_visible(rect) {
+                                    let center = rect.center();
+                                    ui.painter().circle_filled(center, 18.0, fill);
+                                    if selected {
+                                        ui.painter().circle_stroke(
+                                            center,
+                                            18.0,
+                                            egui::Stroke::new(2.0, scheme.primary),
+                                        );
+                                        let check_tint =
+                                            if crate::theme::course_color::luminance_color(fill)
+                                                < 0.5
+                                            {
+                                                egui::Color32::WHITE
+                                            } else {
+                                                egui::Color32::BLACK
+                                            };
+                                        let icon_rect = egui::Rect::from_center_size(
+                                            center,
+                                            egui::vec2(18.0, 18.0),
+                                        );
+                                        icons::paint_icon(
+                                            ui.painter(),
+                                            &icons::CHECK_OUTLINED,
+                                            icon_rect,
+                                            check_tint,
+                                        );
+                                    } else {
+                                        ui.painter().circle_stroke(
+                                            center,
+                                            18.0,
+                                            egui::Stroke::new(1.0, scheme.outline_variant),
+                                        );
+                                    }
+                                }
+                                if resp.clicked() {
+                                    action = Some(EditPaintAction::SetAppearance(swatch_click(
+                                        &state.appearance,
+                                        &hex,
+                                    )));
+                                }
+                            }
+                            let (rect, resp) = ui
+                                .allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::click());
+                            if ui.is_rect_visible(rect) {
+                                let center = rect.center();
+                                let stroke_color = with_alpha(scheme.on_surface_variant, 0.6);
+                                dashed_circle_stroke(
+                                    ui.painter(),
+                                    center,
+                                    17.25,
+                                    egui::Stroke::new(1.5, stroke_color),
+                                    8.0,
+                                    6.0,
+                                );
+                                let icon_rect =
+                                    egui::Rect::from_center_size(center, egui::vec2(18.0, 18.0));
+                                icons::paint_icon(
+                                    ui.painter(),
+                                    &icons::ADD_OUTLINED,
+                                    icon_rect,
+                                    scheme.on_surface_variant,
+                                );
+                            }
+                            if resp.clicked() {
+                                action = Some(EditPaintAction::OpenColorPicker);
+                            }
+                        });
                     });
-                });
-                if marker_capsule_visible(state.receiver_simple_name.as_deref()) {
-                    reminder_sub_divider(ui, scheme, style);
-                    let mut marker_on = state.appearance.course_color_marker;
-                    settings_toggle_row(
-                        ui,
-                        scheme,
-                        style,
-                        &crate::render::strings::resolve_string("widget_course_color_marker"),
-                        None,
-                        &mut marker_on,
-                    );
-                    if marker_on != state.appearance.course_color_marker {
-                        action = Some(EditPaintAction::SetAppearance(TodayWidgetAppearance {
-                            course_color_marker: marker_on,
-                            ..state.appearance.clone()
-                        }));
-                    }
+                    if marker_capsule_visible(state.receiver_simple_name.as_deref()) {
+                        reminder_sub_divider(ui, scheme, style);
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin::symmetric(16, 0))
+                            .show(ui, |ui| {
+                                let mut marker_on = state.appearance.course_color_marker;
+                                settings_toggle_row(
+                                    ui,
+                                    scheme,
+                                    style,
+                                    &crate::render::strings::resolve_string(
+                                        "widget_course_color_marker",
+                                    ),
+                                    None,
+                                    &mut marker_on,
+                                );
+                                if marker_on != state.appearance.course_color_marker {
+                                    action = Some(EditPaintAction::SetAppearance(
+                                        TodayWidgetAppearance {
+                                            course_color_marker: marker_on,
+                                            ..state.appearance.clone()
+                                        },
+                                    ));
+                                }
+                            });
 
-                    reminder_sub_divider(ui, scheme, style);
-                    let mut capsule_on = state.appearance.show_remaining_course_capsule;
-                    settings_toggle_row(
-                        ui,
-                        scheme,
-                        style,
-                        &crate::render::strings::resolve_string(
-                            "widget_show_remaining_course_capsule",
-                        ),
-                        None,
-                        &mut capsule_on,
-                    );
-                    if capsule_on != state.appearance.show_remaining_course_capsule {
-                        action = Some(EditPaintAction::SetAppearance(TodayWidgetAppearance {
-                            show_remaining_course_capsule: capsule_on,
-                            ..state.appearance.clone()
-                        }));
+                        reminder_sub_divider(ui, scheme, style);
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin::symmetric(16, 0))
+                            .show(ui, |ui| {
+                                let mut capsule_on = state.appearance.show_remaining_course_capsule;
+                                settings_toggle_row(
+                                    ui,
+                                    scheme,
+                                    style,
+                                    &crate::render::strings::resolve_string(
+                                        "widget_show_remaining_course_capsule",
+                                    ),
+                                    None,
+                                    &mut capsule_on,
+                                );
+                                if capsule_on != state.appearance.show_remaining_course_capsule {
+                                    action = Some(EditPaintAction::SetAppearance(
+                                        TodayWidgetAppearance {
+                                            show_remaining_course_capsule: capsule_on,
+                                            ..state.appearance.clone()
+                                        },
+                                    ));
+                                }
+                            });
                     }
-                }
-                // 重置行(:378-387): 整行可点, 标题 primary 色, 无右箭头。
-                let reset_desired = egui::vec2(ui.available_width(), 48.0);
-                let (reset_rect, reset_resp) =
-                    ui.allocate_exact_size(reset_desired, egui::Sense::click());
-                if ui.is_rect_visible(reset_rect) {
-                    ui.painter().text(
-                        egui::pos2(reset_rect.left(), reset_rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        crate::render::strings::resolve_string("widget_reset_appearance"),
-                        text_format(TypeToken::BodyMedium).font_id,
-                        scheme.primary,
-                    );
-                }
-                if reset_resp.clicked() {
-                    action = Some(EditPaintAction::SetAppearance(reset_appearance()));
-                }
+                    // 重置行(:378-387): 整行可点, 标题 primary 色, 无右箭头, 左右 16。
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(16, 0))
+                        .show(ui, |ui| {
+                            let reset_desired = egui::vec2(ui.available_width(), 48.0);
+                            let (reset_rect, reset_resp) =
+                                ui.allocate_exact_size(reset_desired, egui::Sense::click());
+                            if ui.is_rect_visible(reset_rect) {
+                                ui.painter().text(
+                                    egui::pos2(reset_rect.left(), reset_rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    crate::render::strings::resolve_string(
+                                        "widget_reset_appearance",
+                                    ),
+                                    text_format(TypeToken::BodyMedium).font_id,
+                                    scheme.primary,
+                                );
+                            }
+                            if reset_resp.clicked() {
+                                action = Some(EditPaintAction::SetAppearance(reset_appearance()));
+                            }
+                        });
+                });
             }
             EditSection::Schedule => {
                 styled_label(
