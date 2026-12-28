@@ -990,3 +990,73 @@ fn hung_child_diagnostic_is_captured_and_child_reaped() {
         "child pid={pid} still present under /proc after kill+wait (not reaped)"
     );
 }
+
+/// 提醒运行时冒烟: 构造 `ReminderRuntime` 并推进一次 `tick`, 只断言不崩溃,
+/// 不发真实系统通知 (用本文件自带的记录型测试替身代替 `NotifyRustSink`),
+/// 不建窗口/EventLoop, 不加长等待。不碰节假日真实网络: 取数管线类型沿用
+/// 生产 `ReqwestHolidayHttp`/`ThreadFetchSpawner`, 但表/课程为空, `tick`
+/// 不会走到任何会发起请求的到点分支。
+mod reminder_runtime_smoke {
+    use chrono::NaiveDate;
+    use sleepy_app::desktop::notify::{DesktopNotification, NotificationSink};
+    use sleepy_app::desktop::reminder::Clock;
+    use sleepy_app::desktop::reminder_runtime::alarm_port::ProductionBeforeClassEnv;
+    use sleepy_app::desktop::reminder_runtime::courses_source::ProductionCoursesSource;
+    use sleepy_app::desktop::reminder_runtime::facade::ReminderRuntime;
+    use sleepy_app::host::holiday_fetch_pipeline::{HolidayFetchPipeline, ThreadFetchSpawner};
+    use sleepy_app::host::holiday_network::ReqwestHolidayHttp;
+    use sleepy_core::prefs::store::{AppPrefs, JsonFilePrefs};
+
+    /// 固定墙钟, 不读真实系统时间, 保证用例确定、不依赖运行瞬间。
+    struct FixedClock(i64);
+
+    impl Clock for FixedClock {
+        fn now_epoch_ms(&self) -> i64 {
+            self.0
+        }
+        fn today(&self) -> NaiveDate {
+            self.now_local().date()
+        }
+    }
+
+    /// 记录型通知出口替身: 只记进内存向量, 不碰真实系统通知 (对位
+    /// facade.rs 测试模块内的 `RecordingSink`, 本文件是独立 crate 的集成
+    /// 测试, 不能直接复用那个 `cfg(test)` 私有类型, 原样照抄一份)。
+    #[derive(Default)]
+    struct RecordingSink {
+        shown: Vec<DesktopNotification>,
+    }
+
+    impl NotificationSink for RecordingSink {
+        fn show(&mut self, notification: &DesktopNotification) -> Result<(), String> {
+            self.shown.push(notification.clone());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn reminder_runtime_tick_does_not_panic() {
+        let today = NaiveDate::from_ymd_opt(2026, 9, 7).unwrap();
+        let clock = FixedClock(1_757_206_800_000);
+        let env = ProductionBeforeClassEnv::new(AppPrefs::new(JsonFilePrefs::in_memory()));
+        let pipeline = HolidayFetchPipeline::new(ReqwestHolidayHttp, ThreadFetchSpawner);
+        let source = ProductionCoursesSource::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            today,
+            pipeline,
+            AppPrefs::new(JsonFilePrefs::in_memory()),
+        );
+
+        // `ReminderRuntime::new` 内部已经跑一次首帧 `tick`; 构造本身不崩溃
+        // 就先验证了一半。
+        let (mut runtime, _first_report) =
+            ReminderRuntime::new(clock, env, source, RecordingSink::default(), None, false, 0);
+
+        // 再显式推进一次 tick, 覆盖"宿主接线后反复调用"这条路径。表/课程
+        // 为空, 不会命中任何到点分支, 也就不会发起节假日网络请求。
+        let _second_report = runtime.tick(None, false);
+    }
+}

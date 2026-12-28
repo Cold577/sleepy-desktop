@@ -201,7 +201,7 @@ where
             clock,
             env,
             source,
-            NotifyRustSink::default(),
+            NotifyRustSink,
             current_table_id,
             class_dnd_enabled,
             min_tick_interval_ms,
