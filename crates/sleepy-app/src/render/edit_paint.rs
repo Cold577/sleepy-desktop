@@ -1294,6 +1294,11 @@ fn tile_grid(
     let columns = columns.max(1);
     let available = ui.available_width();
     let cell_width = ((available - column_gap * (columns - 1) as f32) / columns as f32).max(1.0);
+    // 横排/竖排默认都自带 item_spacing(8.0, 4.0), 与显式 column_gap/row_gap
+    // 叠加会让一行比可用宽度宽出 column_gap*(columns-1); 改前记下旧值, 用完
+    // 原样还原, 不带出这个函数去影响调用方后续的间距。
+    let previous_item_spacing = ui.spacing().item_spacing;
+    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     for (row_index, row) in cells.chunks(columns).enumerate() {
         if row_index > 0 {
             ui.add_space(row_gap);
@@ -1346,6 +1351,7 @@ fn tile_grid(
             }
         });
     }
+    ui.spacing_mut().item_spacing = previous_item_spacing;
     clicked
 }
 
@@ -1362,10 +1368,16 @@ fn switch_row(
 ) -> Option<bool> {
     let mut next = value;
     ui.horizontal(|ui| {
+        // 同 tile_grid 的叠加问题: 默认 item_spacing(8.0, 4.0) 会跟这里显式的
+        // add_space(12.0)/add_space(2.0) 叠加。这两层都是 `.horizontal`/
+        // `.with_layout`/`.vertical` 新建的子 Ui, 改它们的 spacing 不会带出
+        // 本闭包, 不需要手动还原。
+        ui.spacing_mut().item_spacing.x = 0.0;
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             crate::render::settings::material_switch(ui, scheme, &mut next);
             ui.add_space(12.0);
             ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 ui.set_width(ui.available_width());
                 styled_label(
                     ui,
@@ -1630,4 +1642,91 @@ pub fn show_occurrence_editor(
             }
         });
     actions
+}
+
+#[cfg(test)]
+mod tile_grid_spacing_tests {
+    use super::*;
+    use egui::{Context, RawInput};
+
+    fn ctx() -> Context {
+        let c = Context::default();
+        crate::theme::fonts::install_fonts(&c);
+        c
+    }
+
+    /// 挑出 tile_grid 画的格子底色矩形: 高度恰等于 cell_height(40), 与卡片/
+    /// 分区卡这些大得多的背景矩形区分开。按行(top)再按列(left)排序, 对应
+    /// cells 的扁平下标顺序。
+    fn cell_rects(out: &egui::FullOutput) -> Vec<egui::Rect> {
+        let mut rects: Vec<egui::Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|cl| match &cl.shape {
+                egui::Shape::Rect(r) if (r.rect.height() - 40.0).abs() < 0.5 => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        rects.sort_by(|a, b| {
+            a.top()
+                .partial_cmp(&b.top())
+                .unwrap()
+                .then(a.left().partial_cmp(&b.left()).unwrap())
+        });
+        rects
+    }
+
+    /// 回归锁: tile_grid 内的 item_spacing 不再和显式 column_gap/row_gap 叠加
+    /// (曾经两者相加会让一行比可用宽度宽出 column_gap*(columns-1))。
+    #[test]
+    fn week_tile_grid_360_width_seven_columns_matches_explicit_gaps() {
+        let c = ctx();
+        let scheme = crate::theme::palette::light_scheme();
+        let cells: Vec<Option<(bool, String)>> = (1..=14)
+            .map(|week| Some((false, week.to_string())))
+            .collect();
+        let column_gap = 6.0_f32;
+        let row_gap = 8.0_f32;
+        let input = RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(360.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        // run_ui 给的 Ui 覆盖整个 content_rect, 无内边距; 先空画两帧暖身,
+        // 再取形状验证几何。
+        let mut warm = c.run_ui(input.clone(), |ui| {
+            tile_grid(ui, &scheme, &cells, 7, column_gap, row_gap, 40.0);
+        });
+        warm.textures_delta.clear();
+        let mut out = c.run_ui(input, |ui| {
+            tile_grid(ui, &scheme, &cells, 7, column_gap, row_gap, 40.0);
+        });
+        out.textures_delta.clear();
+        let rects = cell_rects(&out);
+        assert_eq!(rects.len(), 14, "两行七列应画 14 个格: {}", rects.len());
+        let first_row = &rects[0..7];
+        let second_row = &rects[7..14];
+        // 最右一格的右边 == 内容区右边(360), 误差 0.5 以内。
+        assert!(
+            (first_row[6].right() - 360.0).abs() < 0.5,
+            "最右格右边应贴内容区右边: {}",
+            first_row[6].right()
+        );
+        // 相邻两格间距 == column_gap。
+        for pair in first_row.windows(2) {
+            let gap = pair[1].left() - pair[0].right();
+            assert!(
+                (gap - column_gap).abs() < 0.5,
+                "相邻格间距应等于 column_gap({column_gap}): {gap}"
+            );
+        }
+        // 相邻两行间距 == row_gap。
+        let row_vgap = second_row[0].top() - first_row[0].bottom();
+        assert!(
+            (row_vgap - row_gap).abs() < 0.5,
+            "相邻行间距应等于 row_gap({row_gap}): {row_vgap}"
+        );
+    }
 }
