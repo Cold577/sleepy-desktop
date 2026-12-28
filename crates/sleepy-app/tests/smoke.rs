@@ -104,6 +104,73 @@ fn smoke_data_dir_guard_removes_the_directory_when_the_spawn_panics() {
 /// 继续跑其余用例或整个测试二进制退出)。
 const SCENE_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// 取证诊断 (fix/gtk-exit-hang 批): 子进程超时未退出时, 在 kill 之前把
+/// 它每个线程的 `/proc/<pid>/task/*/{comm,wchan,status}` 读出来打印,
+/// 若容器内有 gdb 则额外 `gdb -p <pid> -batch -ex "thread apply all bt"`
+/// 抓一次全部线程的真实调用栈。只读取/附加, 不发信号、不改子进程状态
+/// (gdb -batch 结束时默认 detach, 不残留附加)。非 Linux 平台上没有
+/// `/proc`, 直接跳过 (当前只有 smoke_gtk_coexist 场景会卡, 该场景本身
+/// 就是 `#[cfg(target_os = "linux")]`)。
+#[cfg(target_os = "linux")]
+fn dump_hung_child_diagnostics(pid: u32) {
+    println!("[smoke-diag] child pid={pid} did not exit within {SCENE_SUBPROCESS_TIMEOUT:?}, dumping thread state before kill");
+    let task_dir = format!("/proc/{pid}/task");
+    match std::fs::read_dir(&task_dir) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                let tid = entry.file_name();
+                let tid_str = tid.to_string_lossy().into_owned();
+                let base = entry.path();
+                let comm = std::fs::read_to_string(base.join("comm"))
+                    .unwrap_or_else(|e| format!("<comm read failed: {e}>"));
+                let wchan = std::fs::read_to_string(base.join("wchan"))
+                    .unwrap_or_else(|e| format!("<wchan read failed: {e}>"));
+                let status = std::fs::read_to_string(base.join("status"))
+                    .unwrap_or_else(|e| format!("<status read failed: {e}>"));
+                let state_line = status
+                    .lines()
+                    .find(|l| l.starts_with("State:"))
+                    .unwrap_or("State: <unknown>");
+                println!(
+                    "[smoke-diag] tid={tid_str} comm={} wchan={} {state_line}",
+                    comm.trim(),
+                    wchan.trim()
+                );
+            }
+        }
+        Err(e) => println!("[smoke-diag] cannot read {task_dir}: {e}"),
+    }
+
+    match std::process::Command::new("gdb")
+        .args([
+            "-p",
+            &pid.to_string(),
+            "-batch",
+            "-ex",
+            "set pagination off",
+            "-ex",
+            "thread apply all bt",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+    {
+        Ok(output) => {
+            println!(
+                "[smoke-diag] gdb thread apply all bt (exit={:?}):\n{}\n{}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+        }
+        Err(e) => println!("[smoke-diag] gdb unavailable/failed to run: {e}"),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn dump_hung_child_diagnostics(pid: u32) {
+    println!("[smoke-diag] non-linux platform, skipping /proc + gdb dump for pid={pid}");
+}
+
 /// 把子进程 stdout/stderr 持续读进共享缓冲区的读线程柄: 调用方只在需要
 /// 汇报时才 `snapshot()`, 不等待线程本身结束(线程可能因为 registryd 等
 /// 独立存活的孙进程占着管道写端而永远读不到 EOF)。
@@ -179,6 +246,11 @@ fn run_scene_subprocess(scene_test: &str, marker: &str) {
         Some(status) => status,
         None => {
             // 超时: 子进程仍未退出(可能卡在 GTK/D-Bus/无障碍总线调用上),
+            // 取证诊断 (fix/gtk-exit-hang 批): kill 之前先把子进程每个
+            // 线程的 /proc 状态 (comm/wchan/status) 和 (若 gdb 可用)
+            // 全部线程调用栈打印出来, 供判定挂在哪里。诊断只读取进程
+            // 信息/附加 gdb, 不改变子进程本身的执行。
+            dump_hung_child_diagnostics(child.id());
             // kill 掉, 把截至目前已读到的输出原样打印, 不等管道 EOF。
             let _ = child.kill();
             let _ = child.wait();

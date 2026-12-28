@@ -213,7 +213,8 @@ jobs:
             libayatana-appindicator3-dev git \
             xvfb mesa-utils libgl1-mesa-dri libegl-mesa0 \
             dbus-x11 at-spi2-core \
-            libxkbcommon-x11-0 libxkbcommon0
+            libxkbcommon-x11-0 libxkbcommon0 \
+            gdb
       - uses: actions/checkout@v4
       - name: drop local mirror config (CI 直连 crates.io)
         shell: bash
@@ -246,6 +247,32 @@ jobs:
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
         run: bash packaging/smoke/smoke_gtk_coexist.sh
+      - name: smoke gtk coexist repeat (fix/gtk-exit-hang 取证, 临时)
+        # 取证专用: 重复跑该场景试图复现退出挂死, kill 前抓栈 (见 smoke.rs
+        # dump_hung_child_diagnostics)。本步骤合入前会删除, 不进最终提交。
+        if: matrix.container != ''
+        timeout-minutes: 40
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GALLIUM_DRIVER: llvmpipe
+          WGPU_BACKEND: gl
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        run: |
+          fail=0
+          total=60
+          for i in $(seq 1 "$total"); do
+            echo "=== gtk_coexist repeat run $i/$total ==="
+            if ! bash packaging/smoke/smoke_gtk_coexist.sh; then
+              fail=$((fail + 1))
+              echo "=== gtk_coexist repeat run $i/$total FAILED (cumulative fail=$fail) ==="
+            fi
+          done
+          echo "=== gtk_coexist repeat summary: $fail/$total failed ==="
+          if [ "$fail" -gt 0 ]; then
+            exit 1
+          fi
       - name: smoke (windows)
         if: matrix.os == 'windows-latest'
         timeout-minutes: 5
