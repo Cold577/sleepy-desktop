@@ -4378,24 +4378,35 @@ impl ShellApp {
                     if let Some(host) = self.jw_login_host.as_mut() {
                         host.set_web_area(web_rect, pixels_per_point);
                         host.sync_webview_visibility(login_error_present);
-                    }
-                    // fix/jw-login-linux: webkitgtk 后端有自己的 GTK
-                    // 主循环, 不随 winit/egui 的事件循环自动推进, 不泵
-                    // 它网页就不刷新(甚至不显示)。登录页存在期间每帧
-                    // 非阻塞泵一轮(单帧设上限避免某一帧堆积事件把这一帧
-                    // 拖久), 并请求约 16ms 后重绘以持续驱动; 离开登录页
-                    // 后(本分支不再执行)不再请求, 自然停止泵循环。
-                    #[cfg(target_os = "linux")]
-                    {
-                        const MAX_GTK_ITERATIONS_PER_FRAME: u32 = 64;
-                        for _ in 0..MAX_GTK_ITERATIONS_PER_FRAME {
-                            if !gtk::events_pending() {
-                                break;
+                        // fix/jw-login-linux: webkitgtk 后端有自己的 GTK
+                        // 主循环, 不随 winit/egui 的事件循环自动推进, 不泵
+                        // 它网页就不刷新(甚至不显示)。登录页存在期间每帧
+                        // 非阻塞泵一轮(单帧设上限避免某一帧堆积事件把这一帧
+                        // 拖久), 并请求约 16ms 后重绘以持续驱动; 离开登录页
+                        // 后(本分支不再执行)不再请求, 自然停止泵循环。
+                        // 功能错误#1: 这段必须收在"宿主存在"分支里——
+                        // `jw_login_host` 只有在 `consume_pending_login_open`
+                        // 里 `gtk::init()` 成功之后才会被创建(见该函数),
+                        // 宿主存在因此等价于"GTK 已在当前主线程初始化成功"。
+                        // GTK 初始化失败或还没打开过登录窗时宿主是
+                        // `None`, 这里不应再调用任何 `gtk::*` 函数——否则
+                        // 未初始化的 GTK 会在 `gtk::events_pending()` 里
+                        // panic(gtk 0.19.0 auto/functions.rs:244-246、
+                        // rt.rs:20-27、132-145), 无宿主绘制测试
+                        // (`jw_login_page_without_host_keeps_generic_back_
+                        // button`)在未初始化的 Linux 线程上就会触发。
+                        #[cfg(target_os = "linux")]
+                        {
+                            const MAX_GTK_ITERATIONS_PER_FRAME: u32 = 64;
+                            for _ in 0..MAX_GTK_ITERATIONS_PER_FRAME {
+                                if !gtk::events_pending() {
+                                    break;
+                                }
+                                gtk::main_iteration_do(false);
                             }
-                            gtk::main_iteration_do(false);
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(16));
                         }
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(16));
                     }
                 }
             }
@@ -13711,6 +13722,30 @@ mod app_closeout_a11y {
             labels.iter().any(|l| *l == resolve_string("back")),
             "宿主不存在时登录页仍须有通用返回键, 实际: {labels:?}",
         );
+    }
+
+    /// 功能错误#1: `jw_login_host` 为 `None` 时(GTK 从未初始化成功,
+    /// 或登录窗已关闭)绝不能再调用任何 `gtk::*` 函数——未初始化的 GTK
+    /// 会在 `gtk::events_pending()` 里 panic(gtk 0.19.0
+    /// auto/functions.rs:244-246、rt.rs:20-27、132-145)。本测试与上一条
+    /// 一样在无宿主、未初始化 GTK 的线程上绘制登录子页, 多画几帧
+    /// (`sync_webview_visibility` 等调用点都会反复触发), 只要不 panic
+    /// 就说明 GTK 推进/定时重绘已经正确收在"宿主存在"分支里。
+    #[test]
+    fn jw_login_page_without_host_never_touches_gtk() {
+        let mut app = a11y_app();
+        app.push_subpage(Subpage::JwWebViewLogin);
+        assert!(app.jw_login_host.is_none());
+        let c = egui::Context::default();
+        install_fonts(&c);
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        for _ in 0..3 {
+            let mut out = c.run_ui(a11y_input(), |ui| {
+                app.paint_subpage(ui, Subpage::JwWebViewLogin, &scheme, style);
+            });
+            clear_textures(&mut out);
+        }
     }
 
     #[test]
