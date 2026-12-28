@@ -341,6 +341,48 @@ struct PendingDiagDump {
     school: Option<sleepy_jw::catalog::School>,
 }
 
+/// 节假日取数后台执行器别名: 非测试构建用生产的
+/// `ThreadFetchSpawner`(单发线程真联网)。测试构建改用下方
+/// `NoopFetchSpawner`——节假日页绘制(`mine_holiday` 路由)会调用
+/// `holiday_pipeline` 取年度数据, 若测试仍用生产执行器就会真的联网
+/// 拉取当年假期, 数据回来快慢不定导致下拉候选多出额外日期, 测试据此
+/// 时好时坏。只换执行器, `ReqwestHolidayHttp` 传输层与生产构建完全
+/// 不变。
+#[cfg(not(test))]
+type HolidaySpawner = sleepy_app::host::holiday_fetch_pipeline::ThreadFetchSpawner;
+
+#[cfg(test)]
+type HolidaySpawner = NoopFetchSpawner;
+
+/// 测试专用空执行器: `spawn` 直接丢弃请求, 不新开线程、不发网络请求、
+/// 不回调 `on_done`, 年份保持"取数中"状态(与首帧未命中缓存时一致),
+/// 配合 `ReqwestHolidayHttp`(测试构建里从不会被真正调用)双重隔离。
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy)]
+struct NoopFetchSpawner;
+
+#[cfg(test)]
+impl<H> sleepy_app::host::holiday_fetch_pipeline::FetchSpawner<H> for NoopFetchSpawner
+where
+    H: sleepy_app::host::holiday_network::HolidayHttp,
+{
+    fn spawn(
+        &self,
+        _http: H,
+        _year: i32,
+        _on_done: Box<
+            dyn FnOnce(
+                    Result<
+                        Vec<sleepy_core::prefs::holiday::HolidayEntry>,
+                        sleepy_app::host::holiday_network::FetchFailed,
+                    >,
+                ) + Send,
+        >,
+    ) {
+        // 测试构建: 直接丢弃请求, 不联网也不回调。
+    }
+}
+
 struct ShellApp {
     /// host-runtime 义务 11: repo 持 prefs 单所有权(写穿即全壳可见),
     /// 读点一律 self.repo.prefs()/prefs_mut()。
@@ -351,11 +393,14 @@ struct ShellApp {
     /// `HolidayManager` 的 `getYearEntries`/`getYearData`/
     /// `refreshYearEntries`/`preload`。帧泵 `drain_holiday_pipeline` 每帧
     /// 非阻塞取走后台线程结果(见 `ui()`); 真实外呼(HTTP/preload 首发)
-    /// 只在生产 `main()` 路径发生(`start_holiday_preload`), 测试构造
-    /// (`with_repo`)只装配实例不触发——与 D6 `start_update_check` 同口径。
+    /// 由 `start_holiday_preload` 触发, 但页面绘制(`mine_holiday` 路由)
+    /// 也会调用 `holiday_pipeline` 取年度数据, 因此测试构造(`with_repo`)
+    /// 虽不主动调用 preload, 一旦测试绘制了节假日页仍会经由
+    /// `HolidaySpawner` 落到真实执行器——测试构建改用下方空执行器隔离,
+    /// 非测试构建仍是 `ThreadFetchSpawner`, 生产行为不变。
     holiday_pipeline: sleepy_app::host::holiday_fetch_pipeline::HolidayFetchPipeline<
         sleepy_app::host::holiday_network::ReqwestHolidayHttp,
-        sleepy_app::host::holiday_fetch_pipeline::ThreadFetchSpawner,
+        HolidaySpawner,
     >,
     /// 契约测试固定 now 注入点(生产 None → production_clock.now_local)。
     #[cfg(test)]
@@ -721,9 +766,15 @@ impl ShellApp {
         Self {
             repo,
             pipeline: sleepy_app::host::schedule_pipeline::SchedulePipeline::new(),
+            // 测试构建(cfg(test))用 NoopFetchSpawner: 节假日页绘制会调用
+            // holiday_pipeline 取年度数据, 若仍装配 ThreadFetchSpawner 会
+            // 真的联网(见 `HolidaySpawner` 处注释), 导致
+            // `holiday_route_wiring` 等测试线上时好时坏——这里不是
+            // "测试构造不触发外呼", 而是"测试构造的执行器本身不联网"。
+            // 非测试构建仍是 ThreadFetchSpawner, 生产行为一字不变。
             holiday_pipeline: sleepy_app::host::holiday_fetch_pipeline::HolidayFetchPipeline::new(
                 sleepy_app::host::holiday_network::ReqwestHolidayHttp,
-                sleepy_app::host::holiday_fetch_pipeline::ThreadFetchSpawner,
+                HolidaySpawner::default(),
             ),
             #[cfg(test)]
             test_now: None,
@@ -13742,6 +13793,49 @@ mod holiday_route_wiring {
         assert!(
             app.repo.prefs_mut().get_holiday_transfers(a).is_empty(),
             "当前选中课表(a)不得被 TableHoliday(b) 的编辑影响"
+        );
+    }
+
+    /// 步骤 4 之三(对位修法项 3): `holiday_pipeline` 在测试构建改用
+    /// `NoopFetchSpawner`(main.rs `HolidaySpawner` 别名)后, 连续多帧绘制
+    /// `TableHoliday` 页不得触发任何真实网络拉取——用可观察的副作用断言:
+    /// 下拉候选只来自夹具里种的补班日(2026-10-11), 不含任何本机联网才
+    /// 会拉到的 2026 年其他法定节假日(以 "1/4" 为代表, 元旦调休常见候选)。
+    /// 若回归为真实执行器, 后台线程在某一帧结束前完成拉取, 候选列表就会
+    /// 混入额外日期, 本断言随即失败。
+    #[test]
+    fn table_holiday_dropdown_candidates_stay_isolated_from_network() {
+        let (mut app, _a, b) = two_tables_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let page = Subpage::TableHoliday(b);
+
+        // 连续绘制多帧(非交互), 让 drain_holiday_pipeline 有机会把任何
+        // 后台线程结果落槽——若用的是生产执行器, 真实网络大概率在这几帧
+        // 内已经回来。
+        for _ in 0..5 {
+            subpage_texts(&ctx, &mut app, page);
+        }
+
+        // 展开调休映射卡, 打开行内下拉。
+        click_subpage_text(&ctx, &mut app, page, "国庆节", 0);
+        let dropdown_texts = {
+            click_subpage_text(&ctx, &mut app, page, "—", 0);
+            subpage_texts(&ctx, &mut app, page)
+        };
+
+        let workday = chrono::NaiveDate::from_ymd_opt(2026, 10, 11).unwrap();
+        let expected_label =
+            sleepy_app::screens::mine::settings::holiday::dropdown_candidates(&[workday])[0]
+                .label
+                .clone();
+        assert!(
+            dropdown_texts.iter().any(|t| t == &expected_label),
+            "下拉候选须包含夹具种的补班日 10/11; 实得 {dropdown_texts:?}"
+        );
+        assert!(
+            !dropdown_texts.iter().any(|t| t.starts_with("1/4")),
+            "下拉候选不得混入真实联网才会拉到的 1/4 等日期(说明测试构建仍在联网); 实得 {dropdown_texts:?}"
         );
     }
 }
