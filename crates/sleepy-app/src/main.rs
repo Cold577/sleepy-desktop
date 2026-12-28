@@ -13633,9 +13633,10 @@ mod holiday_route_wiring {
     ) {
         let scheme = sleepy_app::theme::palette::light_scheme();
         let style = app.settings_style(UiStyle::Classic);
-        let layout = ctx.run_ui(subpage_input(), |ui| {
+        let mut layout = ctx.run_ui(subpage_input(), |ui| {
             app.paint_subpage(ui, page, &scheme, style);
         });
+        layout.textures_delta.clear();
         let pos = layout
             .shapes
             .iter()
