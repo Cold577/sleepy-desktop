@@ -15,6 +15,7 @@ pub(crate) fn paint(
         scheme,
         settings_style,
         false,
+        &mut app.widget_global_card,
         &mut app.widget_colorless,
         &mut app.widget_separator,
         &mut app.widget_vert_punct,

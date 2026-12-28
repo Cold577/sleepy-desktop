@@ -34,6 +34,7 @@ use sleepy_app::screens::mine::settings::display::{
     CommonRow, CommonRowKind, DisplayRow, DisplayRowKind,
 };
 use sleepy_app::screens::mine::settings::layout::SettingsStyle;
+use sleepy_app::screens::mine::settings::widget::GlobalCardState;
 use sleepy_app::screens::schedule::float_drag::CourseFloatState;
 // course_detail 只在 cfg(test) 模块经 use super::* 使用, 同条件门控。
 use sleepy_app::desktop::notify::{DesktopNotification, NotificationSink};
@@ -839,6 +840,7 @@ struct ShellApp {
     widget_colorless: bool,
     widget_separator: bool,
     widget_vert_punct: bool,
+    widget_global_card: GlobalCardState,
     appearance_mode: String,
     import_state: Option<ImportEntryState>,
     import_text: String,
@@ -1238,6 +1240,7 @@ impl ShellApp {
             widget_colorless: false,
             widget_separator: false,
             widget_vert_punct: false,
+            widget_global_card: GlobalCardState::default(),
             appearance_mode,
             import_state: None,
             import_text: String::new(),

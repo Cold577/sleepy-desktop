@@ -1960,11 +1960,14 @@ fn paint_settings_page_frame(
                 let mut colorless = false;
                 let mut separator = true;
                 let mut vert_punct = false;
+                let mut card_state =
+                    sleepy_app::screens::mine::settings::widget::GlobalCardState::default();
                 let _ = sleepy_app::render::settings::show_widget_page(
                     ui,
                     scheme,
                     style,
                     true,
+                    &mut card_state,
                     &mut colorless,
                     &mut separator,
                     &mut vert_punct,

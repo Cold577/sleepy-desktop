@@ -1201,7 +1201,7 @@ fn edit_sections(
                             .inner_margin(egui::Margin::symmetric(16, 0))
                             .show(ui, |ui| {
                                 let mut marker_on = state.appearance.course_color_marker;
-                                settings_toggle_row(
+                                let _ = settings_toggle_row(
                                     ui,
                                     scheme,
                                     style,
@@ -1226,7 +1226,7 @@ fn edit_sections(
                             .inner_margin(egui::Margin::symmetric(16, 0))
                             .show(ui, |ui| {
                                 let mut capsule_on = state.appearance.show_remaining_course_capsule;
-                                settings_toggle_row(
+                                let _ = settings_toggle_row(
                                     ui,
                                     scheme,
                                     style,
