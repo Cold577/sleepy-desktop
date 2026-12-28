@@ -9,8 +9,8 @@ use sleepy_app::screens::edit::color_picker::ColorPickerState;
 use sleepy_app::screens::mine::settings::layout::SettingsStyle;
 use sleepy_app::screens::widgets::edit::{
     add_custom_color_effects, appearance_store, build_edit_sections, build_edit_state,
-    remove_custom_color_effects, scroll_confirm, EditReloadInputs, EditState,
-    ScrollConfirmDecision, ScrollToggleDecision,
+    remove_custom_color_effects, scroll_confirm, EditAppearancePreview, EditPreviewData,
+    EditReloadInputs, EditState, ScrollConfirmDecision, ScrollToggleDecision,
 };
 use sleepy_app::screens::widgets::ui::{show_edit_page, EditPaintAction};
 use sleepy_app::theme::palette::WakeUpColorScheme;
@@ -37,6 +37,12 @@ pub(crate) struct WidgetEdits {
     confirming: bool,
     /// 自定义取色弹窗状态(:391-401 showColorPicker); 离开编辑页或换一个小组件时清掉。
     color_picker: Option<ColorPickerState>,
+    /// 外观区预览数据缓存: 打开编辑页/绑定课表/别名改变时才重新装配一次,
+    /// 不随外观滑杆/色块改动而重建(外观改动只在绘制时现织, 见 paint())。
+    preview: Option<EditPreviewData>,
+    /// 置位后下一次 paint() 重新装配一次 preview, 随即清掉; open()/BindTable/
+    /// SetAlias 置位, 取代给 open/dispatch 都加 ui/ctx 参数的改法。
+    preview_dirty: bool,
 }
 
 impl WidgetEdits {
@@ -61,6 +67,8 @@ impl WidgetEdits {
             self.active = None;
             self.confirming = false;
             self.color_picker = None;
+            self.preview = None;
+            self.preview_dirty = false;
         }
     }
 
@@ -120,6 +128,7 @@ pub(crate) fn open(app: &mut ShellApp, id: i32) {
     let edits = &mut app.widget_edits;
     edits.confirming = false;
     edits.color_picker = None;
+    edits.preview_dirty = true;
     edits.active = Some(build_edit_state(&EditReloadInputs {
         widget_id: id,
         tables: app
@@ -150,10 +159,12 @@ fn dispatch(app: &mut ShellApp, id: i32, action: EditPaintAction) {
         EditPaintAction::BindTable(table) => {
             state.current_binding = display_binding(table);
             edits.bindings.insert(id, state.current_binding);
+            edits.preview_dirty = true;
         }
         EditPaintAction::SetAlias(value) => {
             app.repo.prefs_mut().set_widget_use_alias(value);
             state.use_alias = value;
+            edits.preview_dirty = true;
         }
         EditPaintAction::SetCompactTodayFirst(value) => {
             compact_window::write(&mut edits.compact, id, value);
@@ -204,6 +215,155 @@ fn dispatch(app: &mut ShellApp, id: i32, action: EditPaintAction) {
     app.pipeline.request_widgets_refresh();
 }
 
+/// 外观区预览数据装配(WidgetWeekDataLoader + 各族 loadDataSync 单点消费,
+/// 与悬浮小窗 paint_float_widgets 同一管线, 只是单实例、不开视口)。只在
+/// 调用方判定 preview_dirty 时跑一次, 不随每帧重读库。宽网格两种两族
+/// (WeekGridVertical/WeekGridHorizontal) 不产出 preview, 它们有自己的
+/// 预览留给下一步。
+fn rebuild_edit_preview(app: &mut ShellApp, scheme: &WakeUpColorScheme, dark: bool, id: i32) {
+    use sleepy_app::widgets::forms::WidgetFamily;
+
+    let Some(state) = app
+        .widget_edits
+        .active
+        .as_ref()
+        .filter(|s| s.widget_id == id)
+    else {
+        app.widget_edits.preview = None;
+        return;
+    };
+    let Some(family) = state
+        .receiver_simple_name
+        .as_deref()
+        .and_then(sleepy_app::host::float_runtime::family_for_receiver)
+    else {
+        app.widget_edits.preview = None;
+        return;
+    };
+    if matches!(
+        family,
+        WidgetFamily::WeekGridVertical | WidgetFamily::WeekGridHorizontal
+    ) {
+        app.widget_edits.preview = None;
+        return;
+    }
+    let Some(instance) = app
+        .float_widgets
+        .instances()
+        .iter()
+        .find(|i| i.widget_id == id)
+        .cloned()
+    else {
+        app.widget_edits.preview = None;
+        return;
+    };
+    let tables = app.repo.get_all_tables();
+    let table = state
+        .current_binding
+        .and_then(|tid| tables.iter().find(|t| t.id == tid).cloned())
+        .or_else(|| app.pipeline.current_table().cloned());
+    let Some(t) = table else {
+        app.widget_edits.preview = None;
+        return;
+    };
+    let now_dt = app.data_now();
+    let today = now_dt.date();
+    let now_min = Some(
+        now_dt
+            .time()
+            .format("%H")
+            .to_string()
+            .parse::<i32>()
+            .unwrap_or(0)
+            * 60
+            + now_dt
+                .time()
+                .format("%M")
+                .to_string()
+                .parse::<i32>()
+                .unwrap_or(0),
+    );
+    let courses = app.repo.get_courses(t.id);
+    let transfers = app.repo.prefs_mut().get_holiday_transfers(t.id);
+    let period_table = t.period_table_id.and_then(|pid| app.repo.get_period(pid));
+    let enabled = sleepy_app::widgets::instance_data::nearest_busy_enabled_for_family(
+        app.repo.prefs(),
+        family,
+    );
+    let trigger = if app.repo.prefs().is_nearest_busy_day_empty_day_trigger() {
+        sleepy_app::widgets::week_display::NearestBusyDayTrigger::EmptyDay
+    } else {
+        sleepy_app::widgets::week_display::NearestBusyDayTrigger::AfterClasses
+    };
+    let display = sleepy_app::widgets::week_display::resolve(
+        &t.start_date,
+        t.max_week,
+        now_dt,
+        &courses,
+        &t.time_json,
+        enabled,
+        &transfers,
+        trigger,
+    );
+    let source = WidgetWeekSource {
+        table: t,
+        courses: courses.clone(),
+        display,
+        transfers,
+        period_table,
+    };
+    let resolved_today = source.resolved_today(today);
+    let mut forms = sleepy_app::widgets::instance_data::assemble_widget_forms(&source, now_dt);
+    forms.today.is_dark = dark;
+    forms.week.is_dark = dark;
+    forms.two_day.is_dark = dark;
+    app.widget_edits
+        .apply_to_forms(&instance, &source, &mut forms, today, app.repo.prefs());
+
+    let neutral = crate::course_neutral_argb(scheme);
+    let colorless = app.repo.prefs().is_course_colorless();
+    let hue_map: HashMap<String, f32> = {
+        let mut dao = sleepy_app::host::repo::SqlCourseColorDao::new(app.repo.connection());
+        sleepy_app::theme::course_color::CourseColorDao::get_hue_map(
+            &mut dao,
+            sleepy_core::model::CourseColor::GLOBAL_TABLE_KEY,
+        )
+        .into_iter()
+        .collect()
+    };
+    let mut group_rows: HashMap<String, Vec<sleepy_core::model::Course>> = HashMap::new();
+    for course in &courses {
+        group_rows
+            .entry(course.group_id.clone())
+            .or_default()
+            .push(course.clone());
+    }
+    let mut cache = sleepy_app::theme::course_color::CourseColorCache::new();
+    let mut colors: HashMap<i64, u32> = HashMap::new();
+    for course in &courses {
+        let rows = group_rows
+            .get(&course.group_id)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        let hue = hue_map.get(&course.group_id).copied();
+        let color = sleepy_app::theme::course_color::pick_course_color_int_with_group_rows(
+            course, rows, dark, neutral, colorless, hue, &mut cache,
+        );
+        colors.insert(course.id, color);
+    }
+
+    app.widget_edits.preview = Some(EditPreviewData {
+        family,
+        today: forms.today,
+        two_day: forms.two_day,
+        week: forms.week,
+        resolved_today,
+        now_min,
+        colors,
+        neutral,
+    });
+}
+
 pub(crate) fn paint(
     app: &mut ShellApp,
     ui: &mut egui::Ui,
@@ -214,6 +374,21 @@ pub(crate) fn paint(
     if app.subpages.last() != Some(&Subpage::WidgetEdit(id)) {
         app.widget_edits.color_picker = None;
         return;
+    }
+    let active_matches = app
+        .widget_edits
+        .active
+        .as_ref()
+        .is_some_and(|s| s.widget_id == id);
+    if !active_matches {
+        app.widget_edits.color_picker = None;
+        app.close_subpage();
+        return;
+    }
+    if app.widget_edits.preview_dirty {
+        let dark = ui.ctx().global_style().visuals.dark_mode;
+        rebuild_edit_preview(app, scheme, dark, id);
+        app.widget_edits.preview_dirty = false;
     }
     let Some(state) = app
         .widget_edits
@@ -227,7 +402,28 @@ pub(crate) fn paint(
     };
     let sections = build_edit_sections(state.receiver_simple_name.as_deref());
     let picker_fallback_hex = state.appearance.background_color_hex.clone();
-    if let Some(action) = show_edit_page(ui, scheme, settings_style, state, &sections) {
+    let preview_view = app.widget_edits.preview.as_ref().map(|p| {
+        let (today, two_day, week) = p.with_appearance(&state.appearance);
+        EditAppearancePreview {
+            prefs: app.repo.prefs().store(),
+            family: p.family,
+            today,
+            two_day,
+            week,
+            resolved_today: p.resolved_today,
+            now_min: p.now_min,
+            colors: p.colors.clone(),
+            neutral: p.neutral,
+        }
+    });
+    if let Some(action) = show_edit_page(
+        ui,
+        scheme,
+        settings_style,
+        state,
+        &sections,
+        preview_view.as_ref(),
+    ) {
         if matches!(action, EditPaintAction::OpenColorPicker) {
             let initial = picker_fallback_hex.unwrap_or_else(|| {
                 let s = scheme.surface;
@@ -505,5 +701,65 @@ mod tests {
             .custom_background_colors
             .iter()
             .any(|h| h.eq_ignore_ascii_case("#112233")));
+    }
+
+    /// 宽网格两族(WeekGridVertical/WeekGridHorizontal)不产出外观预览数据
+    /// (它们有自己的预览, 留到下一步), 即便实例已绑课表。
+    #[test]
+    fn rebuild_edit_preview_skips_wide_grid_family() {
+        let (mut app, _, id) = fixture("WeekGridVerticalWidgetProvider");
+        open(&mut app, id);
+        let table_id = app
+            .repo
+            .insert_table(sleepy_core::model::TimeTable {
+                name: "甲".to_owned(),
+                start_date: "2026-09-07".to_owned(),
+                max_week: 20,
+                nodes_per_day: 12,
+                time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+                created_at: 100,
+                ..sleepy_core::model::TimeTable::default()
+            })
+            .unwrap();
+        dispatch(&mut app, id, EditPaintAction::BindTable(Some(table_id)));
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        rebuild_edit_preview(&mut app, &scheme, false, id);
+        assert!(app.widget_edits.preview.is_none());
+    }
+
+    /// 未绑到任何课表(也没有默认课表)时"没有数据", 预览整块不画: preview
+    /// 缓存是 None。绑定课表后(Today 族)重新装配, 才产出 Some, 且族/锚日都
+    /// 对得上(family=Today, resolved_today=装配时的 now)。
+    #[test]
+    fn rebuild_edit_preview_none_until_table_bound_then_builds_today_family() {
+        let (mut app, _, id) = fixture("TodayWidgetReceiver");
+        open(&mut app, id);
+        let scheme = sleepy_app::theme::palette::light_scheme();
+
+        // 没有数据(未绑表、也没有默认当前表): 不产出预览。
+        rebuild_edit_preview(&mut app, &scheme, false, id);
+        assert!(app.widget_edits.preview.is_none());
+
+        let table_id = app
+            .repo
+            .insert_table(sleepy_core::model::TimeTable {
+                name: "甲".to_owned(),
+                start_date: "2026-09-07".to_owned(),
+                max_week: 20,
+                nodes_per_day: 12,
+                time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+                created_at: 100,
+                ..sleepy_core::model::TimeTable::default()
+            })
+            .unwrap();
+        dispatch(&mut app, id, EditPaintAction::BindTable(Some(table_id)));
+        assert!(app.widget_edits.preview_dirty);
+        rebuild_edit_preview(&mut app, &scheme, false, id);
+        let preview = app.widget_edits.preview.as_ref().expect("已绑表应产出预览");
+        assert_eq!(
+            preview.family,
+            sleepy_app::widgets::forms::WidgetFamily::Today
+        );
+        assert_eq!(preview.resolved_today, app.data_now().date());
     }
 }
