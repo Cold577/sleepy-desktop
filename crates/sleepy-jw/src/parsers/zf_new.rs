@@ -9,6 +9,24 @@ use crate::script::json as script_json;
 
 use super::common::{self as c, KeyOrder};
 
+/// `JwZfNewFetchJs.kt` `ZF_NEW_FETCH_JS`(Kotlin 三引号原文, 逐字节移植,
+/// 夹具锁)。T5 新版正方兜底(`jw_capture_router::should_use_zf_new_fetch`/
+/// `CaptureRoute::ZfNew`) 命中后 evaluate 本常量。脚本在页面内 fetch 课表
+/// 接口 JSON, 成功时回传 `{ok:true,data,xnm,xqm,emptySemester,format:'zf_new'}`,
+/// `data` 为 `JSON.stringify({kbList:[...]})`——桌面 `generate` 对该形状的
+/// 消费与既有嵌入式 `kbList` JSON 路径(`script_json::find` + 对象分支
+/// `find_kb_list_array`)完全复用, 不需要任何专属分支: `data` 本身即一个
+/// 裸 JSON 对象字符串, `script_json::find` 对非 HTML 输入把整段源文本当
+/// 单一脚本扫描, 能直接命中顶层 `kbList` 键; 空课表(`emptySemester:true`
+/// 对应 `kbList:[]`)按既有逻辑产出空列表, 与安卓侧"空学期与 OK 同交付"
+/// 语义一致。失败分支(`NOT_ON_TIMETABLE`/`SESSION_EXPIRED`/
+/// `FORMAT_ERROR`)均走 `{ok:false,kind,err,format:'zf_new'}`, 宿主侧
+/// `JwFetchRuntime::handle_wisedu_result` 对 `!ok` 分支只消费 `err`
+/// (`kind` 字段安卓侧同样不读, 仅供前端/日志旁证), 不需要新增 `kind`
+/// 分支即可对齐(`jw_fetch_failed` 文案套 `err`)。
+pub const FETCH_JS: &str =
+    include_str!("../../../../tests/fixtures/android/jw/fixtures/zf_new_fetch.js");
+
 pub fn generate(source: &str) -> Vec<Course> {
     if let Some(literal) = script_json::find(source, |l| {
         if !matches!(l.value, Value::Array(_) | Value::Object(_)) {

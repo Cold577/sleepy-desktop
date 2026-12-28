@@ -14,6 +14,7 @@ pub mod config;
 pub mod cookie_bridge;
 pub mod cookies;
 pub mod detect;
+pub mod diag_network;
 pub mod diagnostics;
 pub mod frames;
 pub mod host_wiring;

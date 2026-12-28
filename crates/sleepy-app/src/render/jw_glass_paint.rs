@@ -17,7 +17,12 @@
 
 use egui::{Color32, CornerRadius, Pos2, Rect, Vec2};
 
-use crate::render::jw_glass::GlassOffset;
+use crate::render::jw_glass::{GlassOffset, JwGlassControlId};
+use crate::render::jw_glass_interaction::JwGlassInteractionState;
+use crate::render::jw_glass_toolbar_motion::{
+    action_cluster_mounted, cluster_alpha, cluster_scale_x, cluster_scale_y, row_pitch_dp,
+    toggle_icon_rotation_degrees, total_height,
+};
 use crate::render::strings::resolve_string_locale;
 use crate::theme::fonts::medium_family;
 use crate::theme::palette::WakeUpColorScheme;
@@ -91,10 +96,67 @@ pub fn paint_jw_glass_toolbar(
     school_name: &str,
     glass: bool,
 ) -> JwGlassToolbarRects {
+    let progress = match endpoint {
+        JwGlassToolbarEndpoint::Collapsed => 0.0_f32,
+        JwGlassToolbarEndpoint::Expanded => 1.0_f32,
+    };
+    // 端点态全程以全新默认交互态(无拖拽、liftScale=1)调用进度版绘制,
+    // 保证逐像素与批五旧实现相同(见 `paint_jw_glass_toolbar_progress`
+    // 文档: offset=ZERO/lift=1.0 时各控件矩形的拖拽+抬起变换是恒等变换,
+    // 中间进度专属的箭头旋转图元也只在严格 0<progress<1 时才会画出)。
+    let interaction = JwGlassInteractionState::new();
+    paint_jw_glass_toolbar_progress(
+        ui,
+        scheme,
+        progress,
+        density,
+        school_name,
+        glass,
+        &interaction,
+    )
+}
+
+/// 对矩形套用拖拽位移(容器内相对坐标, 乘 `density` 换算像素)与抬起放大
+/// (围绕矩形自身中心缩放); `offset == GlassOffset::ZERO` 且 `lift == 1.0`
+/// (全新 `JwGlassInteractionState` 对未拖拽过的控件的默认取值)时原样
+/// 返回与输入等价的矩形(浮点往返对半偶尺寸不引入误差), 保证端点调用
+/// 与批五旧实现逐像素相同。
+fn apply_drag_and_lift(base: Rect, offset: GlassOffset, lift: f32, density: f32) -> Rect {
+    let center = base.center();
+    let scaled = Rect::from_center_size(center, base.size() * lift);
+    scaled.translate(Vec2::new(offset.x, offset.y) * density)
+}
+
+/// 工具条任意展开进度绘制(批七): 尺寸(`total_height`)、动作簇挂载门槛与
+/// 透明度/缩放(`action_cluster_mounted`/`cluster_alpha`/
+/// `cluster_scale_x`/`cluster_scale_y`)、第二行位移(`row_pitch_dp`)、
+/// 折叠箭头旋转(`toggle_icon_rotation_degrees`)全部直接取自
+/// `jw_glass_toolbar_motion.rs` 已有纯函数, 不重复造轮子; 另按批五/七
+/// 交互状态(`JwGlassInteractionState`)对 Back/校名 Chip/折叠按钮三个
+/// 已单独建模的控件应用其拖拽位移(`drag_host.offset_of`)与抬起放大
+/// (`lift_value`)。动作簇在批五仍是五控件的整体占位矩形, 本批不拆分到
+/// 各控件级别, 因此只对它整体套用 `cluster_alpha`/`cluster_scale_x`/
+/// `cluster_scale_y`, 不接拖拽/抬起。
+///
+/// `expand_progress` 取 0/1 且 `interaction` 为全新默认态(旧端点函数
+/// `paint_jw_glass_toolbar` 的调用方式)时, 本函数的输出与批五旧实现
+/// 逐像素相同: 折叠按钮箭头只在严格 `0 < expand_progress < 1` 时绘制,
+/// 端点态不画, 不在基线图里引入新图元; 动作簇缩放在端点处恰为恒等
+/// (`cluster_scale_x(1)==cluster_scale_y(1)==1.0`); 三个独立控件在偏移
+/// 为零、抬起为 1.0 时的 `apply_drag_and_lift` 亦为恒等变换。
+pub fn paint_jw_glass_toolbar_progress(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    expand_progress: f32,
+    density: f32,
+    school_name: &str,
+    glass: bool,
+    interaction: &JwGlassInteractionState,
+) -> JwGlassToolbarRects {
     let avail = ui.max_rect();
     let pad_h = CONTAINER_PAD_H_DP * density;
     let pad_v = CONTAINER_PAD_V_DP * density;
-    let height = total_height_dp(endpoint) * density;
+    let height = total_height(expand_progress) * density;
     let container = Rect::from_min_size(
         avail.min + Vec2::new(pad_h, pad_v),
         Vec2::new((avail.width() - pad_h * 2.0).max(0.0), height),
@@ -104,45 +166,71 @@ pub fn paint_jw_glass_toolbar(
     let inner = ICON_BUTTON_INNER_DP * density;
     let icon = ICON_SIZE_DP * density;
     let item_gap = ITEM_GAP_DP * density;
-    let row_pitch = (ROW_HEIGHT_DP + ROW_GAP_DP) * density;
+    let row_pitch = row_pitch_dp() * density;
 
-    // Row1: `JwImportGlassChrome.kt:439-446` Back 按钮始终贴容器左上角。
-    let back_button = Rect::from_min_size(container.min, Vec2::splat(outer));
+    // Row1: `JwImportGlassChrome.kt:439-446` Back 按钮始终贴容器左上角,
+    // 叠加其拖拽位移与抬起放大。
+    let back_base = Rect::from_min_size(container.min, Vec2::splat(outer));
+    let back_button = apply_drag_and_lift(
+        back_base,
+        interaction.drag_host.offset_of(JwGlassControlId::Back),
+        interaction.lift_value(JwGlassControlId::Back),
+        density,
+    );
 
-    // `JwImportGlassChrome.kt:449` `if (expandProgress > 0.01f)`, 端点态
-    // 只取 0 或 1, Collapsed 不画, Expanded 画; `:457`
-    // `padding(start = rowHeight + itemGap)`。
-    let action_cluster = match endpoint {
-        JwGlassToolbarEndpoint::Expanded => {
-            let start_x = container.min.x + outer + item_gap;
-            Some(Rect::from_min_size(
-                Pos2::new(start_x, container.min.y),
-                Vec2::new((container.max.x - start_x).max(0.0), outer),
-            ))
-        }
-        JwGlassToolbarEndpoint::Collapsed => None,
+    // `JwImportGlassChrome.kt:449` `if (expandProgress > 0.01f)`, `:457`
+    // `padding(start = rowHeight + itemGap)`; `:451-452` 的
+    // `clusterScaleX`/`clusterScaleY` 围绕矩形自身中心缩放(与安卓
+    // `graphicsLayer` 默认 pivot 为元素中心一致)。
+    let action_cluster = if action_cluster_mounted(expand_progress) {
+        let start_x = container.min.x + outer + item_gap;
+        let base = Rect::from_min_size(
+            Pos2::new(start_x, container.min.y),
+            Vec2::new((container.max.x - start_x).max(0.0), outer),
+        );
+        let scale = Vec2::new(
+            cluster_scale_x(expand_progress),
+            cluster_scale_y(expand_progress),
+        );
+        Some(Rect::from_center_size(base.center(), base.size() * scale))
+    } else {
+        None
     };
 
-    // Row2: `:528` `translationY = rowPitchPx * expandProgress`, 端点取值。
-    let progress = match endpoint {
-        JwGlassToolbarEndpoint::Collapsed => 0.0_f32,
-        JwGlassToolbarEndpoint::Expanded => 1.0_f32,
-    };
-    let row2_y = container.min.y + row_pitch * progress;
+    // Row2: `:528` `translationY = rowPitchPx * expandProgress`。
+    let row2_y = container.min.y + row_pitch * expand_progress;
 
-    // `:552-558` 切换按钮贴行尾(经典分支仍是 48dp 图标按钮外框)。
-    let toggle_button = Rect::from_min_size(
+    // `:552-558` 切换按钮贴行尾, 叠加其拖拽位移与抬起放大。
+    let toggle_base = Rect::from_min_size(
         Pos2::new(container.max.x - outer, row2_y),
         Vec2::splat(outer),
     );
+    let toggle_button = apply_drag_and_lift(
+        toggle_base,
+        interaction
+            .drag_host
+            .offset_of(JwGlassControlId::ToggleCollapse),
+        interaction.lift_value(JwGlassControlId::ToggleCollapse),
+        density,
+    );
     // `:530-538` 校名 Chip 占据 `weight(1f)` 的剩余宽度, 与切换按钮间隔
-    // `itemGap`(`Arrangement.spacedBy(itemGap)`)。
-    let school_chip = Rect::from_min_size(
+    // `itemGap`(基于未叠加拖拽/抬起的 `toggle_base`, 对位安卓布局阶段
+    // 先算几何再统一应用 `graphicsLayer`, 两控件各自的拖拽位移不会
+    // 互相影响对方的布局宽度), 叠加其自身的拖拽位移与抬起放大。
+    let school_base = Rect::from_min_size(
         Pos2::new(container.min.x, row2_y),
         Vec2::new(
-            (toggle_button.min.x - item_gap - container.min.x).max(0.0),
+            (toggle_base.min.x - item_gap - container.min.x).max(0.0),
             outer,
         ),
+    );
+    let school_chip = apply_drag_and_lift(
+        school_base,
+        interaction
+            .drag_host
+            .offset_of(JwGlassControlId::SchoolName),
+        interaction.lift_value(JwGlassControlId::SchoolName),
+        density,
     );
 
     let on_surface = scheme.on_surface;
@@ -162,7 +250,15 @@ pub fn paint_jw_glass_toolbar(
         chip_fill,
     );
     if let Some(cluster) = action_cluster {
-        painter.rect_filled(cluster, CornerRadius::same(2), Color32::TRANSPARENT);
+        // `:450 clusterAlpha`; 底板本就是 `TRANSPARENT`(alpha=0), 乘以
+        // `clusterAlpha` 后仍是 `TRANSPARENT`, 端点处(0/1)与批五旧实现
+        // 逐像素相同, 只是把透明度的"取值来源"换成了共享纯函数。
+        let alpha = cluster_alpha(expand_progress);
+        painter.rect_filled(
+            cluster,
+            CornerRadius::same(2),
+            Color32::TRANSPARENT.gamma_multiply(alpha),
+        );
     }
     painter.rect_filled(
         school_chip,
@@ -181,6 +277,24 @@ pub fn paint_jw_glass_toolbar(
         egui::FontId::proportional((14.0 * density).max(1.0)),
         on_surface,
     );
+
+    // `:560 iconRotation = 180f * clampedProgress`。只在严格中间进度
+    // (`0 < expand_progress < 1`)绘制一枚旋转箭头做可视化反馈: 端点态
+    // 批五基线本就没有这枚图元, 画在端点会让回归截图与既有基线图不再
+    // 逐像素相同, 因此端点处刻意不画, 留给调用方自行决定是否需要另一套
+    // 图标资源(本批先用两条线段近似一个 chevron, 未使用矢量图标资源)。
+    if expand_progress > 0.0 && expand_progress < 1.0 {
+        let rotation = toggle_icon_rotation_degrees(expand_progress).to_radians();
+        let rot = egui::emath::Rot2::from_angle(rotation);
+        let half = toggle_button.size() * 0.22;
+        let center = toggle_button.center();
+        let tip = center + rot * Vec2::new(0.0, half.y);
+        let left = center + rot * Vec2::new(-half.x, -half.y * 0.4);
+        let right = center + rot * Vec2::new(half.x, -half.y * 0.4);
+        let stroke = egui::Stroke::new((1.5 * density).max(1.0), on_surface);
+        painter.line_segment([left, tip], stroke);
+        painter.line_segment([right, tip], stroke);
+    }
     let _ = icon;
 
     JwGlassToolbarRects {
@@ -651,6 +765,80 @@ mod tests {
         });
         out.textures_delta.clear();
         rects.expect("应产出矩形快照")
+    }
+
+    fn paint_progress(
+        expand_progress: f32,
+        interaction: &JwGlassInteractionState,
+    ) -> JwGlassToolbarRects {
+        let ctx = app_ctx();
+        let scheme = scheme();
+        let mut rects = None;
+        let mut out = ctx.run_ui(base_input(), |ui| {
+            rects = Some(paint_jw_glass_toolbar_progress(
+                ui,
+                &scheme,
+                expand_progress,
+                1.0,
+                "某某大学",
+                false,
+                interaction,
+            ));
+        });
+        out.textures_delta.clear();
+        rects.expect("应产出矩形快照")
+    }
+
+    #[test]
+    fn progress_endpoints_match_legacy_endpoint_function() {
+        // 端点(0/1)+全新默认交互态下, 进度版与批五旧端点函数逐像素相同。
+        let default_state = JwGlassInteractionState::new();
+        assert_eq!(
+            paint_progress(0.0, &default_state),
+            paint(JwGlassToolbarEndpoint::Collapsed)
+        );
+        assert_eq!(
+            paint_progress(1.0, &default_state),
+            paint(JwGlassToolbarEndpoint::Expanded)
+        );
+    }
+
+    #[test]
+    fn progress_total_height_is_monotonic_between_endpoints() {
+        let state = JwGlassInteractionState::new();
+        let mut prev = paint_progress(0.0, &state).container.height();
+        for i in 1..=10 {
+            let progress = i as f32 / 10.0;
+            let cur = paint_progress(progress, &state).container.height();
+            assert!(
+                cur >= prev - 1e-6,
+                "height must be monotonic: prev={prev} cur={cur} at progress={progress}"
+            );
+            prev = cur;
+        }
+        assert_eq!(prev, paint_progress(1.0, &state).container.height());
+    }
+
+    #[test]
+    fn progress_action_cluster_only_mounts_past_threshold() {
+        let state = JwGlassInteractionState::new();
+        // `action_cluster_mounted` 门槛 0.01f: 门槛以下不挂载, 以上挂载。
+        assert!(paint_progress(0.0, &state).action_cluster.is_none());
+        assert!(paint_progress(0.01, &state).action_cluster.is_none());
+        assert!(paint_progress(0.02, &state).action_cluster.is_some());
+        assert!(paint_progress(1.0, &state).action_cluster.is_some());
+    }
+
+    #[test]
+    fn progress_drag_offset_and_lift_move_back_button() {
+        let mut state = JwGlassInteractionState::new();
+        state
+            .drag_host
+            .set_offset(JwGlassControlId::Back, GlassOffset::new(10.0, 6.0));
+        let rects = paint_progress(0.0, &state);
+        let base = paint_progress(0.0, &JwGlassInteractionState::new()).back_button;
+        assert_eq!(rects.back_button.min, base.min + Vec2::new(10.0, 6.0));
+        assert_eq!(rects.back_button.width(), base.width());
     }
 
     #[test]
