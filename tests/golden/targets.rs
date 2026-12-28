@@ -1047,15 +1047,15 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
     });
     let w = target.width as f32;
     let h = target.height as f32;
-    let input = egui::RawInput {
+    let scheme2 = scheme;
+    let make_input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::pos2(0.0, 0.0),
             egui::vec2(w, h),
         )),
         ..Default::default()
     };
-    let scheme2 = scheme;
-    let output = ctx.run_ui(input, |ui| match target.family {
+    let paint = |ui: &mut egui::Ui| match target.family {
         GoldenFamily::Shell | GoldenFamily::Nav => paint_shell_frame(
             ui,
             &scheme2,
@@ -1120,7 +1120,16 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
             target.header_variant,
         ),
         GoldenFamily::WeekPage => paint_week_page_frame(ui, &scheme2, dark, w, h),
-    });
+    };
+    // "scroll_bottom" 要把滚动钉在真实底部, 但下面这次 ctx.run_ui 是本次 compose
+    // 唯一要留用的一帧, 画的时候还不知道内容多高。这里先用同一个 ctx 多跑一遍
+    // 量高专用帧(偏移取默认值 0, 输出整帧丢弃不用), 量出的真实偏移由
+    // paint_settings_page_frame 写进 ctx 临时数据; 下面真正那次 run_ui 再从
+    // ctx 读出它, 不借助任何任意大数。
+    if target.header_variant == "scroll_bottom" {
+        let _ = ctx.run_ui(make_input(), &paint);
+    }
+    let output = ctx.run_ui(make_input(), &paint);
     let primitives = ctx.tessellate(output.shapes, 1.0);
     ComposedFrame {
         primitives,
@@ -1519,15 +1528,27 @@ fn paint_settings_page_frame(
     ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
         ui.set_clip_rect(area);
         // "scroll_bottom" 只有 Reminder 增补场景使用, 把滚动偏移钉在底部
-        // (f32::MAX 由 egui 按本帧内容高度钉死在最大可滚动位置), 核对三卡
-        // 都在同一次 compose 里画出; 其余场景 header_variant="default" 不受影响。
-        let scroll = egui::ScrollArea::vertical();
-        let scroll = if header_variant == "scroll_bottom" {
-            scroll.vertical_scroll_offset(f32::MAX)
+        // 这个场景需要钉到底部, 但 compose_target_frame 对每个目标只跑一次
+        // ctx.run_ui, 没有"上一帧"可量: 不能用 vertical_scroll_offset(f32::MAX),
+        // 它当帧直接把内容平移这个值, 之后才收回合法范围, 坐标先变成负的极大值,
+        // 高度算出 NaN 导致崩溃。改成两段式: compose_target_frame 对
+        // scroll_bottom 目标先额外画一遍量高(本函数走 else 分支, 偏移取默认值
+        // 0), 量出的 content_size.y - inner_rect.height() (不小于 0) 存进同一个
+        // ctx 的临时数据; 本函数真正返回帧要用的那一遍再从 ctx 读出这个真实
+        // 偏移量喂给 vertical_scroll_offset, 全程不出现任何任意大数。
+        let scroll_bottom_offset_id = egui::Id::new("golden_scroll_bottom_offset");
+        let stored_offset = if header_variant == "scroll_bottom" {
+            ui.ctx()
+                .data(|d| d.get_temp::<f32>(scroll_bottom_offset_id))
         } else {
-            scroll
+            None
         };
-        scroll.show(ui, |ui| match route {
+        let scroll = egui::ScrollArea::vertical();
+        let scroll = match stored_offset {
+            Some(offset) => scroll.vertical_scroll_offset(offset),
+            None => scroll,
+        };
+        let scroll_output = scroll.show(ui, |ui| match route {
             SettingsRoute::General => {
                 use sleepy_app::render::choice_menu::ChoiceSession;
                 let mut session = ChoiceSession::idle();
@@ -1657,6 +1678,12 @@ fn paint_settings_page_frame(
                     sleepy_app::render::settings::show_backup_page(ui, scheme, style, false, false);
             }
         });
+        if header_variant == "scroll_bottom" {
+            let offset =
+                (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(scroll_bottom_offset_id, offset));
+        }
     });
 }
 

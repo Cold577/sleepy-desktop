@@ -379,11 +379,16 @@ mod tests {
         let ctx = new_ctx();
         let scheme = sleepy_app::theme::palette::light_scheme();
         let style = app.settings_style(UiStyle::Classic);
-        let mut draw = |input| paint_reminder_page(&mut app, &ctx, &scheme, style, input);
-        let off = draw(base_input());
+        let off = paint_reminder_page(&mut app, &ctx, &scheme, style, base_input());
         assert!(!has_text(&off, "每节课前提醒"));
-        draw(click_at(switches(&off.shapes)[0]));
-        let collapsed = draw(base_input());
+        paint_reminder_page(
+            &mut app,
+            &ctx,
+            &scheme,
+            style,
+            click_at(switches(&off.shapes)[0]),
+        );
+        let collapsed = paint_reminder_page(&mut app, &ctx, &scheme, style, base_input());
         assert!(has_text(&collapsed, "每节课前提醒"));
         assert!(!has_text(&collapsed, "提前"));
         assert!(app.repo.prefs().is_reminder_enabled());
@@ -851,18 +856,16 @@ mod tests {
         let ctx = new_ctx();
         let scheme = sleepy_app::theme::palette::light_scheme();
         let style = app.settings_style(UiStyle::Classic);
-        let mut draw = |input| paint_reminder_page(&mut app, &ctx, &scheme, style, input);
-
-        let frame = draw(base_input());
+        let frame = paint_reminder_page(&mut app, &ctx, &scheme, style, base_input());
         let label = text_pos(&frame.shapes, &resolve_string("reminder_class_dnd_title"));
         let track = switches(&frame.shapes)
             .into_iter()
             .find(|pos| (pos.y - label.y).abs() < 2.0)
             .expect("上课免打扰开关应与标题同行");
 
-        draw(click_at(track));
+        paint_reminder_page(&mut app, &ctx, &scheme, style, click_at(track));
         assert!(app.repo.prefs().is_class_dnd_enabled());
-        draw(click_at(track));
+        paint_reminder_page(&mut app, &ctx, &scheme, style, click_at(track));
         assert!(!app.repo.prefs().is_class_dnd_enabled());
     }
 
