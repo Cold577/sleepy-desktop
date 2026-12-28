@@ -1018,11 +1018,29 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
     // 导致截图里什么都看不到(已用 compare.py 产物核验到这一点)。只给
     // 这一个场景单独补一次热身帧, 不改变其余场景一贯的单帧快照约定。
     let mut warmup_textures_delta = None;
+    let mut final_input = input;
     if matches!(
         target.component_family,
         Some(ComponentFamily::JwImportCaptureBarCapturing)
     ) {
-        let mut warmup = ctx.run_ui(input.clone(), |ui| {
+        let mut warmup_input = final_input.clone();
+        // jw-capture-behavior 批续: `show_import_message` 的 `egui::Area`
+        // 默认 `fade_in(true)` (egui 0.38 containers/area.rs:152/703-712),
+        // 不透明度 = remap_clamp((当前帧 time - 首次可见 time), 0..=
+        // animation_time, 0..=1) 再 quadratic_out, `animation_time` 默认
+        // 0.2s(egui::Style::default, style/mod.rs:247)。热身帧与最终帧
+        // 都沿用 `RawInput::default()` 时 `time` 字段是 None, egui 对
+        // `time: None` 的处理是 `self.time += predicted_dt`(input_state/
+        // mod.rs:375, predicted_dt 默认 1/60s), 两次 run_ui 合计只推进约
+        // 0.033s, 远小于 0.2s 的动画时长, 于是落盘帧仍停在淡入中途(实测
+        // opacity 远小于 1), 截图里提示文字和底色几乎融在一起, 不是用户
+        // 会看到的稳定画面。这里显式钉死两帧的 `time`: 热身帧在 t=0 让
+        // Area 记下 `last_became_visible_at`, 最终帧跳到 t=1.0(远超过
+        // 0.2s), 让 Area 落在淡入结束后的稳定不透明度, 不改动生产界面
+        // 的动画逻辑本身, 只改测试夹具喂给 egui 的时间。
+        warmup_input.time = Some(0.0);
+        final_input.time = Some(1.0);
+        let mut warmup = ctx.run_ui(warmup_input, |ui| {
             paint_component_frame(
                 ui,
                 &scheme2,
@@ -1042,7 +1060,7 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
         // 消费, 而不是就地清空。
         warmup_textures_delta = Some(std::mem::take(&mut warmup.textures_delta));
     }
-    let mut output = ctx.run_ui(input, |ui| match target.family {
+    let mut output = ctx.run_ui(final_input, |ui| match target.family {
         GoldenFamily::Shell | GoldenFamily::Nav => paint_shell_frame(
             ui,
             &scheme2,
