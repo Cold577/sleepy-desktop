@@ -8,7 +8,7 @@
 
 use crate::render::strings::resolve_string;
 use chrono::{Datelike, NaiveDateTime};
-use egui::{Align2, Color32, FontId, Rect, Sense, Ui, Vec2};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use sleepy_core::model::{Course, TimeTable};
 use sleepy_core::time_table::time_slots_for;
 
@@ -1224,6 +1224,7 @@ pub fn show_schedule_page_dated(
                 card_style,
                 grey_set.contains(&lane.course.day),
                 palette_dark,
+                None,
             );
             card_hits.push((
                 lane.course.clone(),
@@ -1276,6 +1277,7 @@ pub(crate) fn paint_course_card(
     style: &ScheduleCardStyle,
     is_grey: bool,
     palette_dark: bool,
+    fold_cut: Option<f32>,
 ) {
     // CourseTableView.kt:1738/1752-1753/2474-2476: fg 必须按原始不透明
     // 底色判亮度选字色, 灰日/拖拽置灰只降 fill(填充色)的透明度, 不然浅色
@@ -1310,7 +1312,17 @@ pub(crate) fn paint_course_card(
         fill
     };
     let corner = crate::screens::schedule::grid::course_card_corner_dp(env.scale, env.corner_ratio);
-    painter.rect_filled(card_rect, corner, fill);
+    // 折角裁角(卡折角样式顶卡/拼条成员): 右上角沿折痕 (w-f,0)-(w,f) 真切掉,
+    // 底色改用同一多边形填, 缺角处不再被卡底色覆盖(此前只叠一层翻片装饰色,
+    // 缺角仍是卡色)。描边(叠层卡专属, 本函数从不描边)由调用方按同一多边形
+    // 自行补, 单一真源见 fold_cut_polygon。无 fold_cut 时与此前完全一致。
+    match fold_cut.filter(|f| *f > 0.0) {
+        Some(cut) => {
+            let poly = fold_cut_polygon(card_rect, corner, cut);
+            painter.add(egui::Shape::convex_polygon(poly, fill, Stroke::NONE));
+        }
+        None => painter.rect_filled(card_rect, corner, fill),
+    }
     paint_course_card_contents(
         painter,
         scheme,
@@ -1323,6 +1335,76 @@ pub(crate) fn paint_course_card(
         palette_dark,
         dimmed,
     );
+}
+
+/// 圆心 center、半径 radius 的一段圆弧折线近似(角度制, 0 度指向 +x,
+/// 顺时针为正, 与屏幕 y 向下的坐标系天然吻合)。每段圆弧至少 6 段折线
+/// (折角/虚线圆角的公用取形精度下限), 供 fold_cut_polygon 与
+/// render::conflict_paint 的虚线圆角轮廓共用。
+pub(crate) fn arc_polyline(center: Pos2, radius: f32, from_deg: f32, to_deg: f32) -> Vec<Pos2> {
+    const SEGMENTS: usize = 6;
+    (0..=SEGMENTS)
+        .map(|i| {
+            let t = i as f32 / SEGMENTS as f32;
+            let deg = from_deg + (to_deg - from_deg) * t;
+            let rad = deg.to_radians();
+            center + egui::vec2(radius * rad.cos(), radius * rad.sin())
+        })
+        .collect()
+}
+
+/// 二次贝塞尔折线近似(起点 p0、控制点 ctrl、终点 p1), 至少 6 段折线,
+/// 供折角翻片内凹角(卡 :900-926)复用。
+pub(crate) fn quad_bezier_polyline(p0: Pos2, ctrl: Pos2, p1: Pos2) -> Vec<Pos2> {
+    const SEGMENTS: usize = 6;
+    (0..=SEGMENTS)
+        .map(|i| {
+            let t = i as f32 / SEGMENTS as f32;
+            let u = 1.0 - t;
+            let x = u * u * p0.x + 2.0 * u * t * ctrl.x + t * t * p1.x;
+            let y = u * u * p0.y + 2.0 * u * t * ctrl.y + t * t * p1.y;
+            Pos2::new(x, y)
+        })
+        .collect()
+}
+
+/// 右上角真裁角的圆角矩形多边形(折角样式顶卡/拼条成员底色与描边单一
+/// 几何真源): 左上/左下/右下仍走圆角弧(各 >=6 段折线近似), 右上角沿
+/// 折痕 (w-f,0)-(w,f) 直切, 缺角处不再被此多边形覆盖(由调用方露出下层
+/// 内容)。corner 已限制到不超过矩形短边一半与 cut 本身, 避免反折。
+pub(crate) fn fold_cut_polygon(rect: Rect, corner: f32, cut: f32) -> Vec<Pos2> {
+    let r = corner
+        .max(0.0)
+        .min(rect.width() / 2.0)
+        .min(rect.height() / 2.0);
+    let f = cut.max(0.0).min(rect.width()).min(rect.height());
+    let mut points = Vec::new();
+    // 左上角弧: 从左边切点(180°)转到顶边切点(270°)。
+    points.extend(arc_polyline(
+        Pos2::new(rect.left() + r, rect.top() + r),
+        r,
+        180.0,
+        270.0,
+    ));
+    // 顶边 → 折痕起点。
+    points.push(Pos2::new(rect.right() - f, rect.top()));
+    // 折痕直切到右边。
+    points.push(Pos2::new(rect.right(), rect.top() + f));
+    // 右下角弧: 从右边切点(0°)转到底边切点(90°)。
+    points.extend(arc_polyline(
+        Pos2::new(rect.right() - r, rect.bottom() - r),
+        r,
+        0.0,
+        90.0,
+    ));
+    // 左下角弧: 从右边切点(90°)转到底边切点(180°)。
+    points.extend(arc_polyline(
+        Pos2::new(rect.left() + r, rect.bottom() - r),
+        r,
+        90.0,
+        180.0,
+    ));
+    points
 }
 
 /// 卡内文字管线(CourseOverlayCard 文字段): 浮卡(FloatingOccurrenceCard
@@ -3533,6 +3615,7 @@ mod course_card_fg_tests {
                 &style,
                 is_grey,
                 false,
+                None,
             );
         });
         out.textures_delta.clear();

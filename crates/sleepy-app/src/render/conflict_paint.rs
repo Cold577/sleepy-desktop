@@ -23,7 +23,10 @@ use crate::screens::schedule::grid::GridGeometry;
 use crate::screens::schedule::ScheduleOverrideSession;
 use crate::theme::course_color::luminance_color;
 
-use super::pages::{paint_course_card, ScheduleCardStyle, SchedulePageEnv};
+use super::pages::{
+    arc_polyline, fold_cut_polygon, paint_course_card, quad_bezier_polyline, ScheduleCardStyle,
+    SchedulePageEnv,
+};
 
 /// FOLD 折角默认边长回退(AppPrefs.getConflictFoldSize 未命中时, 卡
 /// CONFLICT_FOLD_SIZE_DEFAULT 同值); 本文件常量与安卓同名同值, 不是发明。
@@ -225,6 +228,7 @@ fn paint_single_card(
         ctx.card_style,
         ctx.is_grey,
         ctx.palette_dark,
+        None,
     );
     card_rect
 }
@@ -298,7 +302,6 @@ fn paint_cluster(
     let draw_items = overlay_mark_order(laid);
     let outer = 2.0 * ctx.env.scale;
     let mut hits = Vec::new();
-    let mut top_card_rect: Option<Rect> = None;
 
     // memberToLayerRep(卡 :664): 两层簇点击置顶的目标 id 直带进命中矩形,
     // 手势层(main.rs)不必反查聚簇。
@@ -306,6 +309,14 @@ fn paint_cluster(
     let layer_rep_of = member_to_layer_rep(&cluster_courses);
     let layer_rep_id_of =
         |course_id: i64| layer_rep_of.get(&course_id).copied().unwrap_or(course_id);
+
+    // 第 2 轮(折角裁角+拼条多折角): fold_on 只判一次(链组首层 >=2 或
+    // drawList 非空); has_chain_front 判拼条态(基线 chain_front 字段,
+    // screens::schedule::conflict::LaidOutCourse 单一真源) — 拼条态下
+    // 每个可见拼条成员各带一次折角, 否则仅顶卡一次(卡 :900-926)。
+    let fold_on = cfg.style == "fold" && fold_eligible(laid, &cluster_courses);
+    let has_chain_front = laid.iter().any(|l| l.chain_front && !l.hidden);
+    let mut fold_targets: Vec<(Rect, Course)> = Vec::new();
 
     // 第 1 步修正: 层数 = 图层数(首尾相接的一组课算一层, 卡 overrideAwareLayerOrder
     // 的长度, 与 override 无关 —— override 只重排层序不改层数), 不再用 laid.len()
@@ -370,13 +381,26 @@ fn paint_cluster(
                 // fold 端态沉底(hidden=true)不渲染真卡(卡 :763-764「裸真卡尾巴
                 // 就是用户报的重叠错位」) — 视觉收敛为下方虚线轮廓, 命中区不变
                 // (仍是 Card 命中, 切换/浮起语义与可见后层卡一致)。
+                // 折角目标: 拼条态下每个可见拼条成员都算, 否则只顶卡算。
+                let is_fold_target = fold_on
+                    && !l.hidden
+                    && if has_chain_front {
+                        l.chain_front
+                    } else {
+                        is_top
+                    };
                 if cfg.style == "fold" && l.hidden {
                     paint_dash_outline(ctx, card_rect, color_of(&l.course));
                 } else {
-                    paint_conflict_card(ctx, card_rect, &l.course, color_of);
+                    let fold_cut = if is_fold_target {
+                        Some(cfg.fold_size * ctx.env.scale)
+                    } else {
+                        None
+                    };
+                    paint_conflict_card(ctx, card_rect, &l.course, color_of, fold_cut);
                 }
-                if is_top {
-                    top_card_rect = Some(card_rect);
+                if is_fold_target {
+                    fold_targets.push((card_rect, l.course.clone()));
                 }
                 hits.push(ConflictHit {
                     cluster_key: key.to_string(),
@@ -466,14 +490,12 @@ fn paint_cluster(
         }
     }
 
-    // ---- FOLD 翻面折角(卡 :900-926): 顶卡右上角裁掉一角, 颜色=课色压暗
+    // ---- FOLD 翻面折角(卡 :900-926): 右上角裁掉一角, 颜色=课色压暗
     // 0.28; fold_eligible 判是否可折(链组首层 >=2 或 drawList 非空)。
-    if cfg.style == "fold" && fold_eligible(laid, &cluster_courses) {
-        if let Some(top) = laid.iter().find(|l| l.z_rank == 0) {
-            if let Some(rect) = top_card_rect {
-                paint_fold_flap(ctx, rect, color_of(&top.course), cfg.fold_size);
-            }
-        }
+    // 拼条态(has_chain_front)每个可见拼条成员各画一次(各取自身课色),
+    // 非拼条态仅顶卡一次(fold_targets 此时恰好只含顶卡, 同一份收集口径)。
+    for (rect, course) in &fold_targets {
+        paint_fold_flap(ctx, *rect, color_of(course), cfg.fold_size);
     }
 
     // ---- N 徽标(卡 :981-1010): 层数>=3 且存在被盖层才显示, 命中优先于
@@ -510,11 +532,14 @@ fn paint_cluster(
 
 /// 簇内课卡外观(ConflictCourseCard 对位): 外缘 2, 1 宽描边用 conflictBorderColor,
 /// 内边距/文字沿用 paint_course_card_contents(由 paint_course_card 内部调用)。
+/// fold_cut: Some(折角边长像素)时底色与描边都改用 fold_cut_polygon 同一组
+/// 顶点(右上角真切掉, 不再是直角描边包住已被裁掉的底色)。
 fn paint_conflict_card(
     ctx: &ConflictColumnCtx,
     card_rect: Rect,
     course: &Course,
     color_of: &dyn Fn(&Course) -> u32,
+    fold_cut: Option<f32>,
 ) {
     if card_rect.width() <= 0.0 || card_rect.height() <= 0.0 {
         return;
@@ -530,16 +555,28 @@ fn paint_conflict_card(
         ctx.card_style,
         ctx.is_grey,
         ctx.palette_dark,
+        fold_cut,
     );
     let border = conflict_border_color(argb_to_color32(base_argb));
     let corner =
         crate::screens::schedule::grid::course_card_corner_dp(ctx.env.scale, ctx.env.corner_ratio);
-    ctx.painter.rect_stroke(
-        card_rect,
-        corner,
-        Stroke::new(1.0 * ctx.env.scale, border),
-        egui::StrokeKind::Inside,
-    );
+    match fold_cut.filter(|f| *f > 0.0) {
+        Some(cut) => {
+            let poly = fold_cut_polygon(card_rect, corner, cut);
+            ctx.painter.add(egui::Shape::closed_line(
+                poly,
+                Stroke::new(1.0 * ctx.env.scale, border),
+            ));
+        }
+        None => {
+            ctx.painter.rect_stroke(
+                card_rect,
+                corner,
+                Stroke::new(1.0 * ctx.env.scale, border),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
 }
 
 /// 隐藏层边条标记(STACK/RAIL 露出的边条, ConflictCard.kt:957 同色口径:
@@ -565,8 +602,9 @@ fn paint_hidden_mark(ctx: &ConflictColumnCtx, rect: Rect, base_argb: u32) {
 
 /// FOLD 隐藏课虚线轮廓(卡 DashOutline, :1024-1043): 圆角矩形虚线框,
 /// 内缩 2dp, 线宽 1dp, 虚线 4dp/间隙 3dp, 不接点击(命中区在调用方的
-/// Card 分支已登记, 几何不变)。简化: 圆角处仍按直角四边拼接虚线(未
-/// 做真正圆弧分段), 小圆角半径下视觉差异很小。
+/// Card 分支已登记, 几何不变)。圆角半径取 DASH_OUTLINE_CORNER_DP, 四角
+/// 各用 arc_polyline 折线近似圆弧(>=6 段/角)后拼成整条路径再交给
+/// dashed_line, 不再是直角四边拼接。
 fn paint_dash_outline(ctx: &ConflictColumnCtx, card_rect: Rect, base_argb: u32) {
     if card_rect.width() <= 0.0 || card_rect.height() <= 0.0 {
         return;
@@ -578,13 +616,38 @@ fn paint_dash_outline(ctx: &ConflictColumnCtx, card_rect: Rect, base_argb: u32) 
     }
     let color = conflict_border_color(argb_to_color32(base_argb));
     let stroke = Stroke::new(DASH_OUTLINE_WIDTH_DP * ctx.env.scale, color);
-    let path = [
-        rect.left_top(),
-        rect.right_top(),
-        rect.right_bottom(),
-        rect.left_bottom(),
-        rect.left_top(),
-    ];
+    let r = (DASH_OUTLINE_CORNER_DP * ctx.env.scale)
+        .min(rect.width() / 2.0)
+        .min(rect.height() / 2.0);
+    let mut path = Vec::new();
+    path.extend(arc_polyline(
+        Pos2::new(rect.left() + r, rect.top() + r),
+        r,
+        180.0,
+        270.0,
+    ));
+    path.push(rect.right_top() - egui::vec2(r, 0.0));
+    path.extend(arc_polyline(
+        Pos2::new(rect.right() - r, rect.top() + r),
+        r,
+        270.0,
+        360.0,
+    ));
+    path.push(rect.right_bottom() - egui::vec2(0.0, r));
+    path.extend(arc_polyline(
+        Pos2::new(rect.right() - r, rect.bottom() - r),
+        r,
+        0.0,
+        90.0,
+    ));
+    path.push(rect.left_bottom() + egui::vec2(r, 0.0));
+    path.extend(arc_polyline(
+        Pos2::new(rect.left() + r, rect.bottom() - r),
+        r,
+        90.0,
+        180.0,
+    ));
+    path.push(rect.left_top() + egui::vec2(0.0, r));
     let shapes = egui::Shape::dashed_line(
         &path,
         stroke,
@@ -595,8 +658,9 @@ fn paint_dash_outline(ctx: &ConflictColumnCtx, card_rect: Rect, base_argb: u32) 
 }
 
 /// FOLD 翻面折角(卡 :900-926 flap Path): 折痕从顶边 (w-f,0) 到右边
-/// (w,f), 内折角圆角意象用四边形近似(不做二次贝塞尔, 小圆角视觉差异
-/// 很小); 色 = 课色与黑按 0.28 混合, 锚点补偿卡自身 2dp 外边距。
+/// (w,f); 内凹角(左下→左边)按安卓二次贝塞尔 quadTo((0,f),(0,f-c))
+/// (控制点 (0,f), 终点 (0,f-c))用 quad_bezier_polyline 折线近似(>=6 段),
+/// 不再是直线切角; 色 = 课色与黑按 0.28 混合, 锚点补偿卡自身 2dp 外边距。
 fn paint_fold_flap(ctx: &ConflictColumnCtx, top_card_rect: Rect, base_argb: u32, fold_size: f32) {
     let f = fold_size * ctx.env.scale;
     if f <= 0.0 {
@@ -608,12 +672,12 @@ fn paint_fold_flap(ctx: &ConflictColumnCtx, top_card_rect: Rect, base_argb: u32,
         top_card_rect.top() + margin,
     );
     let c = (FOLD_FLAP_CORNER_DP * ctx.env.scale).min(f);
-    let points = vec![
-        origin + egui::vec2(0.0, 0.0),
-        origin + egui::vec2(f, f),
+    let mut points = vec![origin + egui::vec2(0.0, 0.0), origin + egui::vec2(f, f)];
+    points.extend(quad_bezier_polyline(
         origin + egui::vec2(c, f),
+        origin + egui::vec2(0.0, f),
         origin + egui::vec2(0.0, f - c),
-    ];
+    ));
     let color = lerp_color32(argb_to_color32(base_argb), Color32::BLACK, 0.28);
     ctx.painter
         .add(egui::Shape::convex_polygon(points, color, Stroke::NONE));

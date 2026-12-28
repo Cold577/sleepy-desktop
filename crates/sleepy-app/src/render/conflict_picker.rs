@@ -10,6 +10,8 @@ use egui::{Align2, Area, Color32, Frame, Margin};
 use crate::render::conflict_paint::PICKER_CHECK_DP;
 use crate::render::icons::{paint_icon, CHECK_OUTLINED};
 use crate::render::strings::resolve_string_locale;
+use crate::render::theme::with_alpha;
+use crate::screens::schedule::float_drag::scrim_alpha_for;
 use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
 use crate::theme::type_scale::{text_format, TypeToken};
@@ -17,6 +19,9 @@ use sleepy_core::model::Course;
 
 const DIALOG_MIN_WIDTH_DP: f32 = 280.0;
 const DIALOG_MAX_WIDTH_DP: f32 = 560.0;
+/// 弹窗左右各留白(宽度取 min(窗口宽 - 2*该值, DIALOG_MAX_WIDTH_DP)再与
+/// DIALOG_MIN_WIDTH_DP 取大)。
+const DIALOG_SIDE_MARGIN_DP: f32 = 24.0;
 const DIALOG_PADDING_DP: f32 = 24.0;
 const DIALOG_TITLE_BOTTOM_DP: f32 = 16.0;
 /// 列表最高(卡 :1217 heightIn(max = 360.dp))。
@@ -56,12 +61,36 @@ pub fn show_conflict_course_picker(
     locale: &str,
 ) -> ConflictPickerAction {
     let mut action = ConflictPickerAction::None;
-    let dialog_width = ctx
-        .viewport_rect()
-        .width()
-        .clamp(DIALOG_MIN_WIDTH_DP, DIALOG_MAX_WIDTH_DP);
+    let screen = ctx.viewport_rect();
+    // 宽度 = min(窗口宽 - 48, 560) 再与 280 取大(先夹上限再夹下限,
+    // 窄屏也不会被挤破 DIALOG_MIN_WIDTH_DP)。
+    let dialog_width = (screen.width() - 2.0 * DIALOG_SIDE_MARGIN_DP)
+        .min(DIALOG_MAX_WIDTH_DP)
+        .max(DIALOG_MIN_WIDTH_DP);
     let content_width = dialog_width - 2.0 * DIALOG_PADDING_DP;
+
+    // 全屏遮罩(黑色, 透明度复用 float_host::paint_float_scrim 同款
+    // scrim_alpha_for(31)): 挡住下方课程卡的点击/滚动, 点遮罩本身关闭
+    // 弹窗且不下穿(遮罩层 Foreground 先于弹窗画, 弹窗盖在遮罩之上,
+    // 二者互不吞没; settings.rs::settings_dropdown 同一"全屏透明接收层
+    // 借层序盖住下方"写法, 此处额外画出可见暗色)。
+    let scrim_id = egui::Id::unique("conflict_course_picker_scrim");
+    let mut scrim_clicked = false;
+    Area::new(scrim_id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::Pos2::ZERO)
+        .movable(false)
+        .show(ctx, |ui| {
+            let response = ui.interact(screen, scrim_id.with("catcher"), egui::Sense::click());
+            let color = with_alpha(Color32::BLACK, scrim_alpha_for(31));
+            ui.painter().rect_filled(screen, 0.0, color);
+            if response.clicked() {
+                scrim_clicked = true;
+            }
+        });
+
     let area_response = Area::new(egui::Id::unique("conflict_course_picker"))
+        .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
             Frame::new()
@@ -149,8 +178,12 @@ pub fn show_conflict_course_picker(
                 });
         });
     // 卡本弹窗无按钮(confirmButton={}/dismissButton={}, :1255-1256), 点遮罩
-    // 外部即安卓 onDismissRequest 同落点(与 jw_shsmu_start_date 同写法)。
-    if action == ConflictPickerAction::None && area_response.response.clicked_elsewhere() {
+    // 即安卓 onDismissRequest 同落点(与 jw_shsmu_start_date 同写法, 额外加
+    // 遮罩显式点击判据 — 遮罩与弹窗同为 Foreground 层, `clicked_elsewhere`
+    // 本身已经把遮罩算作弹窗之外, 这里 scrim_clicked 是同一落点的双重确认)。
+    if action == ConflictPickerAction::None
+        && (scrim_clicked || area_response.response.clicked_elsewhere())
+    {
         action = ConflictPickerAction::Dismissed;
     }
     if action == ConflictPickerAction::None && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
