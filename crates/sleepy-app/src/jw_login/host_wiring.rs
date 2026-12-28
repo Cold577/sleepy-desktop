@@ -267,13 +267,13 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     }
 
     /// 基线 `deliverPageCapture` 非 THU 直通段(:246-248 `onHtmlCaptured`)
-    /// + :1150-1163 空学期分支对位: 整帧抓取交付的 html 走与 Script 分支
+    /// 与 :1150-1163 空学期分支对位: 整帧抓取交付的 html 走与 Script 分支
     /// 相同的协议判定/解析管线(`bridge_capture`), periods/startDate 同
     /// 基线传空(THU 学期采集另一条异步分支不在本批, 已在模块文档记档)。
     /// 零课程时先查 THU 跳过计数(`thu_parser_warning`, 桌面已有实现,
     /// 对位基线 :1161-1164), 非 THU 或计数为零则落通用兜底文案
-    /// (`jw_err_empty_semester`, 对位 :1163——基线 T9 诊断分类/`DiagMapper`
-    /// 在桌面尚无消息映射落地, 不在本批新写整套分类, 差异记在回复里)。
+    /// (`jw_err_empty_semester`, 对位 :1163)。基线 T9 诊断分类/`DiagMapper`
+    /// 在桌面尚无消息映射落地, 不在本批新写整套分类, 差异记在回复里。
     fn finalize_frame_delivery(&mut self, html: String) {
         let school = self.session.runtime().school().clone();
         let capture = WiseduCapture {
