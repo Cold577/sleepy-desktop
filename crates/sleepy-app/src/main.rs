@@ -3748,6 +3748,12 @@ impl ShellApp {
                         TypeToken::BodyMedium,
                         scheme.on_surface,
                     );
+                    ui.add_space(8.0);
+                    // M-071 批次 0: 「导入此页」真实可点入口——对位安卓
+                    // `CaptureBar`/`onCapturePage`, 画在主窗口(登录网页是
+                    // 独立 wry 子窗口, 不在 egui 树里, 这一处布局与安卓
+                    // 不同, 在回复里单独记档)。
+                    self.paint_jw_import_capture_bar(ui, scheme, settings_style.liquid_glass);
                 }
             }
             // C05a 续批: 打开失败(wry 建窗错误)的用户可见反馈, 复用教务
@@ -4065,6 +4071,34 @@ impl ShellApp {
         );
         if action.is_some() {
             self.jw_login_open_error = None;
+        }
+    }
+
+    /// M-071 批次 0: 登录子页「导入此页」入口(对位安卓 `CaptureBar`/
+    /// `onCapturePage`)唯一生产调用点——点击时生成一个新的 `capture_id`
+    /// (对位安卓 `UUID.randomUUID()`, 每次点击都是新编号), 调
+    /// `LoginHost::request_capture` 一次; 抓取进行中(`host.is_capturing()`)
+    /// 不重复触发, 按钮在绘制层已置灰, 这里再加一道同口径判断防止测试之外
+    /// 的意外重入。窗口已随 `host.into_result()` 关闭(`jw_login_host` 为
+    /// `None`)时本方法是 no-op, 不会在选校页等其他子页画出这个入口。
+    fn paint_jw_import_capture_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        scheme: &WakeUpColorScheme,
+        glass: bool,
+    ) {
+        let locale = self.repo.prefs().get_language();
+        let Some(host) = self.jw_login_host.as_mut() else {
+            return;
+        };
+        let capturing = host.is_capturing();
+        let action = sleepy_app::render::jw_import_capture_bar::paint_jw_import_capture_bar(
+            ui, scheme, &locale, capturing, glass,
+        );
+        use sleepy_app::render::jw_import_capture_bar::JwImportCaptureBarAction;
+        if action == JwImportCaptureBarAction::Capture && !capturing {
+            let capture_id = uuid::Uuid::new_v4().to_string();
+            let _ = host.request_capture(&capture_id);
         }
     }
 
