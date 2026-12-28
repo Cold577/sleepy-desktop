@@ -1062,7 +1062,7 @@ mod appearance_toggle_tests {
             ..base_input()
         };
         let mut mid = ctx.run_ui(press, |ui| {
-            show_edit_page(ui, scheme, style(), state, &sections)
+            let _ = show_edit_page(ui, scheme, style(), state, &sections);
         });
         mid.textures_delta.clear();
     }
@@ -1105,11 +1105,11 @@ mod appearance_toggle_tests {
         );
 
         let mut warm = ctx.run_ui(base_input(), |ui| {
-            show_edit_page(ui, &scheme, style(), &state, &sections)
+            let _ = show_edit_page(ui, &scheme, style(), &state, &sections);
         });
         warm.textures_delta.clear();
         let mut probe = ctx.run_ui(base_input(), |ui| {
-            show_edit_page(ui, &scheme, style(), &state, &sections)
+            let _ = show_edit_page(ui, &scheme, style(), &state, &sections);
         });
         probe.textures_delta.clear();
 
@@ -1136,11 +1136,11 @@ mod appearance_toggle_tests {
         );
 
         let mut warm = ctx.run_ui(base_input(), |ui| {
-            show_edit_page(ui, &scheme, style(), &state, &sections)
+            let _ = show_edit_page(ui, &scheme, style(), &state, &sections);
         });
         warm.textures_delta.clear();
         let mut probe = ctx.run_ui(base_input(), |ui| {
-            show_edit_page(ui, &scheme, style(), &state, &sections)
+            let _ = show_edit_page(ui, &scheme, style(), &state, &sections);
         });
         probe.textures_delta.clear();
 
@@ -1180,7 +1180,7 @@ mod appearance_toggle_tests {
         );
 
         let mut out = ctx.run_ui(base_input(), |ui| {
-            show_edit_page(ui, &scheme, style(), &state, &sections)
+            let _ = show_edit_page(ui, &scheme, style(), &state, &sections);
         });
         out.textures_delta.clear();
 
