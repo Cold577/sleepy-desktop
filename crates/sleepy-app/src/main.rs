@@ -1092,6 +1092,10 @@ struct ShellApp {
     row_pinch: sleepy_app::screens::schedule::row_scale::PinchGesture,
     /// app-closeout 义务 6: 周文案 contentDescription 逐帧登记(:797 semantics)。
     schedule_week_content_description: Option<String>,
+    /// feat/about-actions: 关于页更新 banner/外链卡/作者卡消费的外链打开器,
+    /// 生产默认 `host::external_open::open_external`(用系统默认程序打开 URL),
+    /// 测试换成记录闭包断言目标串, 不真的拉起浏览器。
+    external_opener: sleepy_app::host::external_open::ExternalOpener,
 }
 
 /// 教务更新请求(SleepyNavHost onUpdateFromJw → JwImportActivity
@@ -1367,6 +1371,7 @@ impl ShellApp {
             schedule_view_mode,
             row_pinch: Default::default(),
             schedule_week_content_description: None,
+            external_opener: Box::new(sleepy_app::host::external_open::open_external),
         }
     }
 
@@ -4514,6 +4519,9 @@ impl ShellApp {
         action: Option<sleepy_app::render::settings::AboutPageAction>,
     ) {
         use sleepy_app::render::settings::AboutPageAction;
+        if let Some(action) = &action {
+            route_seam::mine_about::dispatch(self, action);
+        }
         match action {
             Some(AboutPageAction::DismissUpdate) => {
                 if let Some(version) = self.update_notice.dismiss() {
@@ -4530,7 +4538,8 @@ impl ShellApp {
             }
             Some(AboutPageAction::OpenUpdatePage) => {
                 // 基线 :307-311 浏览器开主站 releases tag 页(镜像只代理下载);
-                // 真实浏览器唤起平台面归 CI(与外链卡同口径记档)。
+                // 用系统打开链接已在上面 route_seam::mine_about::dispatch 消费
+                // (C06a), 这里不再重复处理。
             }
             Some(AboutPageAction::Card(_)) | None => {}
         }
@@ -7975,6 +7984,96 @@ mod host_data_wiring {
         ));
         assert!(!app.update_notice.visible(), "关检查立即消失");
         assert!(!app.repo.prefs().is_update_check_enabled());
+    }
+
+    #[test]
+    fn about_open_update_page_opens_releases_tag_url_for_available_version() {
+        // 基线 AboutScreen.kt:307-311: banner 主体点击浏览器开主站
+        // releases tag 页, 地址用 "v${updateAvailable.version}"。
+        let mut app = wired_app();
+        app.update_notice
+            .apply_result(sleepy_app::screens::mine::update::UpdateInfo {
+                version: "9.9.9".into(),
+                changelog: String::new(),
+                download_url: String::new(),
+                is_update_available: true,
+            });
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let recorded = opened.clone();
+        app.external_opener = Box::new(move |target| {
+            recorded.borrow_mut().push(target.to_owned());
+            Ok(())
+        });
+        app.handle_about_page_action(Some(
+            sleepy_app::render::settings::AboutPageAction::OpenUpdatePage,
+        ));
+        assert_eq!(
+            opened.borrow().as_slice(),
+            ["https://github.com/lingion/sleepy/releases/tag/v9.9.9"]
+        );
+    }
+
+    #[test]
+    fn about_open_update_page_is_noop_without_available_update() {
+        // 没有可用更新时, 横幅本不会画出, 点击动作也不应打开任何链接。
+        let mut app = wired_app();
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let recorded = opened.clone();
+        app.external_opener = Box::new(move |target| {
+            recorded.borrow_mut().push(target.to_owned());
+            Ok(())
+        });
+        app.handle_about_page_action(Some(
+            sleepy_app::render::settings::AboutPageAction::OpenUpdatePage,
+        ));
+        assert!(opened.borrow().is_empty());
+    }
+
+    #[test]
+    fn about_card_actions_open_matching_external_destinations() {
+        // 作者卡(:589 固定字面量)与三条外链(:670-712 source/privacy/license,
+        // 与 `about_external_links` 同名 key 的 destination 对齐)。
+        let mut app = wired_app();
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let recorded = opened.clone();
+        app.external_opener = Box::new(move |target| {
+            recorded.borrow_mut().push(target.to_owned());
+            Ok(())
+        });
+        use sleepy_app::render::settings::AboutPageAction;
+        for key in [
+            "about_author_link",
+            "about_source",
+            "about_privacy",
+            "about_license_title",
+        ] {
+            app.handle_about_page_action(Some(AboutPageAction::Card(key)));
+        }
+        assert_eq!(
+            opened.borrow().as_slice(),
+            [
+                sleepy_app::screens::mine::about::ABOUT_AUTHOR_GITHUB_URL,
+                sleepy_app::screens::mine::about::ABOUT_SOURCE_URL,
+                sleepy_app::screens::mine::about::ABOUT_PRIVACY_URL,
+                sleepy_app::screens::mine::about::ABOUT_LICENSE_URL,
+            ]
+        );
+    }
+
+    #[test]
+    fn about_card_actions_with_unknown_key_open_nothing() {
+        // 版本卡/反馈卡/QQ 卡等非外链 Card(key) 不应触发任何打开调用
+        // (纯本地状态动作, 不在 route_seam::mine_about::open_action_target 命中)。
+        let mut app = wired_app();
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let recorded = opened.clone();
+        app.external_opener = Box::new(move |target| {
+            recorded.borrow_mut().push(target.to_owned());
+            Ok(())
+        });
+        use sleepy_app::render::settings::AboutPageAction;
+        app.handle_about_page_action(Some(AboutPageAction::Card("about_version_detail")));
+        assert!(opened.borrow().is_empty());
     }
 
     #[test]

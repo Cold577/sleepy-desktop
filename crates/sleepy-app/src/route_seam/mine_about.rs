@@ -34,3 +34,51 @@ pub(crate) fn paint(
     let about_action = show_about_page(ui, scheme, settings_style, &version, &mut update_ui);
     app.handle_about_page_action(about_action);
 }
+
+/// C06a: 关于页点击出口的用系统打开链接分派——仅决策"点哪打开哪",
+/// 真实调用交给 `app.external_opener`(生产 `open_external`, 测试记录闭包)。
+/// 基线:
+/// - `OpenUpdatePage`: AboutScreen.kt:307-311 浏览器开
+///   `https://github.com/lingion/sleepy/releases/tag/v{version}`,
+///   版本取 `update_notice.update_available()`(镜像站只代理下载, 浏览器入口
+///   一律走主站)。
+/// - `Card("about_author_link")`: :589 作者卡固定字面量
+///   `ABOUT_AUTHOR_GITHUB_URL`。
+/// - `Card("about_source"|"about_privacy"|"about_license_title")`:
+///   :670-712 三外链, 目标取 `about_external_links` 同名 key 的
+///   `destination`(当前 `about_page_cards` 锁定的分组键是单一
+///   `about_external_links`, 渲染侧尚未把三条外链拆成独立可点行——
+///   本函数只负责按 key 找目标, 哪些 key 真正会被触发由渲染侧结构决定)。
+/// 其余 `Card(_)` 不是外链点击, 不在本函数处理。
+pub(crate) fn open_action_target(
+    app: &ShellApp,
+    action: &sleepy_app::render::settings::AboutPageAction,
+) -> Option<std::borrow::Cow<'static, str>> {
+    use sleepy_app::render::settings::AboutPageAction;
+    use sleepy_app::screens::mine::about::{about_external_links, ABOUT_AUTHOR_GITHUB_URL};
+    match action {
+        AboutPageAction::OpenUpdatePage => {
+            let version = app.update_notice.update_available()?.version.clone();
+            Some(std::borrow::Cow::Owned(format!(
+                "https://github.com/lingion/sleepy/releases/tag/v{version}"
+            )))
+        }
+        AboutPageAction::Card("about_author_link") => {
+            Some(std::borrow::Cow::Borrowed(ABOUT_AUTHOR_GITHUB_URL))
+        }
+        AboutPageAction::Card(key) => about_external_links(false)
+            .into_iter()
+            .find(|link| link.key == *key)
+            .map(|link| std::borrow::Cow::Borrowed(link.destination)),
+        _ => None,
+    }
+}
+
+/// 真正执行打开: 取目标串后交给 `app.external_opener`; 失败只落决策层静默
+/// (平台面归 CI/用户机, 与 `OpenUpdatePage` 注释"真实浏览器唤起平台面归 CI"
+/// 同口径, 本层不弹 UI 提示)。
+pub(crate) fn dispatch(app: &mut ShellApp, action: &sleepy_app::render::settings::AboutPageAction) {
+    if let Some(target) = open_action_target(app, action) {
+        let _ = (app.external_opener)(target.as_ref());
+    }
+}
