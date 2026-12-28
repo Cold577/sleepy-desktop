@@ -750,6 +750,8 @@ fn smoke_scene_jw_login_webview_linux_bounds() {
                     ))));
                 let navigation = Arc::new(Mutex::new(NavigationUrlState::new("about:blank")));
                 let generation = Arc::new(AtomicU32::new(0));
+                let mut sep_protocol_registered = false;
+                let sep_current_identifier: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
                 let webview = open_login_webview(
                     frame,
                     &mut context,
@@ -760,6 +762,8 @@ fn smoke_scene_jw_login_webview_linux_bounds() {
                     sep_jar,
                     navigation,
                     generation,
+                    &mut sep_protocol_registered,
+                    sep_current_identifier,
                 )
                 .expect("open_login_webview failed");
                 self.context = Some(context);
@@ -876,6 +880,8 @@ fn smoke_scene_jw_login_webview_windows_bounds() {
                     ))));
                 let navigation = Arc::new(Mutex::new(NavigationUrlState::new("about:blank")));
                 let generation = Arc::new(AtomicU32::new(0));
+                let mut sep_protocol_registered = false;
+                let sep_current_identifier: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
                 let webview = open_login_webview(
                     frame,
                     &mut context,
@@ -886,6 +892,8 @@ fn smoke_scene_jw_login_webview_windows_bounds() {
                     sep_jar,
                     navigation,
                     generation,
+                    &mut sep_protocol_registered,
+                    sep_current_identifier,
                 )
                 .expect("open_login_webview failed");
                 self.context = Some(context);

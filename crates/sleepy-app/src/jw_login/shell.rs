@@ -358,6 +358,8 @@ pub fn open_login_webview<W: wry::raw_window_handle::HasWindowHandle>(
     sep_jar: Arc<Mutex<dyn crate::jw_login::cookies::CookieJar + Send>>,
     navigation: Arc<Mutex<NavigationUrlState>>,
     generation: Arc<AtomicU32>,
+    sep_protocol_registered: &mut bool,
+    sep_current_identifier: Arc<Mutex<Option<String>>>,
 ) -> wry::Result<WebView> {
     // SEP XRW 装配门 (基线 JwWebViewClientBuilder.kt:82,90):
     // school.url.contains("ucas.ac.cn") 才挂剥离处理器; 初始 SEP URL 改写
@@ -477,9 +479,30 @@ pub fn open_login_webview<W: wry::raw_window_handle::HasWindowHandle>(
     if let Some(ua) = user_agent_for(config.desktop_ua) {
         builder = builder.with_user_agent(ua);
     }
-    if let Some(transport) = sep_transport {
+    if sep_enabled {
+        // 功能错误#4: 当前标识(UA)不论这次要不要重新挂协议都要更新,
+        // 否则已经注册好的处理器会一直用上一次捕获的旧 UA——UA 会随
+        // `toggle_desktop_ua` 变化, 协议本身却只能注册一次。
         let ua = user_agent_for(config.desktop_ua).map(str::to_string);
-        builder = attach_sep_protocol(builder, sep_jar, Arc::new(transport), ua);
+        if let Ok(mut slot) = sep_current_identifier.lock() {
+            *slot = ua;
+        }
+        // Linux WebKitGTK 的自定义协议注册在 `WebContext` 上, 同一个
+        // `context` 第二次调用会返回 `DuplicateCustomProtocol`(wry
+        // 0.58.2 webkitgtk/web_context.rs:130-134、lib.rs:1152-1157)。
+        // 这个 context 已经注册过就跳过, 不重复调用; 第一次(或者换了
+        // 一个全新 context)才真的挂。
+        if should_register_sep_protocol(sep_enabled, *sep_protocol_registered) {
+            if let Some(transport) = sep_transport {
+                builder = attach_sep_protocol(
+                    builder,
+                    sep_jar,
+                    Arc::new(transport),
+                    sep_current_identifier,
+                );
+                *sep_protocol_registered = true;
+            }
+        }
     }
     // fix/jw-login-webview: 建窗先隐藏, `LoginHost` 第一次下发真实区域
     // (`set_bounds`)并确认后才显示, 避免 wry 默认 200x200 边界先在左上角
@@ -507,6 +530,8 @@ pub fn rebuild_login_webview<W: wry::raw_window_handle::HasWindowHandle>(
     navigation: Arc<Mutex<NavigationUrlState>>,
     generation: Arc<AtomicU32>,
     old_webview: &WebView,
+    sep_protocol_registered: &mut bool,
+    sep_current_identifier: Arc<Mutex<Option<String>>>,
 ) -> wry::Result<UaRebuild<WebView>> {
     // I3: 先消费 lastUrl 再转移 (闭包经 config.url 传给 with_url)。
     if let Ok(nav) = navigation.lock() {
@@ -526,6 +551,8 @@ pub fn rebuild_login_webview<W: wry::raw_window_handle::HasWindowHandle>(
             sep_jar.clone(),
             navigation.clone(),
             generation.clone(),
+            sep_protocol_registered,
+            sep_current_identifier.clone(),
         )
     });
     Ok(UaRebuild {
@@ -568,4 +595,44 @@ pub fn cookie_header_from_webview(webview: &WebView, url: &str) -> wry::Result<O
             .collect::<Vec<_>>()
             .join("; "),
     ))
+}
+
+/// 功能错误#4 抽出的纯决策, 供 `open_login_webview` 消费: Linux
+/// WebKitGTK 的自定义协议按 `WebContext` 注册, 同一个 context 第二次
+/// 调用 `with_asynchronous_custom_protocol` 会返回
+/// `DuplicateCustomProtocol`(wry 0.58.2 webkitgtk/web_context.rs:
+/// 130-134、lib.rs:1152-1157)。只在"这次需要 SEP 协议 且 这个 context
+/// 还没注册过"时才该真的调用 `attach_sep_protocol`——抽成纯函数是为了
+/// 不建真实窗口也能把"启用/未启用 × 已注册/未注册"四种组合都穷举
+/// 测到, 不止靠读代码判断这条守卫有没有被改歪。
+fn should_register_sep_protocol(sep_enabled: bool, already_registered: bool) -> bool {
+    sep_enabled && !already_registered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 功能错误#4: 第一次遇到需要 SEP 协议的页面(这个 context 还没
+    /// 挂过)应该真的注册。
+    #[test]
+    fn should_register_sep_protocol_registers_first_time() {
+        assert!(should_register_sep_protocol(true, false));
+    }
+
+    /// 功能错误#4: 同一个 context 已经挂过一次之后, 即使后续重建
+    /// (切换标识/UA)仍然命中 SEP 门, 也不能再调用一次
+    /// `attach_sep_protocol`——否则就是修复前的 `DuplicateCustomProtocol`。
+    #[test]
+    fn should_register_sep_protocol_skips_when_already_registered() {
+        assert!(!should_register_sep_protocol(true, true));
+    }
+
+    /// 不是 SEP 学校时无论是否注册过都不该触发(本来就不会构造
+    /// `transport`, 这里只确认守卫本身不会被绕过去误触发)。
+    #[test]
+    fn should_register_sep_protocol_never_fires_when_not_sep_enabled() {
+        assert!(!should_register_sep_protocol(false, false));
+        assert!(!should_register_sep_protocol(false, true));
+    }
 }

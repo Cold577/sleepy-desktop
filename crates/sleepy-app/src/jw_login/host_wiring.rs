@@ -186,6 +186,19 @@ pub struct LoginHost<F: Fn() -> i64 + Clone> {
     webview: Option<WebView>,
     context: Option<WebContext>,
     result: LoginHostResult,
+    /// 功能错误#4: 当前 `context` 是否已经挂过 `sleepy-sep` 自定义协议。
+    /// Linux WebKitGTK 的协议注册按 `WebContext` 生效, 同一个 `context`
+    /// 第二次调用 `with_asynchronous_custom_protocol` 会返回
+    /// `DuplicateCustomProtocol`(wry 0.58.2 webkitgtk/web_context.rs:
+    /// 130-134、lib.rs:1152-1157)。`open()` 之前恒为 `false`, 一旦真的
+    /// 挂过一次就是 `true`, 随 `context` 一起存续——`toggle_desktop_ua`
+    /// 重建复用同一个 `context`, 不会把它重置回 `false`。
+    sep_protocol_registered: bool,
+    /// 功能错误#4: 已注册的 `sleepy-sep` 协议处理器现读的"当前标识"
+    /// (当前生效的 User-Agent), 不是注册时捕获的固定值——协议只注册
+    /// 一次, 但 UA 会随 `toggle_desktop_ua` 变化, `open_login_webview`
+    /// 每次重建(不论要不要重新注册)都会把最新值写进这个共享单元格。
+    sep_current_identifier: Arc<Mutex<Option<String>>>,
     /// jw-sg-asset 第 3 步: 跨帧持有的弹窗编辑态(输入框文本/选中项/
     /// 错误文案), 键身份按当前待答请求的 `id` 换新(`paint_sg_interaction_
     /// dialog` 内部据 `active_request_id` 判定, 本字段只存值不存键)。
@@ -267,6 +280,8 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             webview: None,
             context: None,
             result: LoginHostResult::Pending,
+            sep_protocol_registered: false,
+            sep_current_identifier: Arc::new(Mutex::new(None)),
             config: None,
             sep_jar: None,
             timer: None,
@@ -310,6 +325,8 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             sep_jar.clone(),
             host.navigation.clone(),
             host.generation.clone(),
+            &mut host.sep_protocol_registered,
+            host.sep_current_identifier.clone(),
         )?;
         host.context = Some(context);
         host.webview = Some(webview);
@@ -365,6 +382,8 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             self.navigation.clone(),
             self.generation.clone(),
             &old_webview,
+            &mut self.sep_protocol_registered,
+            self.sep_current_identifier.clone(),
         );
         // 功能错误#5 抽出的纯决策(`resolve_toggle_ua_outcome`): 只有
         // 重建成功才该丢弃旧窗口, 失败时旧 WebView 与 `context` 都必须
