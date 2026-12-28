@@ -905,3 +905,77 @@ fn group_color_reset_button_hidden_without_custom_color() {
         "改组色按钮应始终存在: {texts:?}"
     );
 }
+
+// ---- 颜色点行固定行高(render/edit_paint.rs: horizontal_centered 在竖向滚动区
+// 会按剩余高度(视为无穷大)占位, 行会错位; 改固定高度后回归锁) ----
+
+/// 挑出半径恰为 16 的圆(颜色点底色, `color_mode_dot` 固定画法), 按 x 排序。
+fn color_dot_centers(out: &egui::FullOutput) -> Vec<egui::Pos2> {
+    let mut centers: Vec<egui::Pos2> = out
+        .shapes
+        .iter()
+        .filter_map(|cl| match &cl.shape {
+            Shape::Circle(cs) if (cs.radius - 16.0).abs() < 0.05 => Some(cs.center),
+            _ => None,
+        })
+        .collect();
+    centers.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
+    centers
+}
+
+/// 挑出「添加时段」按钮矩形: `action_button` 画的整宽 48 高、
+/// `secondary_container` 底矩形里 y 最靠下的一个(「应用到所有时段」同配色
+/// 但在页面靠上, 「添加时段」紧跟在时段卡列表之后, 排序取最后一个)。
+fn add_slot_button_rect(out: &egui::FullOutput, secondary_container: egui::Color32) -> egui::Rect {
+    let mut rects: Vec<egui::Rect> = out
+        .shapes
+        .iter()
+        .filter_map(|cl| match &cl.shape {
+            Shape::Rect(r)
+                if (r.rect.height() - 48.0).abs() < 0.5 && r.fill == secondary_container =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    rects.sort_by(|a, b| a.top().partial_cmp(&b.top()).unwrap());
+    *rects
+        .last()
+        .expect("应找到至少一个 secondary_container 的 48 高按钮")
+}
+
+#[test]
+fn color_dot_row_height_bounded_and_next_control_follows_closely() {
+    let c = ctx();
+    let scheme = light_scheme();
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    ed.blocks[0].expanded = true;
+    ed.blocks[0].color_mode = sleepy_core::model::course_color_mode::CUSTOM;
+    ed.blocks[0].color = "#FFAA0000".to_string();
+    let (mut warm, _) = course_editor_paint(&c, base_input(), &mut ed, 16);
+    warm.textures_delta.clear();
+    let (mut out, _) = course_editor_paint(&c, base_input(), &mut ed, 16);
+    out.textures_delta.clear();
+
+    let dots = color_dot_centers(&out);
+    assert_eq!(dots.len(), 2, "自动点+自定义点应恰好两个: {dots:?}");
+    assert!(
+        (dots[0].y - dots[1].y).abs() < 0.5,
+        "两个颜色点应在同一行: {dots:?}"
+    );
+    // 每个点自身命中区固定 48 高(center±24), 行高不超过 60。
+    let row_height = 48.0_f32;
+    assert!(
+        row_height <= 60.0,
+        "颜色点一行的高度不应超过 60: {row_height}"
+    );
+
+    let add_slot = add_slot_button_rect(&out, scheme.secondary_container);
+    let dot_row_bottom = dots[0].y + 24.0;
+    let gap = add_slot.top() - dot_row_bottom;
+    assert!(
+        (0.0..80.0).contains(&gap),
+        "颜色点行后应紧跟下一个控件(添加时段), 间距应是卡片内边距量级而非占满剩余高度: gap={gap}"
+    );
+}

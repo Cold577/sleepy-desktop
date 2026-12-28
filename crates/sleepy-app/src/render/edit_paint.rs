@@ -737,16 +737,37 @@ pub fn show_course_editor(
                     field(ui, scheme, "course_room", &mut block.room);
                     field(ui, scheme, "course_note", &mut block.note);
                     // ---- 每卡颜色三态(ColorSection :2200-2312) ----
-                    let use_different =
+                    // 颜色开关行(安卓 2210-2245): 左标题 course_color(labelLarge),
+                    // 右侧 color_custom_switch(labelSmall)与开关相距 8, 不是标题的
+                    // 副标题, 这里不借 switch_row, 单独画。
+                    let mut use_different =
                         block.color_mode != sleepy_core::model::course_color_mode::GROUP;
-                    if let Some(next) = switch_row(
-                        ui,
-                        scheme,
-                        "course_color",
-                        Some("color_custom_switch"),
-                        use_different,
-                    ) {
-                        let mode = if next {
+                    let before_switch = use_different;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        styled_label(
+                            ui,
+                            &resolve_string("course_color"),
+                            TypeToken::LabelLarge,
+                            scheme.on_surface_variant,
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            crate::render::settings::material_switch(
+                                ui,
+                                scheme,
+                                &mut use_different,
+                            );
+                            ui.add_space(8.0);
+                            styled_label(
+                                ui,
+                                &resolve_string("color_custom_switch"),
+                                TypeToken::LabelSmall,
+                                scheme.on_surface_variant,
+                            );
+                        });
+                    });
+                    if use_different != before_switch {
+                        let mode = if use_different {
                             sleepy_core::model::course_color_mode::AUTO
                         } else {
                             sleepy_core::model::course_color_mode::GROUP
@@ -754,7 +775,7 @@ pub fn show_course_editor(
                         actions.push(CourseEditAction::BlockColorMode(id, mode));
                     }
                     if block.color_mode == sleepy_core::model::course_color_mode::GROUP {
-                        ui.horizontal_centered(|ui| {
+                        centered_row(ui, ui.available_width(), 20.0, |ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             let swatch_color =
                                 if crate::theme::course_color::has_custom_color_hex(&source_hex) {
@@ -781,8 +802,9 @@ pub fn show_course_editor(
                         // 自动色点(安卓 2493-2515)/自定义色点(安卓 2516-2541): 32dp 圆,
                         // 自动点选中 primary_container 底+on_primary_container "自" 字,
                         // 未选 surface_variant 底+on_surface_variant 字; 自定义点有色
-                        // 显示该色, 否则 surface_variant 底 + "＋"。
-                        ui.horizontal_centered(|ui| {
+                        // 显示该色, 否则 surface_variant 底 + "＋"; "自" 11sp/"＋" 16sp
+                        // 都是常规字重, 不套字阶(安卓 2493-2541)。
+                        centered_row(ui, ui.available_width(), 48.0, |ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             let is_auto =
                                 block.color_mode == sleepy_core::model::course_color_mode::AUTO;
@@ -794,6 +816,7 @@ pub fn show_course_editor(
                                 scheme.surface_variant,
                                 scheme.on_surface_variant,
                                 Some(&resolve_string("label_from")),
+                                11.0,
                             ) {
                                 actions.push(CourseEditAction::BlockColorMode(
                                     id,
@@ -819,6 +842,7 @@ pub fn show_course_editor(
                                 custom_fill,
                                 scheme.on_surface_variant,
                                 if is_custom { None } else { Some("＋") },
+                                16.0,
                             ) {
                                 actions.push(CourseEditAction::OpenBlockPicker(id));
                             }
@@ -1353,6 +1377,28 @@ fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32)
     ui.add(egui::Label::new(job));
 }
 
+/// 固定行高的横排(替代 `ui.horizontal_centered`): 后者会按
+/// `available_size_before_wrap()` 占满剩余高度, 在竖向滚动区里剩余高度
+/// 视为无穷大, 行会被错误地推到很远的地方。改用显式宽高分配 +
+/// `Layout::left_to_right(Align::Center)`, 内容只在给定的 `height` 内垂直
+/// 居中。
+fn centered_row<R>(
+    ui: &mut Ui,
+    width: f32,
+    height: f32,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_height(height);
+            add_contents(ui)
+        },
+    )
+    .inner
+}
+
 /// 48x48 点击区的图标按钮(AccordionIconButton/IconButton 共用口径, 图标本身
 /// 24dp 居中), 只画图形与命中区, 不画背景态。
 fn icon_tap_button(
@@ -1515,6 +1561,7 @@ fn color_mode_dot(
     unselected_fill: Color32,
     unselected_text: Color32,
     glyph: Option<&str>,
+    glyph_font_size: f32,
 ) -> bool {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
@@ -1525,8 +1572,13 @@ fn color_mode_dot(
         };
         ui.painter().circle_filled(rect.center(), 16.0, fill);
         if let Some(text) = glyph {
-            let mut format = text_format(TypeToken::LabelSmall);
-            format.color = text_color;
+            // 安卓 2493-2541: 自动点"自" 11sp、自定义点"＋" 16sp, 都是常规字重,
+            // 不套 M3 字阶, 直接按给定字号走 proportional 字体。
+            let format = egui::TextFormat {
+                font_id: egui::FontId::proportional(glyph_font_size),
+                color: text_color,
+                ..Default::default()
+            };
             let galley = ui
                 .painter()
                 .layout_job(egui::text::LayoutJob::single_section(
@@ -1540,9 +1592,16 @@ fn color_mode_dot(
     response.clicked()
 }
 
+/// 药丸按钮左右内边距(OutlinedButton/Button M3 1.5.0-rc01 默认横向内边距),
+/// `pill_button` 与 `group_color_section` 量宽度时共用同一常量, 不许各写
+/// 各的字面量。
+const PILL_BUTTON_H_PAD: f32 = 24.0;
+
 /// 药丸按钮(OutlinedButton/Button 共用骨架, 安卓 2141-2199 reset/change 两键):
-/// 圆角 Medium, 文字 labelMedium 居中, 宽高按文字+内边距量出; `fill` 为 None
-/// 画描边(outline 色), 否则画实心底。返回 (按钮矩形, 是否被点击)。
+/// 圆角 Medium, 文字 labelMedium 居中, 高度不小于 40、左右内边距 24;
+/// `fill` 为 None 画描边按钮(安卓 2168-2173 OutlinedButton 的 M3 默认色:
+/// 文字 on_surface_variant、描边 outline_variant), 否则画实心底(调用方给色)。
+/// 返回 (按钮矩形, 是否被点击)。
 fn pill_button(
     ui: &mut Ui,
     scheme: &WakeUpColorScheme,
@@ -1550,17 +1609,25 @@ fn pill_button(
     fill: Option<Color32>,
     content: Color32,
 ) -> (egui::Rect, bool) {
-    const H_PAD: f32 = 16.0;
     const V_PAD: f32 = 8.0;
+    const MIN_HEIGHT: f32 = 40.0;
+    let text_color = if fill.is_none() {
+        scheme.on_surface_variant
+    } else {
+        content
+    };
     let mut format = text_format(TypeToken::LabelMedium);
-    format.color = content;
+    format.color = text_color;
     let galley = ui
         .painter()
         .layout_job(egui::text::LayoutJob::single_section(
             label.to_string(),
             format,
         ));
-    let size = galley.size() + egui::vec2(H_PAD * 2.0, V_PAD * 2.0);
+    let size = egui::vec2(
+        galley.size().x + PILL_BUTTON_H_PAD * 2.0,
+        (galley.size().y + V_PAD * 2.0).max(MIN_HEIGHT),
+    );
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     if ui.is_rect_visible(rect) {
         match fill {
@@ -1572,13 +1639,13 @@ fn pill_button(
                 ui.painter().rect_stroke(
                     rect,
                     corner_radius(ShapeToken::Medium),
-                    egui::Stroke::new(1.0, scheme.outline),
+                    egui::Stroke::new(1.0, scheme.outline_variant),
                     egui::StrokeKind::Inside,
                 );
             }
         }
         let pos = rect.center() - galley.size() / 2.0;
-        ui.painter().galley(pos, galley, content);
+        ui.painter().galley(pos, galley, text_color);
     }
     (rect, response.clicked())
 }
@@ -1633,7 +1700,7 @@ fn group_color_section(
             ))
             .size()
             .x
-            + 32.0 // pill_button 的左右内边距各 16。
+            + PILL_BUTTON_H_PAD * 2.0
     };
     let reset_width = if has_custom {
         button_text_width(ui, &reset_label)
@@ -1648,8 +1715,38 @@ fn group_color_section(
 
     let mut reset_clicked = false;
     let mut change_clicked = false;
-    let paint_left = |ui: &mut Ui| {
-        ui.horizontal_centered(|ui| {
+    // 行高固定: 色块+文字那段行高 20, 按钮那段行高 40。放得下时整行高 40,
+    // 色块/文字/按钮直接依次放进同一行, 不再嵌套子横排。
+    const LEFT_ROW_HEIGHT: f32 = 20.0;
+    const RIGHT_ROW_HEIGHT: f32 = 40.0;
+    if fits_one_row {
+        centered_row(ui, available, RIGHT_ROW_HEIGHT, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            color_swatch(ui, 20.0, swatch_color);
+            ui.add_space(8.0);
+            styled_label(
+                ui,
+                &left_text,
+                TypeToken::LabelSmall,
+                scheme.on_surface_variant,
+            );
+            ui.add_space((available - left_width - right_width).max(8.0));
+            if has_custom {
+                reset_clicked =
+                    pill_button(ui, scheme, &reset_label, None, scheme.on_surface_variant).1;
+                ui.add_space(8.0);
+            }
+            change_clicked = pill_button(
+                ui,
+                scheme,
+                &change_label,
+                Some(scheme.secondary_container),
+                scheme.on_secondary_container,
+            )
+            .1;
+        });
+    } else {
+        centered_row(ui, available, LEFT_ROW_HEIGHT, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             color_swatch(ui, 20.0, swatch_color);
             ui.add_space(8.0);
@@ -1660,15 +1757,15 @@ fn group_color_section(
                 scheme.on_surface_variant,
             );
         });
-    };
-    let paint_right = |ui: &mut Ui, reset_clicked: &mut bool, change_clicked: &mut bool| {
-        ui.horizontal_centered(|ui| {
+        ui.add_space(8.0);
+        centered_row(ui, available, RIGHT_ROW_HEIGHT, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             if has_custom {
-                *reset_clicked = pill_button(ui, scheme, &reset_label, None, scheme.outline).1;
+                reset_clicked =
+                    pill_button(ui, scheme, &reset_label, None, scheme.on_surface_variant).1;
                 ui.add_space(8.0);
             }
-            *change_clicked = pill_button(
+            change_clicked = pill_button(
                 ui,
                 scheme,
                 &change_label,
@@ -1676,24 +1773,6 @@ fn group_color_section(
                 scheme.on_secondary_container,
             )
             .1;
-        });
-    };
-    if fits_one_row {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            paint_left(ui);
-            ui.add_space((available - left_width - right_width).max(8.0));
-            paint_right(ui, &mut reset_clicked, &mut change_clicked);
-        });
-    } else {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            paint_left(ui);
-        });
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            paint_right(ui, &mut reset_clicked, &mut change_clicked);
         });
     }
     (reset_clicked, change_clicked)
