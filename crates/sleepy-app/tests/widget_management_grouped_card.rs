@@ -182,7 +182,7 @@ fn three_rows_paint_two_separators_in_one_group_card() {
     assert_eq!(rows.len(), 3, "需要至少 3 个变体才能验证三行两条分隔线");
 
     let mut out = ctx.run_ui(base_input(), |ui| {
-        show_management_rows(ui, &scheme, rows, style());
+        show_management_rows(ui, &scheme, rows.clone(), style());
     });
     out.textures_delta.clear();
 
