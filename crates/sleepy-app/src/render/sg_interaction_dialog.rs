@@ -191,17 +191,21 @@ fn dialog_action_buttons_with_confirm_enabled(
         let mut format = text_format(TypeToken::LabelLarge);
         format.color = content;
         let job = egui::text::LayoutJob::single_section(label.to_string(), format);
-        let button = egui::Button::new(egui::WidgetText::from(job))
+        let mut button = egui::Button::new(egui::WidgetText::from(job))
             .fill(container)
             .stroke(egui::Stroke::NONE)
             .corner_radius(corner_radius(ShapeToken::Large))
             .min_size(egui::vec2(width, DIALOG_BUTTON_HEIGHT_DP));
-        let response = ui
-            .add_enabled_ui(enabled, |ui| {
-                ui.add_sized([width, DIALOG_BUTTON_HEIGHT_DP], button)
-            })
-            .inner;
-        if response.clicked() {
+        if !enabled {
+            // 禁用的确认按钮已经用 with_alpha 按安卓禁用态口径(底色
+            // onSurface 12%、文字 onSurface 38%)配好颜色; 不能再套
+            // `add_enabled_ui`, 否则 egui 会对禁用 `Ui` 再叠一层变淡,
+            // 画出来的颜色比安卓更淡。改用 `Sense::hover()` 让按钮不可
+            // 点击也没有按下效果, 但填充色/文字色按上面算好的禁用色原样画。
+            button = button.sense(egui::Sense::hover());
+        }
+        let response = ui.add_sized([width, DIALOG_BUTTON_HEIGHT_DP], button);
+        if enabled && response.clicked() {
             clicked = Some(id);
         }
     };

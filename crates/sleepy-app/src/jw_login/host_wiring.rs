@@ -2334,8 +2334,13 @@ mod tests {
     /// 页面跳转收尾: 重新发起抓取(对位页面跳转/重新点击导入触发新一轮
     /// `evaluateFetchWithTimeout`, :417 `cancelCapture` 前置)会先取消
     /// 旧会话——旧弹窗若仍在等待, 应随之收起且不残留在新会话里, 与模块
-    /// 文档"换会话即重置 SgInteraction"一致, 不需要为页面跳转单独补
-    /// 收口代码。
+    /// 文档"换会话即重置 SgInteraction"一致。同一页面第二次点导入不会
+    /// 再发起新抓取(:662-666, 见 `sg_asset_second_capture_on_same_page_
+    /// reloads_instead_of_reinjecting`), 要跳转到新页面才能再次注入,
+    /// 故这里先发一次 `PageStarted` 并 `pump` 清零 `sg_document_used`
+    /// (对位 `page_started_clears_document_used_and_allows_reinjection`),
+    /// 其间旧弹窗应已随 `PageStarted` 的 `cancel_capture` 收起; 再点导入
+    /// 发起新一轮抓取。
     #[test]
     fn sg_asset_new_capture_resets_prior_interaction_on_page_turnaround() {
         let mut school = fake_school();
@@ -2361,13 +2366,19 @@ mod tests {
         host.pump();
         assert!(host.session.runtime().sg_interaction().dialog_showing());
 
-        // 用户在登录页跳转到新页面, 重新发起抓取(新一代 captureId)。
-        host.request_capture("cap-sg-2", "zh-CN")
-            .expect("sg_asset 单候选分支无窗口不应报错");
+        // 用户在登录页跳转到新页面(`PageStarted`), 随之取消旧抓取/旧弹窗。
+        host.push_event_for_test(LoginShellEvent::PageStarted(
+            "https://jw.example.edu.cn/reloaded".to_string(),
+        ));
+        host.pump();
         assert!(
             !host.session.runtime().sg_interaction().dialog_showing(),
-            "新一轮抓取发起前应先取消旧会话, 旧弹窗不应残留"
+            "跳转到新页面后旧弹窗应已收起"
         );
+
+        // 再次点导入, 重新发起抓取(新一代 captureId)。
+        host.request_capture("cap-sg-2", "zh-CN")
+            .expect("sg_asset 单候选分支无窗口不应报错");
         assert_eq!(host.session.runtime().sg_session_id(), Some("cap-sg-2"));
     }
     /// 总台账 jw-buaa-eams5: buaa 端到端, 生产入口 `request_capture`
@@ -2598,10 +2609,13 @@ mod tests {
 
     /// zf_new 空学期: `emptySemester:true` 对应 `data` 为 `{"kbList":[]}`
     /// 同形(样本取仓库既有 `jw_fixtures` 空学期回归夹具
-    /// `zf_new_empty_kblist_canonical.json`), 安卓侧空学期与 OK 同交付,
-    /// 桌面同样落 `Parsed` 且课程列表为空, 不是错误分支。
+    /// `zf_new_empty_kblist_canonical.json`), 对位安卓 `JwImportActivity
+    /// .kt` :1166 `courses.isEmpty()` 分支——设置错误文案并 `return`,
+    /// 停在登录页不进确认页; 桌面 `apply_action` 的 `EmptyCourses` 分支
+    /// 与此一致, 落 `EmptyCourses` 而非 `Parsed`, 可经
+    /// `take_retryable_error` 取走空学期兜底文案并重试。
     #[test]
-    fn zf_new_empty_semester_reaches_parsed_with_no_courses() {
+    fn zf_new_empty_semester_reports_empty_courses_and_stays_retryable() {
         let school = School {
             name: "测试大学".to_string(),
             ty: Some("zf_new".to_string()),
@@ -2628,12 +2642,12 @@ mod tests {
         .to_string();
         host.push_event_for_test(LoginShellEvent::WiseduResult(envelope));
         host.pump();
-        let parsed = match host.into_result() {
-            LoginHostResult::Parsed(p) => *p,
-            other => panic!("空学期应落 Parsed(非错误), 实际 {other:?}"),
-        };
-        assert_eq!(parsed.protocol_type, "zf_new");
-        assert!(parsed.courses.is_empty());
+        assert_eq!(*host.result(), LoginHostResult::EmptyCourses);
+        assert_eq!(
+            host.take_retryable_error(),
+            Some(resolve_string("jw_err_empty_semester"))
+        );
+        assert_eq!(*host.result(), LoginHostResult::Pending);
     }
 
     /// zf_new 三种脚本内失败(`NOT_ON_TIMETABLE`/`SESSION_EXPIRED`/
