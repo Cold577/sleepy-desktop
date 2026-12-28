@@ -14828,8 +14828,12 @@ mod holiday_route_wiring {
     }
 
     /// fix/ui-locale: 设置页切到英文后, 画一帧「关于」子页, 断言不依赖
-    /// 显式 `resolve_string_locale` 调用的普通 `resolve_string("about_feedback_email")`
+    /// 显式 `resolve_string_locale` 调用的普通 `resolve_string("about_update")`
     /// 也跟着变成英文(验证 330 处普通调用点共享同一当前界面语言)。
+    /// 用 `about_update`(「获取更新」/"Check for Updates") 而不是
+    /// `about_feedback_email`, 因为后者只是图标按钮的悬停说明, 不会画成
+    /// 文字节点。界面语言的恢复放在 `catch_unwind` 里, 断言失败时也会
+    /// 执行, 避免污染同线程后续测试。
     #[test]
     fn switching_ui_locale_to_en_changes_plain_resolve_string_calls() {
         let (mut app, _a, _b) = two_tables_app();
@@ -14838,21 +14842,24 @@ mod holiday_route_wiring {
 
         app.repo.prefs_mut().set_language("en");
         sleepy_app::render::strings::set_ui_locale(&app.repo.prefs().get_language());
-        let en_label =
-            sleepy_app::render::strings::resolve_string_locale("about_feedback_email", "en");
-        assert_eq!(en_label, "Email");
+        let en_label = sleepy_app::render::strings::resolve_string_locale("about_update", "en");
+        let zh_label = sleepy_app::render::strings::resolve_string_locale("about_update", "zh-CN");
+        assert_eq!(en_label, "Check for Updates");
 
-        let about_texts = subpage_texts(&ctx, &mut app, Subpage::Mine(MineRoute::About));
-        assert!(
-            about_texts.iter().any(|t| t == &en_label),
-            "切到英文后「关于」页普通 resolve_string 调用也应出英文; 实得 {about_texts:?}"
-        );
-        assert!(
-            !about_texts.iter().any(|t| t == "邮件反馈"),
-            "切到英文后不应再画出简体中文文案; 实得 {about_texts:?}"
-        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let about_texts = subpage_texts(&ctx, &mut app, Subpage::Mine(MineRoute::About));
+            assert!(
+                about_texts.iter().any(|t| t == &en_label),
+                "切到英文后「关于」页普通 resolve_string 调用也应出英文; 实得 {about_texts:?}"
+            );
+            assert!(
+                !about_texts.iter().any(|t| t == &zh_label),
+                "切到英文后不应再画出简体中文文案; 实得 {about_texts:?}"
+            );
+        }));
 
         sleepy_app::render::strings::set_ui_locale("zh-CN");
+        result.unwrap();
     }
 
     /// 步骤 4 之二: 在非当前课表(乙=b)上打开 `TableHoliday`, 展开调休映射卡
