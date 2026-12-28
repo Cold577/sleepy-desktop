@@ -1262,23 +1262,18 @@ impl ShellApp {
                                 scheme.on_surface,
                             );
                             let outlined_label = resolve_string("edit_table_name");
-                            crate::render::outlined_text_field::outlined_text_field(
+                            let taken_text = resolve_string("period_table_name_taken");
+                            sleepy_app::render::filled_text_field::filled_text_field(
                                 ui,
                                 scheme,
                                 &mut dialog.name,
-                                crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                sleepy_app::render::filled_text_field::FilledTextFieldOptions {
                                     label: Some(&outlined_label),
+                                    error: taken,
+                                    supporting_text: if taken { Some(&taken_text) } else { None },
                                     ..Default::default()
                                 },
                             );
-                            if taken {
-                                styled_label(
-                                    ui,
-                                    &resolve_string("period_table_name_taken"),
-                                    TypeToken::BodySmall,
-                                    scheme.error,
-                                );
-                            }
                             ui.horizontal(|ui| {
                                 // confirmEnabled = name 非空白 && !nameTaken(:43)。
                                 let enabled =
@@ -1601,11 +1596,11 @@ impl ShellApp {
                                     ui.spacing_mut().item_spacing.y = 12.0;
                                     // :216-224 serverUrl 单行。
                                     let outlined_label = resolve_string("webdav_server_url");
-                                    crate::render::outlined_text_field::outlined_text_field(
+                                    sleepy_app::render::filled_text_field::filled_text_field(
                                         ui,
                                         scheme,
                                         &mut host.dialog.server_url,
-                                        crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                        sleepy_app::render::filled_text_field::FilledTextFieldOptions {
                                             label: Some(&outlined_label),
                                             enabled: !busy,
                                             ..Default::default()
@@ -1613,65 +1608,65 @@ impl ShellApp {
                                     );
                                     // :226-235 directory + supportingText。
                                     let outlined_label = resolve_string("webdav_directory");
-                                    crate::render::outlined_text_field::outlined_text_field(
+                                    let directory_hint = resolve_string("webdav_directory_hint");
+                                    sleepy_app::render::filled_text_field::filled_text_field(
                                         ui,
                                         scheme,
                                         &mut host.dialog.directory,
-                                        crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                        sleepy_app::render::filled_text_field::FilledTextFieldOptions {
                                             label: Some(&outlined_label),
                                             enabled: !busy,
+                                            supporting_text: Some(&directory_hint),
                                             ..Default::default()
                                         },
-                                    );
-                                    styled_label(
-                                        ui,
-                                        &resolve_string("webdav_directory_hint"),
-                                        TypeToken::BodySmall,
-                                        scheme.on_surface_variant,
                                     );
                                     // :236-245 username。
                                     let outlined_label = resolve_string("webdav_username");
-                                    crate::render::outlined_text_field::outlined_text_field(
+                                    sleepy_app::render::filled_text_field::filled_text_field(
                                         ui,
                                         scheme,
                                         &mut host.dialog.username,
-                                        crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                        sleepy_app::render::filled_text_field::FilledTextFieldOptions {
                                             label: Some(&outlined_label),
                                             enabled: !busy,
                                             ..Default::default()
                                         },
                                     );
-                                    // :246-285 password + supportingText + 可见切换。
-                                    ui.horizontal(|ui| {
-                                        let outlined_label = resolve_string("webdav_password");
-                                        crate::render::outlined_text_field::outlined_text_field(
-                                            ui,
-                                            scheme,
-                                            &mut host.dialog.password,
-                                            crate::render::outlined_text_field::OutlinedTextFieldOptions {
-                                                label: Some(&outlined_label),
-                                                enabled: !busy,
-                                                password: !host.dialog.password_visible,
-                                                ..Default::default()
-                                            },
-                                        );
-                                        // :264-284 trailingIcon: 可见性切换(contentDescription
-                                        // webdav_password_show/hide, 桌面按钮文本承载)。
-                                        let toggle_label = if host.dialog.password_visible {
-                                            resolve_string("webdav_password_hide")
-                                        } else {
-                                            resolve_string("webdav_password_show")
-                                        };
-                                        if ui.button(toggle_label).clicked() {
-                                            picked = Picked::ToggleVisibility;
-                                        }
-                                    });
-                                    styled_label(
+                                    // :246-285 password + supportingText + 可见切换(trailingIcon
+                                    // 内置于组件,对照 Icons.Outlined.Visibility/VisibilityOff,
+                                    // contentDescription webdav_password_show/hide)。
+                                    let outlined_label = resolve_string("webdav_password");
+                                    let toggle_label = if host.dialog.password_visible {
+                                        resolve_string("webdav_password_hide")
+                                    } else {
+                                        resolve_string("webdav_password_show")
+                                    };
+                                    let visibility_icon = if host.dialog.password_visible {
+                                        &sleepy_app::render::icons::VISIBILITY_OFF_OUTLINED
+                                    } else {
+                                        &sleepy_app::render::icons::VISIBILITY_OUTLINED
+                                    };
+                                    let password_field = sleepy_app::render::filled_text_field::filled_text_field(
                                         ui,
-                                        &hint,
-                                        TypeToken::BodySmall,
-                                        scheme.on_surface_variant,
+                                        scheme,
+                                        &mut host.dialog.password,
+                                        sleepy_app::render::filled_text_field::FilledTextFieldOptions {
+                                            label: Some(&outlined_label),
+                                            enabled: !busy,
+                                            password: !host.dialog.password_visible,
+                                            supporting_text: Some(&hint),
+                                            trailing_icon: Some(
+                                                sleepy_app::render::filled_text_field::TrailingIcon {
+                                                    icon: visibility_icon,
+                                                    description: Some(&toggle_label),
+                                                },
+                                            ),
+                                            ..Default::default()
+                                        },
                                     );
+                                    if password_field.trailing_icon_clicked {
+                                        picked = Picked::ToggleVisibility;
+                                    }
                                     // :286-295 隐私/建目录告示。
                                     styled_label(
                                         ui,
@@ -4252,23 +4247,18 @@ impl ShellApp {
                                 scheme.on_surface_variant,
                             );
                             let outlined_label = resolve_string("period_table_name_label");
-                            crate::render::outlined_text_field::outlined_text_field(
+                            let taken_text = resolve_string("period_table_name_taken");
+                            sleepy_app::render::filled_text_field::filled_text_field(
                                 ui,
                                 scheme,
                                 &mut self.pure_period_name,
-                                crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                sleepy_app::render::filled_text_field::FilledTextFieldOptions {
                                     label: Some(&outlined_label),
+                                    error: taken,
+                                    supporting_text: if taken { Some(&taken_text) } else { None },
                                     ..Default::default()
                                 },
                             );
-                            if taken {
-                                styled_label(
-                                    ui,
-                                    &resolve_string("period_table_name_taken"),
-                                    TypeToken::BodySmall,
-                                    scheme.error,
-                                );
-                            }
                             ui.horizontal(|ui| {
                                 if ui
                                     .add_enabled(
@@ -4374,21 +4364,21 @@ impl ShellApp {
                                 scheme.on_surface_variant,
                             );
                             let outlined_label = resolve_string("import_table_name");
-                            crate::render::outlined_text_field::outlined_text_field(
+                            sleepy_app::render::filled_text_field::filled_text_field(
                                 ui,
                                 scheme,
                                 &mut self.confirmed_table_name,
-                                crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                sleepy_app::render::filled_text_field::FilledTextFieldOptions {
                                     label: Some(&outlined_label),
                                     ..Default::default()
                                 },
                             );
                             let outlined_label = resolve_string("import_week_start");
-                            crate::render::outlined_text_field::outlined_text_field(
+                            sleepy_app::render::filled_text_field::filled_text_field(
                                 ui,
                                 scheme,
                                 &mut self.confirmed_start_date,
-                                crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                sleepy_app::render::filled_text_field::FilledTextFieldOptions {
                                     label: Some(&outlined_label),
                                     ..Default::default()
                                 },
@@ -4410,22 +4400,22 @@ impl ShellApp {
                                                 ),
                                             );
                                             let start_label = resolve_string("start_label");
-                                            crate::render::outlined_text_field::outlined_text_field(
+                                            sleepy_app::render::filled_text_field::filled_text_field(
                                                 ui,
                                                 scheme,
                                                 &mut row.start,
-                                                crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                                sleepy_app::render::filled_text_field::FilledTextFieldOptions {
                                                     label: Some(&start_label),
                                                     width: Some(96.0),
                                                     ..Default::default()
                                                 },
                                             );
                                             let end_label = resolve_string("end_label");
-                                            crate::render::outlined_text_field::outlined_text_field(
+                                            sleepy_app::render::filled_text_field::filled_text_field(
                                                 ui,
                                                 scheme,
                                                 &mut row.end,
-                                                crate::render::outlined_text_field::OutlinedTextFieldOptions {
+                                                sleepy_app::render::filled_text_field::FilledTextFieldOptions {
                                                     label: Some(&end_label),
                                                     width: Some(96.0),
                                                     ..Default::default()

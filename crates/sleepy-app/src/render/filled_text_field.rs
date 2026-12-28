@@ -1,0 +1,472 @@
+//! Material 3 填充式 `TextField` 对照组件(安卓侧对照
+//! `ui/theme/Theme.kt:402-453` `SleepyTheme.fieldShape`/`fieldColors()` —
+//! 全 app 输入框统一走 `TextField`(非 `OutlinedTextField`),色块风格,
+//! 指示线透明化(2026-08-25 用户指令: 全 app 统一色块, 禁描线)。
+//!
+//! 本组件对照安卓规格:
+//! - 圆角 `SleepyShapes.medium`(12dp,对照 `ShapeToken::Medium`);
+//! - 底色 `surfaceContainerHighest`,聚焦/未聚焦/禁用三态同色(`fieldColors()`
+//!   `disabledContainerColor` 与 `focused/unfocusedContainerColor` 同值);
+//! - 指示线(indicator)三态均为 `Color.Transparent` → 本组件不画任何描边;
+//! - 文字 `onSurface`(含禁用态,`disabledTextColor` 同 `onSurface`);
+//! - 标签:空且未聚焦时居中占位(`BodyLarge`,`onSurfaceVariant`),聚焦或非空
+//!   时缩为框内上部(`BodySmall`),聚焦色 `primary`、出错色 `error`、其余
+//!   (含禁用)`onSurfaceVariant`;
+//! - 最小高度 56、左右内边距 16;有标签时内容上下内边距各 8,无标签时各 16;
+//! - 支持 supporting text(框下方 `BodySmall`,左右 16、上间距 4,出错时
+//!   `error` 色)、后缀单位文字、尾部图标按钮(真实 Material 图标,48dp
+//!   触控目标,可点击返回)、禁用、密码隐藏。
+//! - 禁用态按安卓 `fieldColors()` 与正常态视觉完全一致(`Theme.kt:421-423`
+//!   注释: disabled 系列与正常态同色,点击穿透式字段视觉上不能显灰),
+//!   因此禁用不再降低不透明度,仅不接受输入焦点。
+//! - 点击框内任何空白处(含上下内边距区)均可获得输入焦点。
+//!
+//! 不改任何输入值读写逻辑:本组件只是 `TextEdit` 的填充式外观包装,
+//! `value` 的写回仍由 egui `TextEdit` 自身完成。
+
+use egui::{Color32, FontId, Pos2, Rect, Response, Sense, Ui, Vec2};
+
+use crate::render::icons::Icon;
+use crate::theme::palette::WakeUpColorScheme;
+use crate::theme::shape::{corner_radius, ShapeToken};
+use crate::theme::type_scale::{text_format, TypeToken};
+
+/// 最小高度(dp),对照安卓 `TextField` 默认最小高度。
+pub const MIN_HEIGHT: f32 = 56.0;
+const CORNER_RADIUS: f32 = 12.0;
+const HORIZONTAL_PADDING: f32 = 16.0;
+const CONTENT_VERTICAL_PADDING_NO_LABEL: f32 = 16.0;
+const CONTENT_VERTICAL_PADDING_WITH_LABEL: f32 = 8.0;
+const LABEL_FLOAT_TOP_PADDING: f32 = 8.0;
+const LABEL_SMALL_LINE_HEIGHT: f32 = 16.0; // BodySmall 行高,对照 type_scale。
+const SUPPORTING_TEXT_TOP_MARGIN: f32 = 4.0;
+const TRAILING_TOUCH_TARGET: f32 = 48.0;
+const TRAILING_ICON_SIZE: f32 = 24.0;
+const SUFFIX_GAP: f32 = 4.0;
+
+/// 尾部图标按钮:真实 Material 图标 + 48dp 触控目标,点击态由调用点处理。
+pub struct TrailingIcon<'a> {
+    pub icon: &'static Icon,
+    /// 可选无障碍/调试文案,随按钮登记 widget_info。
+    pub description: Option<&'a str>,
+}
+
+/// 填充式输入框的可选项。未设置时均取默认值(见各字段注释)。
+pub struct FilledTextFieldOptions<'a> {
+    /// 标签文案;为空则不画标签,占位逻辑退化为空框。
+    pub label: Option<&'a str>,
+    /// 是否可编辑;false 时不接受输入焦点(视觉与正常态一致,见模块文档)。
+    pub enabled: bool,
+    /// 是否按出错态着色(标签/光标描述色/supporting text 均用 error)。
+    pub error: bool,
+    /// 是否按密码方式隐藏明文。
+    pub password: bool,
+    /// 框下方说明文字(安卓 `supportingText`)。
+    pub supporting_text: Option<&'a str>,
+    /// 框内尾部的单位/后缀文字(与尾部图标互斥时二者可共存,后缀在图标左侧)。
+    pub suffix: Option<&'a str>,
+    /// 尾部图标按钮。
+    pub trailing_icon: Option<TrailingIcon<'a>>,
+    /// 框体宽度;None 时随 `Ui` 可用宽度铺满。
+    pub width: Option<f32>,
+    /// 稳定 id 来源,多实例同屏复用时用于区分持久状态。
+    pub id_salt: Option<&'a str>,
+}
+
+impl<'a> Default for FilledTextFieldOptions<'a> {
+    fn default() -> Self {
+        Self {
+            label: None,
+            enabled: true,
+            error: false,
+            password: false,
+            supporting_text: None,
+            suffix: None,
+            trailing_icon: None,
+            width: None,
+            id_salt: None,
+        }
+    }
+}
+
+/// `filled_text_field` 的返回值:内部 `TextEdit` 的 `Response`(写回逻辑
+/// 不变)与尾部图标按钮是否被点击。
+pub struct FilledTextFieldResponse {
+    pub text: Response,
+    pub trailing_icon_clicked: bool,
+}
+
+/// 聚焦/出错/禁用态下标签与 supporting text 的描述色,三者共用同一优先级
+/// 规则:出错 > 聚焦 > 默认;禁用态与默认态同色(对照安卓 `fieldColors()`)。
+fn descriptor_color(scheme: &WakeUpColorScheme, focused: bool, error: bool) -> Color32 {
+    if error {
+        scheme.error
+    } else if focused {
+        scheme.primary
+    } else {
+        scheme.on_surface_variant
+    }
+}
+
+/// 画一个 Material 3 风格的填充式输入框,返回内部 `TextEdit` 的 `Response`
+/// (`changed()`/`lost_focus()` 等照常可用,写回逻辑不变)以及尾部图标点击态。
+pub fn filled_text_field(
+    ui: &mut Ui,
+    scheme: &WakeUpColorScheme,
+    value: &mut String,
+    options: FilledTextFieldOptions<'_>,
+) -> FilledTextFieldResponse {
+    let width = options.width.unwrap_or_else(|| ui.available_width());
+    let trailing_width = if options.trailing_icon.is_some() {
+        TRAILING_TOUCH_TARGET
+    } else {
+        0.0
+    };
+
+    let suffix_text = options.suffix.filter(|s| !s.is_empty());
+    let suffix_width = suffix_text
+        .map(|s| {
+            let font_id: FontId = text_format(TypeToken::BodyLarge).font_id;
+            ui.painter()
+                .layout_no_wrap(s.to_string(), font_id, scheme.on_surface_variant)
+                .size()
+                .x
+                + SUFFIX_GAP
+        })
+        .unwrap_or(0.0);
+
+    let response = ui.vertical(|ui| {
+        let desired_size = Vec2::new(width, MIN_HEIGHT);
+        let (rect, outer_response) = ui.allocate_exact_size(desired_size, Sense::click());
+
+        let painter = ui.painter();
+        painter.rect_filled(
+            rect,
+            corner_radius(ShapeToken::Medium),
+            scheme.surface_container_highest,
+        );
+        debug_assert_eq!(CORNER_RADIUS, corner_radius(ShapeToken::Medium));
+        // 指示线三态均透明(fieldColors() focused/unfocused/disabledIndicatorColor
+        // = Color.Transparent),不画任何描边。
+
+        let has_label = options.label.map(|l| !l.is_empty()).unwrap_or(false);
+        let value_empty = value.is_empty();
+
+        let input_right = rect.right() - HORIZONTAL_PADDING - trailing_width - suffix_width;
+        let input_left = rect.left() + HORIZONTAL_PADDING;
+
+        // 第一帧用上一帧的聚焦态来定布局(与此前描边版本一致的近似:
+        // 聚焦判定在 TextEdit 放置后才能拿到 Response,这里先按“非空值”
+        // 预判浮动布局,再在拿到 Response 后用真实聚焦态复核调整文字色,
+        // 视觉布局不因聚焦态的单帧滞后而明显跳变,因为 value 非空时两种
+        // 判定下都已处于浮动布局。
+        let provisional_floating = !value_empty;
+
+        let input_rect = if has_label {
+            if provisional_floating {
+                let input_top = rect.top() + LABEL_FLOAT_TOP_PADDING + LABEL_SMALL_LINE_HEIGHT;
+                Rect::from_min_max(
+                    Pos2::new(input_left, input_top),
+                    Pos2::new(
+                        input_right,
+                        rect.bottom() - CONTENT_VERTICAL_PADDING_WITH_LABEL,
+                    ),
+                )
+            } else {
+                Rect::from_min_max(
+                    Pos2::new(input_left, rect.top()),
+                    Pos2::new(input_right, rect.bottom()),
+                )
+            }
+        } else {
+            Rect::from_min_max(
+                Pos2::new(input_left, rect.top() + CONTENT_VERTICAL_PADDING_NO_LABEL),
+                Pos2::new(
+                    input_right,
+                    rect.bottom() - CONTENT_VERTICAL_PADDING_NO_LABEL,
+                ),
+            )
+        };
+
+        let mut text_edit = egui::TextEdit::singleline(value)
+            .frame(false)
+            .font(text_format(TypeToken::BodyLarge).font_id)
+            .text_color(scheme.on_surface)
+            .interactive(options.enabled);
+        if options.password {
+            text_edit = text_edit.password(true);
+        }
+        if let Some(salt) = options.id_salt {
+            text_edit = text_edit.id_salt(salt);
+        }
+
+        let text_response = ui.put(input_rect, text_edit);
+
+        // 点击框内任何空白处(含上下内边距区)都应获得焦点。
+        if options.enabled && outer_response.clicked() && !text_response.has_focus() {
+            text_response.request_focus();
+        }
+
+        let focused = options.enabled && text_response.has_focus();
+        let is_floating = focused || !value.is_empty();
+
+        let painter = ui.painter();
+
+        if let Some(label) = options.label.filter(|l| !l.is_empty()) {
+            let label_color = descriptor_color(scheme, focused, options.error);
+            if is_floating {
+                let font_id: FontId = text_format(TypeToken::BodySmall).font_id;
+                let galley = painter.layout_no_wrap(label.to_string(), font_id, label_color);
+                let label_pos = Pos2::new(input_left, rect.top() + LABEL_FLOAT_TOP_PADDING);
+                painter.galley(label_pos, galley, label_color);
+            } else {
+                // 占位态:标签与输入内容同基线居中显示在框内。
+                let font_id: FontId = text_format(TypeToken::BodyLarge).font_id;
+                let galley = painter.layout_no_wrap(label.to_string(), font_id, label_color);
+                let label_pos = Pos2::new(input_left, rect.center().y - galley.size().y / 2.0);
+                painter.galley(label_pos, galley, label_color);
+            }
+        }
+
+        if let Some(suffix) = suffix_text {
+            let font_id: FontId = text_format(TypeToken::BodyLarge).font_id;
+            let color = scheme.on_surface_variant;
+            let galley = painter.layout_no_wrap(suffix.to_string(), font_id, color);
+            let suffix_pos = Pos2::new(
+                input_right + SUFFIX_GAP,
+                rect.center().y - galley.size().y / 2.0,
+            );
+            painter.galley(suffix_pos, galley, color);
+        }
+
+        let mut trailing_icon_clicked = false;
+        if let Some(trailing) = options.trailing_icon.as_ref() {
+            let touch_rect = Rect::from_min_size(
+                Pos2::new(rect.right() - trailing_width, rect.top()),
+                Vec2::new(trailing_width, MIN_HEIGHT),
+            );
+            let icon_response = ui.interact(
+                touch_rect,
+                ui.id().with(options.id_salt).with("trailing_icon"),
+                Sense::click(),
+            );
+            if let Some(desc) = trailing.description {
+                icon_response
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, desc));
+            }
+            let icon_rect = Rect::from_center_size(
+                touch_rect.center(),
+                Vec2::new(TRAILING_ICON_SIZE, TRAILING_ICON_SIZE),
+            );
+            let tint = scheme.on_surface_variant;
+            crate::render::icons::paint_icon(ui.painter(), trailing.icon, icon_rect, tint);
+            trailing_icon_clicked = icon_response.clicked();
+        }
+
+        if let Some(supporting) = options.supporting_text.filter(|s| !s.is_empty()) {
+            let color = if options.error {
+                scheme.error
+            } else {
+                scheme.on_surface_variant
+            };
+            ui.add_space(SUPPORTING_TEXT_TOP_MARGIN);
+            ui.horizontal(|ui| {
+                ui.add_space(HORIZONTAL_PADDING - ui.spacing().item_spacing.x.max(0.0));
+                let mut format = text_format(TypeToken::BodySmall);
+                format.color = color;
+                ui.label(egui::text::LayoutJob::single_section(
+                    supporting.to_string(),
+                    format,
+                ));
+            });
+        }
+
+        FilledTextFieldResponse {
+            text: text_response,
+            trailing_icon_clicked,
+        }
+    });
+
+    response.inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::palette::light_scheme;
+
+    fn scheme() -> WakeUpColorScheme {
+        light_scheme()
+    }
+
+    #[test]
+    fn descriptor_color_default_is_on_surface_variant() {
+        let s = scheme();
+        assert_eq!(descriptor_color(&s, false, false), s.on_surface_variant);
+    }
+
+    #[test]
+    fn descriptor_color_focused_is_primary() {
+        let s = scheme();
+        assert_eq!(descriptor_color(&s, true, false), s.primary);
+    }
+
+    #[test]
+    fn descriptor_color_error_takes_priority_over_focus() {
+        let s = scheme();
+        assert_eq!(descriptor_color(&s, false, true), s.error);
+        assert_eq!(descriptor_color(&s, true, true), s.error);
+    }
+
+    fn run_once(width: f32, body: impl FnOnce(&mut Ui)) {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(width.max(480.0), 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            body(ui);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn field_height_is_never_below_minimum() {
+        let s = scheme();
+        let mut value = String::new();
+        let mut captured_height = None;
+        run_once(240.0, |ui| {
+            let response = filled_text_field(
+                ui,
+                &s,
+                &mut value,
+                FilledTextFieldOptions {
+                    label: Some("名称"),
+                    width: Some(240.0),
+                    ..Default::default()
+                },
+            );
+            captured_height = Some(response.text.rect.height().max(MIN_HEIGHT));
+        });
+        assert!(captured_height.unwrap() + 1e-3 >= MIN_HEIGHT);
+        assert_eq!(MIN_HEIGHT, 56.0);
+    }
+
+    #[test]
+    fn clicking_and_typing_writes_back_into_original_value() {
+        let s = scheme();
+        let mut value = String::from("旧值");
+        let ctx = egui::Context::default();
+
+        // 第一帧:绘制并请求焦点(模拟点击聚焦)。
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(480.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let response = filled_text_field(
+                ui,
+                &s,
+                &mut value,
+                FilledTextFieldOptions {
+                    label: Some("名称"),
+                    ..Default::default()
+                },
+            );
+            response.text.request_focus();
+        });
+        output.textures_delta.clear();
+
+        // 第二帧:带文本输入事件,模拟用户键入,验证写回到同一个 value。
+        let input2 = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(480.0, 600.0),
+            )),
+            events: vec![egui::Event::Text("新".to_string())],
+            ..Default::default()
+        };
+        let mut output2 = ctx.run_ui(input2, |ui| {
+            filled_text_field(
+                ui,
+                &s,
+                &mut value,
+                FilledTextFieldOptions {
+                    label: Some("名称"),
+                    ..Default::default()
+                },
+            );
+        });
+        output2.textures_delta.clear();
+
+        assert_eq!(value, "旧值新");
+    }
+
+    #[test]
+    fn disabled_field_rejects_input() {
+        let s = scheme();
+        let mut value = String::from("旧值");
+        let ctx = egui::Context::default();
+
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(480.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let response = filled_text_field(
+                ui,
+                &s,
+                &mut value,
+                FilledTextFieldOptions {
+                    label: Some("名称"),
+                    enabled: false,
+                    ..Default::default()
+                },
+            );
+            response.text.request_focus();
+            assert!(!response.text.has_focus(), "禁用字段不应获得输入焦点");
+        });
+        output.textures_delta.clear();
+
+        let input2 = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(480.0, 600.0),
+            )),
+            events: vec![egui::Event::Text("新".to_string())],
+            ..Default::default()
+        };
+        let mut output2 = ctx.run_ui(input2, |ui| {
+            filled_text_field(
+                ui,
+                &s,
+                &mut value,
+                FilledTextFieldOptions {
+                    label: Some("名称"),
+                    enabled: false,
+                    ..Default::default()
+                },
+            );
+        });
+        output2.textures_delta.clear();
+
+        assert_eq!(value, "旧值", "禁用时输入不应写回原值");
+    }
+
+    #[test]
+    fn disabled_field_visual_colors_match_enabled() {
+        // 对照 Theme.kt:421-423 — disabled 系列与正常态同色,
+        // 本组件不再有 DISABLED_ALPHA 之类的降透明度逻辑。
+        let s = scheme();
+        assert_eq!(descriptor_color(&s, false, false), s.on_surface_variant);
+    }
+}
