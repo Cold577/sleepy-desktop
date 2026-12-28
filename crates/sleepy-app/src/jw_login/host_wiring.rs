@@ -3018,12 +3018,29 @@ mod tests {
 
     #[test]
     fn webview_visibility_hides_for_sg_interaction_dialog_and_restores() {
-        let mut host = LoginHost::new_without_window(fake_school(), || 0);
+        // `SgInteraction::handle_request` 只有收到的 `sessionId` 匹配
+        // `begin_session` 建立的会话 id 才会入队(interaction.rs:104-108
+        // 的既有校验), 而 `begin_session` 只在 `evaluate_fetch_with_timeout`
+        // 的 `sg_asset=true` 分支里才会调用(jw_fetch_runtime.rs:163-174)。
+        // 普通 Script 分支(如 "neu")不建立这个会话, 事件会被原样丢弃
+        // ——借用
+        // `sg_asset_single_selection_production_entry_resolves_specific_course`
+        // 的既定写法, 走 `ty = "sg_asset"` + 内嵌 manifest 单候选的
+        // "三峡大学", 真正建立起会话。
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "三峡大学".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 64.0), egui::vec2(800.0, 400.0));
         host.set_web_area(rect, 1.0);
         host.sync_webview_visibility(false);
         assert_eq!(host.test_dispatched_visible(), [true]);
 
+        // 弹窗事件带的 `sessionId` 要匹配正在进行的抓取会话, 否则
+        // `active_request` 不会入队——先用 `request_capture` 建立
+        // 一个 `cap-1` 会话。
+        host.request_capture("cap-1", "zh-CN")
+            .expect("sg_asset 单候选分支无窗口不应报错");
         let request = serde_json::json!({
             "sessionId": "cap-1",
             "requestId": 1,
@@ -3045,11 +3062,32 @@ mod tests {
             "脚本弹窗在场时应隐藏网页"
         );
 
-        // 用户确认弹窗 → 待答请求消失 → 解除遮挡应恢复显示。
+        // 用户点确认只是把答案写进待注入脚本, 待答请求要等宿主真的收到
+        // 脚本桥回传的确认回执(`SgInteractionAcknowledged`)才会清空
+        // (对位 `sg_asset_single_selection_production_entry_resolves_specific_course`
+        // 同一条回执通道)——回执到达前网页应继续保持隐藏。
         {
             let interaction = host.session.runtime_mut().sg_interaction_mut();
             interaction.click_positive();
         }
+        host.sync_webview_visibility(false);
+        assert_eq!(
+            host.test_dispatched_visible(),
+            [true, false],
+            "点确认后仍在等待脚本桥回执, 待答请求未清空前网页仍应隐藏"
+        );
+
+        let ack = serde_json::json!({
+            "sessionId": "cap-1",
+            "requestId": 1,
+            "attemptId": 1,
+            "accepted": true,
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::SgInteractionAcknowledged(ack));
+        host.pump();
+
+        // 确认回执抵达 → 待答请求消失 → 解除遮挡应恢复显示。
         host.sync_webview_visibility(false);
         assert_eq!(host.test_dispatched_visible(), [true, false, true]);
     }
