@@ -1144,7 +1144,7 @@ fn click_course_text_with_can_save(
     let scheme = light_scheme();
     let base = base_input();
     let paint = |input: RawInput, ed: &mut CourseEditor, actions: &mut Vec<CourseEditAction>| {
-        let out = c.run_ui(input, |ui| {
+        c.run_ui(input, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -1160,8 +1160,7 @@ fn click_course_text_with_can_save(
                         false,
                     );
                 });
-        });
-        out
+        })
     };
     let mut discard = Vec::new();
     let mut warm = paint(base.clone(), ed, &mut discard);
