@@ -5107,14 +5107,19 @@ impl ShellApp {
     /// File 入口行点击(ImportSheet.kt:512-520 onClick): 后台线程打开选择
     /// 窗口(真实弹窗/测试假现由 `import_file_picker` 决定), 结果走 mpsc
     /// 回帧泵; 重复点击(已有未完成选择)直接忽略, 不重开第二个窗口。
-    pub(crate) fn open_import_file_picker(&mut self) {
+    /// 线程发完结果后调用 `ctx.request_repaint()`
+    /// 唤醒界面(否则 egui 在无输入事件时不会主动再画下一帧, 选择完成后
+    /// 会停在加载态直到用户移动鼠标)。
+    pub(crate) fn open_import_file_picker(&mut self, ctx: &egui::Context) {
         if self.import_file_pick_rx.is_some() {
             return;
         }
         let picker = self.import_file_picker.clone();
         let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(picker.pick_file());
+            ctx.request_repaint();
         });
         self.import_file_pick_rx = Some(rx);
         if let Some(state) = self.import_state.as_mut() {
@@ -12109,7 +12114,7 @@ mod host_import_preview_wiring {
         std::fs::write(&path, NEW_TABLE_JSON).unwrap();
         app.import_file_picker =
             std::sync::Arc::new(FakeFilePicker(std::sync::Mutex::new(Some(path.clone()))));
-        app.open_import_file_picker();
+        app.open_import_file_picker(&egui::Context::default());
         assert!(
             app.import_state
                 .as_ref()
@@ -12129,7 +12134,7 @@ mod host_import_preview_wiring {
         let mut app = import_app();
         app.push_import_entry(false);
         app.import_file_picker = std::sync::Arc::new(FakeFilePicker(std::sync::Mutex::new(None)));
-        app.open_import_file_picker();
+        app.open_import_file_picker(&egui::Context::default());
         drain_file_pick_until_done(&mut app);
         assert!(app.import_file_pick_rx.is_none());
         assert!(
@@ -12143,7 +12148,7 @@ mod host_import_preview_wiring {
         );
         assert!(app.import_preview.is_none(), "取消不产生预览, 也不报错");
         assert!(app.import_state.as_ref().unwrap().error_message().is_none());
-        app.open_import_file_picker();
+        app.open_import_file_picker(&egui::Context::default());
         assert!(
             app.import_file_pick_rx.is_some(),
             "取消后应能再次点击打开选择窗口"
@@ -12162,7 +12167,7 @@ mod host_import_preview_wiring {
         let _ = std::fs::remove_file(&missing);
         app.import_file_picker =
             std::sync::Arc::new(FakeFilePicker(std::sync::Mutex::new(Some(missing))));
-        app.open_import_file_picker();
+        app.open_import_file_picker(&egui::Context::default());
         drain_file_pick_until_done(&mut app);
         let err = app
             .import_state
@@ -12175,6 +12180,46 @@ mod host_import_preview_wiring {
             "应走 read_failed 文案: {err}"
         );
         assert!(app.import_preview.is_none());
+    }
+
+    /// 选择窗口后台线程发完结果后应调用 `ctx.request_repaint()`
+    /// 唤醒界面(否则 egui 在无输入事件时不会主动再画下一帧, 选择完成后
+    /// 会停在加载态直到用户移动鼠标)。选中/取消两种收尾都应触发。
+    #[test]
+    fn file_row_pick_result_requests_repaint() {
+        let mut app = import_app();
+        app.push_import_entry(false);
+        let path = std::env::temp_dir().join(format!(
+            "sleepy_import_test_repaint_{}_{}.json",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::write(&path, NEW_TABLE_JSON).unwrap();
+        app.import_file_picker =
+            std::sync::Arc::new(FakeFilePicker(std::sync::Mutex::new(Some(path.clone()))));
+        let ctx = egui::Context::default();
+        let repainted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = repainted.clone();
+        ctx.set_request_repaint_callback(move |_info| {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        app.open_import_file_picker(&ctx);
+        drain_file_pick_until_done(&mut app);
+        assert!(
+            repainted.load(std::sync::atomic::Ordering::SeqCst),
+            "选中文件后应请求重绘"
+        );
+        let _ = std::fs::remove_file(&path);
+
+        app.push_import_entry(false);
+        app.import_file_picker = std::sync::Arc::new(FakeFilePicker(std::sync::Mutex::new(None)));
+        repainted.store(false, std::sync::atomic::Ordering::SeqCst);
+        app.open_import_file_picker(&ctx);
+        drain_file_pick_until_done(&mut app);
+        assert!(
+            repainted.load(std::sync::atomic::Ordering::SeqCst),
+            "取消选择后也应请求重绘"
+        );
     }
 
     #[test]

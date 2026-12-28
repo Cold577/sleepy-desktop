@@ -104,7 +104,7 @@ pub(crate) fn paint_import_entry(
             sleepy_app::screens::import::entry::EntryKind::File,
         ))
     {
-        app.open_import_file_picker();
+        app.open_import_file_picker(ui.ctx());
     }
     // app-closeout 义务 8c(续): AiPrompt 行(ImportSheet.kt:484-497,1090-1094)
     // 消费 —— 把 AI 转换提示词写入系统剪贴板, 复用既有 import_toast 短条
