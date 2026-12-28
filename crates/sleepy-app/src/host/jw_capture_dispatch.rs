@@ -1,0 +1,152 @@
+//! 教务抓取触发接线: 把 `sleepy_jw::jw_capture_router::route` 的判定结果
+//! 映射到桌面已落地的脚本模板, 决定该走 `JwFetchRuntime::evaluate_fetch_with_timeout`
+//! 还是落回既有 Frame 抓取(T7 DFS, `jw_login::shell::request_frame_capture`)。
+//!
+//! 对应总台账 jw-router-wire 批次, 补 `jw_capture_router.rs` 模块头注记的
+//! 主程序接线缺口: 触发抓取的调用点先取 school.ty/当前 WebView 地址/
+//! school.enable_fetch/school.url 传入 `route()`, 按返回路由取脚本模板。
+//!
+//! 桌面当前只有两个与会话态无关、可直接 evaluate 的静态脚本模板:
+//! `JwChaoxingShareCapture.FETCH_JS`(分享链接)与 `NEU_FETCH_JS`(东北大学
+//! 新版金智)。其余协议分支(wisedu/seu/nuit/kust/yethan/cqu/cf_new/whut/
+//! chaoxing/boya_pp/qz_app/bjtu/classic_eams/eams5/zf_new 等)桌面尚无脚本
+//! 模板。sg_asset 分支安卓侧另依赖候选适配器/已选适配器/文档是否已用过
+//! 三项会话态(jw_capture_router.rs 模块头已记的已知缺口, 拾光适配器的
+//! 二次选择与刷新提示不在本批), 同样不得编造脚本。以上分支一律按安卓
+//! "该分支不可用"同等地落到既有 Frame 抓取路径, 不产生比安卓多的行为。
+
+use sleepy_jw::jw_capture_router::CaptureRoute;
+
+/// 桌面已落地、与会话态无关的静态抓取脚本模板(纯函数, 对位安卓
+/// onCapturePage 判定链里能直接 `evaluateFetchWithTimeout(wv, 常量)` 的
+/// 两个分支)。`None` = 桌面尚无对应脚本, 调用方须落回既有 Frame 抓取。
+pub fn script_template_for_route(route: CaptureRoute) -> Option<&'static str> {
+    match route {
+        CaptureRoute::ChaoxingShare => Some(sleepy_jw::parsers::chaoxing_share::FETCH_JS),
+        CaptureRoute::Neu => Some(sleepy_jw::draft::NEU_FETCH_JS),
+        _ => None,
+    }
+}
+
+/// 触发抓取的分派结果: 该 evaluate 哪段脚本(含超时), 或落回既有 Frame
+/// 抓取(调用方走 `jw_login::shell::request_frame_capture`, 本模块不重复
+/// 该路径的实现)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureDispatch {
+    Script { js: &'static str, timeout_ms: i64 },
+    Frame,
+}
+
+/// onCapturePage 判定链入口的纯函数对位: 先路由, 再按桌面脚本落地情况
+/// 分派。`school_type`/`current_url`/`enable_fetch`/`school_url` 四项与
+/// `jw_capture_router::route` 完全一致转发, 本函数只加一层"桌面有没有
+/// 这个脚本"的判断, 不改变路由本身的判定顺序。
+pub fn dispatch_capture(
+    school_type: Option<&str>,
+    current_url: &str,
+    enable_fetch: bool,
+    school_url: &str,
+) -> CaptureDispatch {
+    let decision =
+        sleepy_jw::jw_capture_router::route(school_type, current_url, enable_fetch, school_url);
+    match script_template_for_route(decision.route) {
+        Some(js) => CaptureDispatch::Script {
+            js,
+            timeout_ms: decision.timeout_ms,
+        },
+        None => CaptureDispatch::Frame,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chaoxing_share_by_type_dispatches_script() {
+        let d = dispatch_capture(Some("chaoxing_share"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::chaoxing_share::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn chaoxing_share_by_url_overrides_other_type() {
+        // :613-614 的分享链接 URL 正则优先级最高, 即使选校是 Neu(已有桌面
+        // 脚本)也应先走分享接口, 与 jw_capture_router 本身的顺序测试一致。
+        let url = "https://kb.chaoxing.com/curriculum/share.html?a=1";
+        let d = dispatch_capture(Some("neu"), url, false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::chaoxing_share::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn neu_dispatches_script() {
+        let d = dispatch_capture(Some("neu"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::draft::NEU_FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn sg_asset_has_no_desktop_script_falls_back_to_frame() {
+        // 安卓侧 sg_asset 分支依赖候选适配器/已选适配器/文档使用标记三项
+        // 会话态(jw_capture_router.rs 模块头已知缺口), 桌面本批不落地,
+        // 不得编造脚本, 一律落回既有 Frame 抓取。
+        let d = dispatch_capture(Some("sg_asset"), "https://x.example", false, "");
+        assert_eq!(d, CaptureDispatch::Frame);
+    }
+
+    #[test]
+    fn protocols_without_desktop_script_fall_back_to_frame() {
+        for ty in [
+            "fstvc", "sustech", "buaa", "ustc", "fdu", "sues", "wisedu", "seu", "nuit", "kust",
+            "yethan", "cqu", "cf_new", "whut", "chaoxing", "boya_pp", "qz_app", "bjtu",
+        ] {
+            let d = dispatch_capture(Some(ty), "https://x.example", false, "");
+            assert_eq!(d, CaptureDispatch::Frame, "type={ty}");
+        }
+    }
+
+    #[test]
+    fn classic_eams_and_eams_and_zf_new_fall_back_to_frame() {
+        assert_eq!(
+            dispatch_capture(Some("classic_eams"), "https://x.example", true, ""),
+            CaptureDispatch::Frame,
+        );
+        assert_eq!(
+            dispatch_capture(
+                Some("eams5"),
+                "https://portal.example",
+                false,
+                "https://jw.ahu.edu.cn",
+            ),
+            CaptureDispatch::Frame,
+        );
+        assert_eq!(
+            dispatch_capture(Some("zf_new"), "https://x.example", false, ""),
+            CaptureDispatch::Frame,
+        );
+    }
+
+    #[test]
+    fn no_match_falls_back_to_frame() {
+        assert_eq!(
+            dispatch_capture(None, "https://portal.example/login", false, ""),
+            CaptureDispatch::Frame,
+        );
+    }
+}
