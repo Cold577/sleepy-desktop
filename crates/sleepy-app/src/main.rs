@@ -4831,10 +4831,12 @@ impl ShellApp {
             return;
         };
         let current_url = host.current_url().to_string();
+        let school_name = host.school_name().to_string();
         let show_adapter = host.has_multiple_sg_adapters();
         let desktop_ua = host.desktop_ua();
         let mut state = sleepy_app::render::jw_login_toolbar::JwLoginToolbarState {
             current_url: &current_url,
+            school_name: &school_name,
             url_draft: &mut self.jw_login_url_draft,
             editing_url: self.jw_login_editing_url,
             show_adapter,

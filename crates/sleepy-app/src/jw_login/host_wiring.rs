@@ -788,6 +788,14 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
         self.session.runtime().current_url()
     }
 
+    /// jw-login-toolbar 批补注: 工具条非编辑态第一行显示用的学校名
+    /// (对位安卓 `school.name`, JwWebViewLoginScreen.kt:491-495)——学校
+    /// 本身在整个登录会话期间不变(不随导航/编辑态变化), 这里只是开放
+    /// 一个只读访问口, 与 `current_url()` 同一惯例。
+    pub fn school_name(&self) -> &str {
+        &self.session.runtime().school().name
+    }
+
     /// 刷新按钮生产入口(对位安卓 :576-579: `cancelCapture()` 之后
     /// `wv.reload()`)。顺序与安卓一致——先收口旧抓取, 再重新加载页面,
     /// 避免旧抓取的回调在新页面加载后迟到触发。

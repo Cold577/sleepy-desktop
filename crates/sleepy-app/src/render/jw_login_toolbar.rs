@@ -66,6 +66,10 @@ pub enum JwLoginToolbarAction {
 /// 模块是纯绘制 + 点击判定, 不持有任何状态字段(与 `jw_import_capture_bar`
 /// 同一惯例)。
 pub struct JwLoginToolbarState<'a> {
+    /// 当前学校名(对位安卓 `school.name`, JwWebViewLoginScreen.kt:491),
+    /// 非编辑态时画在地址上面那一行(titleMedium, onSurface), 与
+    /// `current_url` 一起由调用方每帧传入。
+    pub school_name: &'a str,
     /// 当前网页地址(对位安卓 `currentUrl`, 由导航回调回写), 非编辑态时
     /// 显示用。
     pub current_url: &'a str,
@@ -296,12 +300,42 @@ pub fn paint_jw_login_toolbar(
                     action = JwLoginToolbarAction::SubmitUrl;
                 }
             } else {
-                let mut format = text_format(TypeToken::BodyMedium);
-                format.color = scheme.on_surface_variant;
-                ui.label(egui::text::LayoutJob::single_section(
-                    state.current_url.to_string(),
-                    format,
-                ));
+                // 审查条目: 原先用一行(egui 默认按宽度换行)的 `ui.label`
+                // 画地址, 长网址既不截断也不裁剪, 会越界画到右侧编辑
+                // 按钮上面; 这块标签在编辑按钮**之后**绘制, egui 按
+                // "最后绘制者优先"决出点击归属, 被盖住的那部分编辑
+                // 按钮区域因此点不中(点编辑没反应)。改成对位安卓非
+                // 编辑态两行文本(:490-503 `Column` 内两个 `Text`):
+                // 第一行学校名(titleMedium, onSurface)、第二行当前
+                // 网址(bodySmall, onSurfaceVariant), 各自最多一行、
+                // 超长省略号截断(`Label::truncate`), 且显式把整段绘制
+                // 裁剪到 `mid_rect`——即使字体度量有出入也不可能真的
+                // 画出这块区域之外, 不是只靠"调用方算对了宽度"这一层
+                // 保障。
+                ui.set_clip_rect(mid_rect);
+                ui.vertical(|ui| {
+                    ui.set_width(mid_rect.width().max(0.0));
+                    let mut name_format = text_format(TypeToken::TitleMedium);
+                    name_format.color = scheme.on_surface;
+                    ui.add(
+                        egui::Label::new(egui::text::LayoutJob::single_section(
+                            state.school_name.to_string(),
+                            name_format,
+                        ))
+                        .truncate()
+                        .selectable(false),
+                    );
+                    let mut url_format = text_format(TypeToken::BodySmall);
+                    url_format.color = scheme.on_surface_variant;
+                    ui.add(
+                        egui::Label::new(egui::text::LayoutJob::single_section(
+                            state.current_url.to_string(),
+                            url_format,
+                        ))
+                        .truncate()
+                        .selectable(false),
+                    );
+                });
             }
         },
     );
@@ -412,9 +446,19 @@ mod tests {
     // 编辑按钮因此左移 44。
     const ADAPTER_CENTER: egui::Pos2 = egui::pos2(480.0, 32.0);
     const EDIT_CENTER_WITH_ADAPTER: egui::Pos2 = egui::pos2(436.0, 32.0);
+    // 审查条目: 编辑态下次要动作(刷新/切换UA/切换入口)整体收起
+    // (`show_secondary = !editing_url && ...`), 提交按钮(与非编辑态的
+    // 编辑按钮同一个控件换了文案/图标)因此贴到右边界, 跟非编辑态、
+    // 没有次要动作时的 `REFRESH_CENTER` 算的是同一个位置: center =
+    // rect.max.x - h_pad - button/2 = 600-12-20=568。单独命名是为了
+    // 让调用处的语义("提交按钮"而不是"刷新按钮")不随位置巧合而
+    // 混淆, 数值上与 `REFRESH_CENTER` 相等纯属两者都贴右边界的巧合,
+    // 不是共享同一计算。
+    const SUBMIT_CENTER_WHILE_EDITING: egui::Pos2 = egui::pos2(568.0, 32.0);
 
     fn idle_state(draft: &mut String) -> JwLoginToolbarState<'_> {
         JwLoginToolbarState {
+            school_name: "示例大学",
             current_url: "https://jw.example.edu.cn/portal",
             url_draft: draft,
             editing_url: false,
@@ -475,13 +519,19 @@ mod tests {
         let ctx = app_ctx();
         let mut draft = "https://new.example.edu.cn".to_string();
         let mut state = JwLoginToolbarState {
+            school_name: "示例大学",
             current_url: "https://jw.example.edu.cn/portal",
             url_draft: &mut draft,
             editing_url: true,
             show_adapter: false,
             desktop_ua: false,
         };
-        let action = run_once(&ctx, click_at(EDIT_CENTER_NO_ADAPTER), &mut state, false);
+        let action = run_once(
+            &ctx,
+            click_at(SUBMIT_CENTER_WHILE_EDITING),
+            &mut state,
+            false,
+        );
         assert_eq!(action, JwLoginToolbarAction::SubmitUrl);
     }
 
@@ -492,6 +542,7 @@ mod tests {
         let ctx = app_ctx();
         let mut draft = String::new();
         let mut state = JwLoginToolbarState {
+            school_name: "示例大学",
             current_url: "https://jw.example.edu.cn/portal",
             url_draft: &mut draft,
             editing_url: false,
@@ -503,6 +554,7 @@ mod tests {
 
         let mut draft2 = String::new();
         let mut state2 = JwLoginToolbarState {
+            school_name: "示例大学",
             current_url: "https://jw.example.edu.cn/portal",
             url_draft: &mut draft2,
             editing_url: false,
@@ -522,6 +574,7 @@ mod tests {
         let ctx = app_ctx();
         let mut draft = "https://half-typed".to_string();
         let mut state = JwLoginToolbarState {
+            school_name: "示例大学",
             current_url: "https://jw.example.edu.cn/portal",
             url_draft: &mut draft,
             editing_url: true,
@@ -594,12 +647,63 @@ mod tests {
         );
     }
 
+    /// 真缺陷回归: 极窄工具条(150 宽)+ 超长网址(200 字符)时, 编辑
+    /// 按钮必须仍然可点中——这正是原始缺陷复现的条件(长地址不截断,
+    /// 画到编辑按钮上面, 盖住的按钮区域点不中, 对应 bug 报告里"点编辑
+    /// 没反应")。
+    ///
+    /// 做不到的部分写明原因: 这套测试基建只能做点击命中判定, 看不到
+    /// 实际画面像素, 无法直接断言"两行文字的绘制范围都不超出地址区"
+    /// 这个几何事实本身。能验证的是它的行为后果——生产代码现在给
+    /// 两行文本都加了 `Label::truncate()`(单行省略号截断, 不会因为
+    /// 换行把内容推到工具条高度之外)和外层显式的
+    /// `ui.set_clip_rect(mid_rect)`(即使字体度量算错也裁掉越界部分),
+    /// 只要这两道防线任一失效导致文字重新盖住编辑按钮, 点击就会落空、
+    /// 本测试就会失败, 因此断言点击成功等价于验证了"没有越界盖住
+    /// 按钮"这个可观察的后果。
+    #[test]
+    fn narrow_toolbar_with_very_long_url_keeps_edit_button_clickable() {
+        let ctx = app_ctx();
+        let mut draft = String::new();
+        let long_url = format!("https://jw.example.edu.cn/{}", "a".repeat(174));
+        assert_eq!(
+            long_url.chars().count(),
+            200,
+            "测试前提: 网址长度应为 200 个字符"
+        );
+        let mut state = JwLoginToolbarState {
+            school_name: "一所名字很长用来测试单行省略截断的示例大学",
+            current_url: &long_url,
+            url_draft: &mut draft,
+            editing_url: false,
+            show_adapter: false,
+            desktop_ua: false,
+        };
+        let rect = narrow_toolbar_rect();
+        // 对位 `narrow_toolbar_collapses_secondary_actions_without_overlap`
+        // 已经验证过的几何: 150 宽时次要动作收起, 编辑按钮贴右,
+        // center=(150-12-40+20,32)=(118,32)。
+        let action = run_once_rect(
+            &ctx,
+            rect,
+            click_at(egui::pos2(118.0, 32.0)),
+            &mut state,
+            false,
+        );
+        assert_eq!(
+            action,
+            JwLoginToolbarAction::StartEditingUrl,
+            "超长网址不应该越界盖住并吃掉编辑按钮的点击"
+        );
+    }
+
     /// 体验问题#13: 编辑网址时隐藏刷新/切换UA/切换入口, 宽度还给输入框。
     #[test]
     fn editing_url_hides_secondary_actions_and_returns_width_to_address() {
         let ctx = app_ctx();
         let mut draft = "https://half-typed".to_string();
         let mut state = JwLoginToolbarState {
+            school_name: "示例大学",
             current_url: "https://jw.example.edu.cn/portal",
             url_draft: &mut draft,
             editing_url: true,
