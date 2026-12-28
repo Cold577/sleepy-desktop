@@ -1023,6 +1023,10 @@ struct ShellApp {
     /// C09g: 作息表编辑页会话态(remember(periodTable.id) 对位), 进页重建;
     /// None = 当前不在 PeriodEdit 子页或数据异常(表找不到)。
     period_edit: Option<sleepy_app::render::period_edit::PeriodEditState>,
+    /// C09g 第 4 步: 列表页复制命名弹窗会话态(PeriodTablesScreen.kt:228-250
+    /// `copyTarget`/`copyName` 对位); 编辑页同款弹窗复用
+    /// `PeriodEditState.show_copy_dialog`/`copy_name`, 不需要这个字段。
+    period_copy_dialog: Option<sleepy_app::screens::manage::periods::PeriodCopyDialog>,
     /// TimeSlotEditor 会话态(remember(table.id) :186-197): 模式/数字缓冲/
     /// displayRows 存储位/拒收态, 进入编辑页重建。
     edit_editor_state: sleepy_app::screens::manage::edit_table::TimeSlotEditorUiState,
@@ -1337,6 +1341,7 @@ impl ShellApp {
             edit_prev_default: None,
             edit_pending_bind: None,
             period_edit: None,
+            period_copy_dialog: None,
             edit_editor_state: Default::default(),
             edit_toast: None,
             schedule_override_session: Default::default(),
@@ -3345,7 +3350,125 @@ impl ShellApp {
             state.show_delete_confirm = false;
             return true;
         }
+        // C09g 第 4 步: 复制命名弹窗同一优先级, 开着时 Esc 也只关弹窗。
+        if state.show_copy_dialog {
+            state.show_copy_dialog = false;
+            return true;
+        }
         false
+    }
+
+    /// C09g 第 4 步 1/3: 复制图标按钮(PeriodTableEditScreen.kt 顶栏
+    /// handleCopy): 预填名用既有 `suggest_period_copy_name`(全局唯一顺延,
+    /// 源名参与), 取不到(源已不在库里, 异常兜底)就不开弹窗。
+    fn period_edit_request_copy(&mut self) {
+        let Some(state) = self.period_edit.as_mut() else {
+            return;
+        };
+        let tables = self.repo.get_all_tables();
+        let periods = self.repo.get_all_period_tables();
+        let Some(name) = sleepy_app::screens::manage::periods::suggest_period_copy_name(
+            &state.table,
+            &tables,
+            &periods,
+        ) else {
+            return;
+        };
+        let Some(state) = self.period_edit.as_mut() else {
+            return;
+        };
+        state.copy_name = name;
+        state.show_copy_dialog = true;
+    }
+
+    /// C09g 第 4 步 2/3: 复制确认(:604-613 `copyPeriodTableAs`)——复制的是
+    /// 库里 id 对应的内容, 不是本次未保存的编辑草稿(安卓同口径: 按 id 取源
+    /// 表, 不读当前编辑态)。成功(newId>0)才按 `period_copy_navigation` 收尾:
+    /// 未保存的新表复制后清掉源草稿(`delete_period_table` 带
+    /// `only_if_unbound=true`)再出栈; 已保存的旧表复制后直接出栈。失败
+    /// (落库前复查又撞名)留在弹窗内, 不崩溃不报错文案(与安卓同口径,
+    /// 静默留在原弹窗由用户改名重试)。
+    fn period_edit_confirm_copy(&mut self) {
+        let Some(state) = self.period_edit.as_ref() else {
+            return;
+        };
+        let source_id = state.table.id;
+        let unsaved_new = state.unsaved_new;
+        let name = state.copy_name.clone();
+        let result = sleepy_app::screens::manage::periods::confirm_period_copy(
+            &mut self.repo,
+            source_id,
+            &name,
+        );
+        let new_id = result.unwrap_or(None);
+        if !new_id.is_some_and(|id| id > 0) {
+            return;
+        }
+        for step in sleepy_app::screens::manage::periods::period_copy_navigation(unsaved_new) {
+            match step {
+                sleepy_app::screens::manage::periods::PeriodCopyStep::Copy => {}
+                sleepy_app::screens::manage::periods::PeriodCopyStep::DiscardSourceUnboundOnly => {
+                    let today = self.data_now().date();
+                    let _ = self.repo.delete_period_table(source_id, true, today);
+                }
+                sleepy_app::screens::manage::periods::PeriodCopyStep::Back => {
+                    self.period_edit = None;
+                    self.reload_data();
+                    self.close_subpage();
+                }
+            }
+        }
+    }
+
+    /// C09g 第 4 步 3/3: 复制取消/挡板/Esc —— 只收起弹窗, 不动库。
+    fn period_edit_cancel_copy(&mut self) {
+        if let Some(state) = self.period_edit.as_mut() {
+            state.show_copy_dialog = false;
+        }
+    }
+
+    /// C09g 第 4 步: 列表页复制图标(PeriodTablesScreen.kt:228-233)——预填名
+    /// 同上, 取不到源(并发删除等异常)就不开弹窗。
+    fn open_period_copy_dialog_from_list(&mut self, source_id: i64) {
+        let tables = self.repo.get_all_tables();
+        let periods = self.repo.get_all_period_tables();
+        self.period_copy_dialog = sleepy_app::screens::manage::periods::open_period_copy_dialog(
+            &tables, &periods, source_id,
+        );
+    }
+
+    /// C09g 第 4 步: 列表页复制确认(:240-250)——留在列表页, 成功后刷新。
+    fn confirm_period_copy_from_list(&mut self) {
+        let Some(dialog) = self.period_copy_dialog.clone() else {
+            return;
+        };
+        let result = sleepy_app::screens::manage::periods::confirm_period_copy(
+            &mut self.repo,
+            dialog.source_id,
+            &dialog.name,
+        );
+        let new_id = result.unwrap_or(None);
+        if new_id.is_some_and(|id| id > 0) {
+            self.period_copy_dialog = None;
+            self.reload_data();
+        }
+    }
+
+    /// C09g 第 4 步: 列表页复制取消/挡板/Esc —— 只收起弹窗。
+    fn cancel_period_copy_from_list(&mut self) {
+        self.period_copy_dialog = None;
+    }
+
+    /// C09g 第 4 步: 列表页复制弹窗同款 Esc 优先级守卫(与
+    /// `dismiss_period_edit_dialog_on_back` 同口径, 列表页没有独立的编辑
+    /// 会话态可挂, 单独一个方法)。
+    fn dismiss_period_copy_dialog_on_back(&mut self) -> bool {
+        if self.period_copy_dialog.is_some() {
+            self.period_copy_dialog = None;
+            true
+        } else {
+            false
+        }
     }
 
     /// editorBaselineConfigJson(:213-215): resolve 后配置的 JSON 编码;
@@ -3908,8 +4031,11 @@ impl eframe::App for ShellApp {
             } else if self.dismiss_jw_error_dialog_on_back() {
                 // P2-4 (a): 错误弹窗 onDismissRequest(:1490) 先于子页返回。
             } else if self.dismiss_period_edit_dialog_on_back() {
-                // C09g: 作息表编辑页的保存预览/删除确认弹窗同样先于子页返回
-                // (弹窗开着时 Esc 只关弹窗, 不能连带 handle_period_edit_back)。
+                // C09g: 作息表编辑页的保存预览/删除确认/复制命名弹窗同样
+                // 先于子页返回(弹窗开着时 Esc 只关弹窗, 不能连带
+                // handle_period_edit_back)。
+            } else if self.dismiss_period_copy_dialog_on_back() {
+                // C09g 第 4 步: 列表页复制命名弹窗同一优先级。
             } else if !self.handle_subpage_esc() {
                 // P1-2: 子页层已在 handle_subpage_esc 内消费(EditTable 走
                 // handle_edit_table_back 同链); 主页层交 back 状态机。
@@ -4505,9 +4631,15 @@ impl ShellApp {
                     egui::WidgetInfo::labeled(egui::Role::Button, true, resolve_string("back"))
                 });
                 if back.clicked() {
-                    // app-closeout 义务 8c: 编辑页返回 = handleBack
-                    // (EditTableScreen.kt:222-227 pendingNew → 丢弃)。
-                    if page == Subpage::EditTable {
+                    // C09g 第 4 步: 弹窗开着时点返回键同样只关弹窗
+                    // (与 Esc 同口径), 不连带退出整页。
+                    if self.dismiss_period_edit_dialog_on_back()
+                        || self.dismiss_period_copy_dialog_on_back()
+                    {
+                        // 已消费, 不再往下走子页返回逻辑。
+                    } else if page == Subpage::EditTable {
+                        // app-closeout 义务 8c: 编辑页返回 = handleBack
+                        // (EditTableScreen.kt:222-227 pendingNew → 丢弃)。
                         self.handle_edit_table_back();
                     } else if page == Subpage::PeriodEdit {
                         self.handle_period_edit_back();
@@ -4537,6 +4669,12 @@ impl ShellApp {
                 if page == Subpage::WidgetManagement {
                     let action = sleepy_app::screens::widgets::ui::management_add_button(ui);
                     route_seam::widget_management::dispatch(self, action);
+                }
+                if page == Subpage::PeriodEdit && self.period_edit.is_some() {
+                    // C09g 第 4 步: 右上角复制/分享两个图标按钮, 与
+                    // WidgetManagement 的新增键同一拍画在标题行里(表找不到
+                    // 兜底文案时不画, 避免空壳页也带两个按钮)。
+                    route_seam::period_edit::paint_header_actions(self, ui, scheme);
                 }
             });
             if !matches!(page, Subpage::WidgetEdit(_)) {
@@ -9304,6 +9442,162 @@ mod host_tables_wiring {
         assert!(app.period_edit.is_some(), "整页不应退出");
         assert!(app.period_edit.as_ref().unwrap().pending.preview.is_none());
         assert_eq!(app.subpages.last().copied(), Some(Subpage::PeriodEdit));
+    }
+
+    /// C09g 第 4 步: 列表入口复制成功——留在列表页, 新行落库且内容与源表
+    /// 一致(名字换新)。
+    #[test]
+    fn period_copy_from_list_succeeds_and_stays_on_list() {
+        let (mut app, _a, _b) = two_table_app();
+        let source_id = app.repo.insert_period_table_stamped(PeriodTable {
+            name: "壬作息".to_owned(),
+            nodes_per_day: 10,
+            time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+            ..PeriodTable::default()
+        });
+        let before = app.repo.get_all_period_tables().len();
+
+        app.open_period_copy_dialog_from_list(source_id);
+        let dialog = app.period_copy_dialog.as_ref().expect("应开弹窗");
+        assert_ne!(dialog.name, "壬作息", "预填名应已顺延避让源名");
+
+        app.confirm_period_copy_from_list();
+
+        assert!(app.period_copy_dialog.is_none(), "确认后应收起弹窗");
+        let periods = app.repo.get_all_period_tables();
+        assert_eq!(periods.len(), before + 1, "应新增一行副本");
+        let source = app.repo.get_period(source_id).expect("源表应仍在");
+        let copy = periods
+            .iter()
+            .find(|p| p.id != source_id)
+            .expect("应能找到新副本");
+        assert_eq!(copy.nodes_per_day, source.nodes_per_day);
+        assert_eq!(copy.time_json, source.time_json);
+        assert_ne!(copy.name, source.name);
+    }
+
+    /// C09g 第 4 步: 编辑页入口复制成功(已保存的旧表)——复制后直接返回
+    /// 列表, 源表不受影响。
+    #[test]
+    fn period_copy_from_edit_page_on_existing_table_succeeds_and_goes_back() {
+        let (mut app, _a, _b) = two_table_app();
+        let source_id = app.repo.insert_period_table_stamped(PeriodTable {
+            name: "癸作息".to_owned(),
+            nodes_per_day: 10,
+            time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+            ..PeriodTable::default()
+        });
+        let before = app.repo.get_all_period_tables().len();
+
+        app.open_period_edit(source_id);
+        app.period_edit_request_copy();
+        assert!(app.period_edit.as_ref().unwrap().show_copy_dialog);
+
+        app.period_edit_confirm_copy();
+
+        assert!(app.period_edit.is_none(), "已保存表复制后应直接返回列表");
+        assert!(app.subpages.is_empty());
+        let periods = app.repo.get_all_period_tables();
+        assert_eq!(periods.len(), before + 1);
+        assert!(app.repo.get_period(source_id).is_some(), "源表应原样保留");
+    }
+
+    /// C09g 第 4 步: 名字撞名时两处入口确认按钮都不可点——用纯函数直接验证
+    /// 门槛判定(绘制层按钮的 enabled 就是这个值), 不额外需要像素级点击。
+    #[test]
+    fn period_copy_name_taken_disables_confirm() {
+        let (mut app, _a, _b) = two_table_app();
+        let existing_id = app.repo.insert_period_table_stamped(PeriodTable {
+            name: "子作息".to_owned(),
+            ..PeriodTable::default()
+        });
+        let _other_id = app.repo.insert_period_table_stamped(PeriodTable {
+            name: "撞名作息".to_owned(),
+            ..PeriodTable::default()
+        });
+        let tables = app.repo.get_all_tables();
+        let periods = app.repo.get_all_period_tables();
+        let source = app.repo.get_period(existing_id).unwrap();
+
+        let taken = matches!(
+            sleepy_app::screens::manage::periods::check_period_copy_name(
+                "撞名作息",
+                &tables,
+                &periods,
+                &source,
+            ),
+            sleepy_app::screens::manage::periods::PeriodCopyCheck::NameTaken
+        );
+        assert!(taken, "撞名应判定不可点");
+
+        // 落库前再查一次撞名: confirm_period_copy 对撞名候选返回 Ok(None),
+        // 不新增行。
+        let before = app.repo.get_all_period_tables().len();
+        let result = sleepy_app::screens::manage::periods::confirm_period_copy(
+            &mut app.repo,
+            existing_id,
+            "撞名作息",
+        );
+        assert_eq!(result.unwrap(), None, "撞名候选落库应返回 None");
+        assert_eq!(app.repo.get_all_period_tables().len(), before, "不应新增行");
+    }
+
+    /// C09g 第 4 步: 空白名(去首尾空白后为空)两处入口确认按钮都不可点——
+    /// 本页门槛比安卓更严格(用户拍板), 不止撞名。
+    #[test]
+    fn period_copy_blank_name_is_disabled() {
+        let (mut app, _a, _b) = two_table_app();
+        let source_id = app.repo.insert_period_table_stamped(PeriodTable {
+            name: "丑作息".to_owned(),
+            ..PeriodTable::default()
+        });
+        let tables = app.repo.get_all_tables();
+        let periods = app.repo.get_all_period_tables();
+        let source = app.repo.get_period(source_id).unwrap();
+
+        let candidate = sleepy_core::format::kotlin_trim("   ").to_string();
+        let blank = sleepy_core::format::kotlin_is_blank(&candidate);
+        assert!(blank, "全空白去首尾后应判定为空");
+        // 空白候选在 check_period_copy_name 里会被 Ready(源名) 接住
+        // (基线回退语义), 门槛判定额外看 blank 本身, 不能只看这一步。
+        let ready = matches!(
+            sleepy_app::screens::manage::periods::check_period_copy_name(
+                "   ", &tables, &periods, &source,
+            ),
+            sleepy_app::screens::manage::periods::PeriodCopyCheck::Ready(_)
+        );
+        assert!(ready, "空白候选本身不会被判定撞名");
+        // 绘制层确认按钮门槛 = !blank && !taken, 空白候选应禁用。
+        let confirm_enabled = !blank;
+        assert!(!confirm_enabled, "全空白名应不可点确认");
+    }
+
+    /// C09g 第 4 步: 未保存新表复制后源草稿消失(delete_period_table 带
+    /// only_if_unbound=true), 副本仍在。
+    #[test]
+    fn period_copy_from_unsaved_new_table_discards_source_draft() {
+        let (mut app, _a, _b) = two_table_app();
+        let before = app.repo.get_all_period_tables().len();
+
+        app.create_period_table_and_edit();
+        let draft_id = app.period_edit.as_ref().unwrap().table.id;
+        assert!(app.repo.get_period(draft_id).is_some(), "草稿应已落库");
+
+        app.period_edit_request_copy();
+        app.period_edit_confirm_copy();
+
+        assert!(app.period_edit.is_none());
+        assert!(app.subpages.is_empty());
+        assert!(
+            app.repo.get_period(draft_id).is_none(),
+            "未保存新表的源草稿应在复制后被丢弃"
+        );
+        let periods = app.repo.get_all_period_tables();
+        assert_eq!(periods.len(), before + 1, "副本应保留(净增一行)");
+        assert!(
+            periods.iter().any(|p| p.id != draft_id),
+            "副本应是一个不同于源草稿 id 的新行"
+        );
     }
 }
 

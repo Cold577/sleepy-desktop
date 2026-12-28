@@ -16,13 +16,18 @@
 //!
 //! 分享(`PeriodTableShareSheet`, v1.0.56 T11)依赖平台级分享能力, 桌面尚无对应
 //! 通道, 本批只保留 [`PeriodEditAction::Share`] 动作出口, 不绘制底部弹窗内容。
-//! 复制(Copy)本批不接, `show_copy_dialog`/`copy_name` 字段保留供后续批次。
+//!
+//! C09g 第 4 步接线完: 复制(列表 `Copy(id)` 图标 + 本页复制图标共用本文件的
+//! [`draw_period_copy_dialog`], 两处弹窗各自的 egui::Modal 包裹在
+//! route_seam 侧); 命名撞名判定复用既有 [`check_period_copy_name`], 但本页
+//! 门槛比安卓更严格(用户拍板): 去首尾空白后为空也不可点确认, 不止撞名。
 
 use egui::Color32;
-use sleepy_core::model::PeriodTable;
+use sleepy_core::model::{PeriodTable, TimeTable};
 use sleepy_core::time_table::{PeriodTablePreview, PeriodValidationResult, TimeSlotRow};
 use sleepy_jw::pipeline::smart_config::SmartPeriodConfig;
 
+use crate::render::filled_text_field::{filled_text_field, FilledTextFieldOptions};
 use crate::render::manage::{show_period_preview, show_time_slot_editor};
 use crate::render::strings::resolve_string;
 use crate::screens::manage::edit_table::{EditTableForm, TimeSlotEditorUiState};
@@ -34,6 +39,16 @@ use crate::screens::manage::periods::{
 use crate::theme::metrics::REGULAR_BUTTON_HEIGHT_DP;
 use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
+use crate::theme::type_scale::{text_format, TypeToken};
+
+/// 弹窗标题行; 与 `render/time_picker_field.rs` 等文件同款的模块内私有
+/// 小工具(各弹窗文件各自一份, 不跨文件共享, 本仓库既有约定)。
+fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32) {
+    let mut format = text_format(token);
+    format.color = color;
+    let job = egui::text::LayoutJob::single_section(text.to_string(), format);
+    ui.add(egui::Label::new(job));
+}
 
 /// 页面状态(PeriodTableEditScreen.kt:106-135 remember 群)。
 /// `time_slots_expanded` 默认 `true`(:118), 与编辑课表页的折叠默认 `false`
@@ -125,7 +140,6 @@ pub enum PeriodEditAction {
     ConfirmDelete,
     CancelDelete,
     RequestCopy,
-    CopyNameChanged(String),
     ConfirmCopy,
     CancelCopy,
     /// 分享面板动作出口(v1.0.56 T11): 桌面暂无平台分享通道, 只登记意图。
@@ -282,39 +296,63 @@ pub fn draw_period_delete_dialog(
     action
 }
 
-/// 复制命名弹窗绘制(CopyNameDialog 消费, :488-513)。撞名校验复用既有
-/// [`check_period_copy_name`]; 确认动作只登记意图, 实际建表由接线批次执行。
-/// 本批(C09g 第 3 步)不接复制, 函数保留未变供后续批次接线。
+/// 复制命名弹窗绘制(CopyNameDialog 对位, 编辑页 :488-513 / 列表页
+/// PeriodTablesScreen.kt:228-250, 两处共用本函数, 调用方负责套
+/// `egui::Modal` 遮罩/居中/宽度限制)。撞名校验复用既有
+/// [`check_period_copy_name`]; 本页门槛比安卓更严格(用户拍板):
+/// 去首尾空白后为空也不可点确认, 不止撞名——撞名才显示提示文案,
+/// 空白不额外提示(静默禁用)。落库前的"再查一次"在
+/// `screens::manage::periods::confirm_period_copy` 里, 不在绘制层重复。
 pub fn draw_period_copy_dialog(
     ui: &mut egui::Ui,
-    state: &mut PeriodEditState,
-    tables: &[sleepy_core::model::TimeTable],
+    scheme: &WakeUpColorScheme,
+    name: &mut String,
+    source: &PeriodTable,
+    tables: &[TimeTable],
     periods: &[PeriodTable],
 ) -> Option<PeriodEditAction> {
     let mut action = None;
     egui::Frame::new().show(ui, |ui| {
-        ui.label("复制作息表为");
-        let mut name = state.copy_name.clone();
-        if ui.add(egui::TextEdit::singleline(&mut name)).changed() {
-            action = Some(PeriodEditAction::CopyNameChanged(name.clone()));
-        }
-        let name_taken = matches!(
-            check_period_copy_name(&name, tables, periods, &state.table),
-            PeriodCopyCheck::NameTaken
-        );
-        if name_taken {
-            ui.colored_label(egui::Color32::RED, "名称已被占用");
-        }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!name_taken, egui::Button::new("确认"))
-                .clicked()
-            {
-                action = Some(PeriodEditAction::ConfirmCopy);
-            }
-            if ui.button("取消").clicked() {
-                action = Some(PeriodEditAction::CancelCopy);
-            }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+            styled_label(
+                ui,
+                &resolve_string("period_table_copy_dialog_title"),
+                TypeToken::TitleMedium,
+                scheme.on_surface,
+            );
+            let candidate = sleepy_core::format::kotlin_trim(name).to_string();
+            let blank = sleepy_core::format::kotlin_is_blank(&candidate);
+            let taken = !blank
+                && matches!(
+                    check_period_copy_name(&candidate, tables, periods, source),
+                    PeriodCopyCheck::NameTaken
+                );
+            let name_label = resolve_string("period_table_name_label");
+            let taken_text = resolve_string("period_table_name_taken");
+            filled_text_field(
+                ui,
+                scheme,
+                name,
+                FilledTextFieldOptions {
+                    label: Some(&name_label),
+                    error: taken,
+                    supporting_text: if taken { Some(&taken_text) } else { None },
+                    ..Default::default()
+                },
+            );
+            ui.horizontal(|ui| {
+                let enabled = !blank && !taken;
+                if ui
+                    .add_enabled(enabled, egui::Button::new(resolve_string("ok")))
+                    .clicked()
+                {
+                    action = Some(PeriodEditAction::ConfirmCopy);
+                }
+                if ui.button(resolve_string("cancel")).clicked() {
+                    action = Some(PeriodEditAction::CancelCopy);
+                }
+            });
         });
     });
     action
