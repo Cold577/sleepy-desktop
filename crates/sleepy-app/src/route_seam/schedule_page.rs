@@ -1932,7 +1932,7 @@ mod schedule_session_state_tests {
             group_id: "g-a".to_owned(),
             ..Course::default()
         };
-        CourseDao::insert(
+        let original_id = CourseDao::insert(
             &mut SqliteDaos::new(app.repo.connection()),
             original.clone(),
         );
@@ -1950,6 +1950,7 @@ mod schedule_session_state_tests {
         let table = app.pipeline.effective_current_table().cloned().unwrap();
         let projected = Course {
             day: 7,
+            id: original_id,
             ..original.clone()
         };
         let occ = resolve_long_press_occurrence(&mut app, 3, &table, &projected)
