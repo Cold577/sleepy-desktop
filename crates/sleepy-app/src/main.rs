@@ -1042,6 +1042,12 @@ struct ShellApp {
     /// remember(selectedTableId))登记; None = 尚未绘制过首帧,
     /// paint_schedule 统一判断, 换课表入口不逐个补。
     schedule_float_table_key: Option<Option<i64>>,
+    /// ScheduleScreen.kt:170-179/TodayScreen.kt:69-82,233-246 进页+回前台
+    /// 重算周显示的边沿登记(上一帧窗口是否在前台); 初值 true, 避免首帧
+    /// (已由 reload_data 装载)重复触发一次。
+    window_was_foreground: bool,
+    /// 同上, 记上一帧选中 Tab 是否已在课表/今日(进页触发边沿)。
+    was_on_week_display_tab: bool,
     /// 空格子长按判型(FloatOccurrence 同判型; 桌面 floatAware 恒真,
     /// B 契约轻点无动作、长按才起选区)。
     quick_add_press: sleepy_app::screens::schedule::QuickAddPressTracker,
@@ -1348,6 +1354,8 @@ impl ShellApp {
             quick_add_state: Default::default(),
             quick_add_key: None,
             schedule_float_table_key: None,
+            window_was_foreground: true,
+            was_on_week_display_tab: true,
             quick_add_press: Default::default(),
             quick_add_capsule: None,
             schedule_session_active: true,
@@ -1481,6 +1489,16 @@ impl ShellApp {
         let now = self.data_now();
         self.pipeline.load_tables(&mut self.repo);
         self.pipeline.load_courses(&mut self.repo, now);
+        self.schedule_week = self.pipeline.selected_week();
+        self.schedule_max_week = self.pipeline.display_max_week();
+    }
+
+    /// ScheduleViewModel.kt:726-767 recalculateWeekDisplay 等价: 进课表
+    /// 页/今日页、窗口回前台时按当前时间重算周显示(不重查课程、不发
+    /// widget 刷新), 再像 reload_data 一样同步会话周字段。
+    fn refresh_week_display(&mut self) {
+        let now = self.data_now();
+        self.pipeline.refresh_week_display(&self.repo, now);
         self.schedule_week = self.pipeline.selected_week();
         self.schedule_max_week = self.pipeline.display_max_week();
     }
@@ -3595,6 +3613,14 @@ impl eframe::App for ShellApp {
 
     // eframe 0.38 契约: App::ui(&mut egui::Ui, &mut Frame)(epi.rs:197)。
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // ScheduleScreen.kt:170-179/TodayScreen.kt:69-82 onResume 等价:
+        // 每帧开头比较上一帧与本帧的窗口前台状态, 从否变是才重算周显示
+        // (不加定时器, 不在拖浮卡时触碰 float_state)。
+        let is_foreground = ui.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
+        if week_display_refresh_edge(self.window_was_foreground, is_foreground) {
+            self.refresh_week_display();
+        }
+        self.window_was_foreground = is_foreground;
         // fix/ui-locale: 每帧绘制最开头同步界面语言, 保证本帧内全部
         // resolve_string 调用(约 330 处)都跟随设置页当前语言, 而不是
         // 固定简体中文。语言未变时 set_ui_locale 内部不重复分配。
@@ -3785,6 +3811,15 @@ impl eframe::App for ShellApp {
                 }
             }
         }
+
+        // ScheduleScreen.kt:170-179/TodayScreen.kt:233-246 进页等价: 本帧
+        // 结束时主页面落在课表/今日且上一帧不是, 重算一次周显示。放在
+        // 点击切 tab 的绘制之后, 这样 select() 已在本帧生效。
+        let on_week_display_tab = tab_wants_week_display_refresh(self.host.session().selected());
+        if week_display_refresh_edge(self.was_on_week_display_tab, on_week_display_tab) {
+            self.refresh_week_display();
+        }
+        self.was_on_week_display_tab = on_week_display_tab;
 
         // P2-8: 浮卡覆盖层(基线 CourseTableView 浮起卡 overlay 语义),
         // 画在内容层之上; 位置真源 = 归位循环写回的 float_state。
@@ -6807,6 +6842,19 @@ impl ShellApp {
             }
         }
     }
+}
+
+/// 边沿检测(由「否」变「是」才算一次): 窗口从失焦/最小化回到前台、以及
+/// 主页面切到课表/今日这两处触发条件同一判定形状
+/// (ScheduleScreen.kt:170-179/TodayScreen.kt:69-82,233-246), 共用这一纯
+/// 函数; 持续为真不重复触发, 从未为真(由真变真)也不触发。
+fn week_display_refresh_edge(was_active: bool, is_active: bool) -> bool {
+    !was_active && is_active
+}
+
+/// 主页面是否课表或今日(进页需要重算周显示的目标页)。
+fn tab_wants_week_display_refresh(tab: Tab) -> bool {
+    matches!(tab, Tab::Schedule | Tab::Today)
 }
 
 /// 课卡中性底色单点 (host-runtime 义务 17)。基线 CourseTableView.kt:1733
@@ -16494,5 +16542,84 @@ mod holiday_route_wiring {
             !dropdown_texts.iter().any(|t| t.starts_with("1/4")),
             "下拉候选不得混入真实联网才会拉到的 1/4 等日期(说明测试构建仍在联网); 实得 {dropdown_texts:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod week_display_refresh_edge_tests {
+    //! ScheduleScreen.kt:170-179/TodayScreen.kt:69-82,233-246 进页+回前台
+    //! 重算周显示边沿判定, 以及 ShellApp::refresh_week_display 接线。
+
+    use super::*;
+
+    // 从「否」变「是」才算一次; 持续为「是」不重复触发; 从未为真(含真变假)
+    // 也不触发, 留给下一次真正的回前台边沿。
+    #[test]
+    fn week_display_refresh_edge_only_fires_on_false_to_true_transition() {
+        assert!(
+            week_display_refresh_edge(false, true),
+            "失焦/切走→获焦/切入应触发一次"
+        );
+        assert!(
+            !week_display_refresh_edge(true, true),
+            "持续在前台/目标页不应再触发"
+        );
+        assert!(
+            !week_display_refresh_edge(false, false),
+            "持续不在前台/非目标页不应触发"
+        );
+        assert!(
+            !week_display_refresh_edge(true, false),
+            "获焦→失焦本身不触发, 等下一次由否变是的边沿"
+        );
+    }
+
+    #[test]
+    fn tab_wants_week_display_refresh_only_matches_schedule_and_today() {
+        assert!(tab_wants_week_display_refresh(Tab::Schedule));
+        assert!(tab_wants_week_display_refresh(Tab::Today));
+        assert!(!tab_wants_week_display_refresh(Tab::Manage));
+        assert!(!tab_wants_week_display_refresh(Tab::Mine));
+    }
+
+    fn week_app() -> ShellApp {
+        let conn = sleepy_core::db::open_memory().unwrap();
+        let prefs = AppPrefs::new(JsonFilePrefs::in_memory());
+        let mut app = ShellApp::with_repo(
+            sleepy_app::host::repo::Repo::new(conn, prefs, || 1_700_000_000_000),
+            None,
+        );
+        app.repo
+            .insert_table(sleepy_core::model::TimeTable {
+                name: "甲".to_owned(),
+                start_date: "2026-09-07".to_owned(),
+                max_week: 20,
+                ..sleepy_core::model::TimeTable::default()
+            })
+            .unwrap();
+        app.test_now = Some(
+            chrono::NaiveDate::from_ymd_opt(2026, 9, 21)
+                .unwrap()
+                .and_hms_opt(10, 0, 0)
+                .unwrap(),
+        );
+        app.reload_data();
+        app
+    }
+
+    // ShellApp::refresh_week_display 接线: 用 data_now() 重算后像
+    // reload_data 一样同步 schedule_week/schedule_max_week。
+    #[test]
+    fn shell_refresh_week_display_syncs_schedule_week_field() {
+        let mut app = week_app();
+        assert_eq!(app.schedule_week, 3, "2026-09-21 是 2026-09-07 的第 3 周");
+        app.test_now = Some(
+            chrono::NaiveDate::from_ymd_opt(2026, 9, 28)
+                .unwrap()
+                .and_hms_opt(10, 0, 0)
+                .unwrap(),
+        );
+        app.refresh_week_display();
+        assert_eq!(app.schedule_week, 4, "跨到下一周未手动选周时应跟着变");
     }
 }
