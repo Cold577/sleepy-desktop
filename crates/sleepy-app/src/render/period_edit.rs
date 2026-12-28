@@ -129,6 +129,24 @@ pub struct PeriodEditState {
     pub show_delete_confirm: bool,
     pub show_copy_dialog: bool,
     pub copy_name: String,
+    /// 分享面板(PeriodTableShareSheet.kt)开关: 页内弹出, 不再跳
+    /// `Subpage::Export` 整页(C09g 第 5 步)。
+    pub show_share_sheet: bool,
+    /// 面板内点行后生成的待导出内容(两项选一); 面板不因此自动关闭。
+    pub share_pending: Option<PendingShareExport>,
+    /// 待导出文件的落盘路径输入框(复用 `route_seam::export` 同款流程)。
+    pub share_pending_path: String,
+    /// 上一次写入结果提示(成功/失败); 取消不设置本字段。
+    pub share_status: Option<String>,
+}
+
+/// 分享面板待导出载荷(文件名+内容), 对位 `route_seam::export` 的
+/// `PendingExport::File`; 本页两项(原生/JSON)恒是文件态, 不需要 `Text` 变体,
+/// 单独开一个轻量结构体, 不引入对 route_seam 私有枚举的跨层依赖。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingShareExport {
+    pub file_name: String,
+    pub content: String,
 }
 
 impl PeriodEditState {
@@ -178,6 +196,10 @@ impl PeriodEditState {
             show_delete_confirm: false,
             show_copy_dialog: false,
             copy_name: String::new(),
+            show_share_sheet: false,
+            share_pending: None,
+            share_pending_path: String::new(),
+            share_status: None,
         }
     }
 }

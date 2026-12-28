@@ -444,26 +444,8 @@ fn paint_period_table_group(
                 let text = entry.text();
                 if paint_item_row(ui, scheme, text.title, text.subtitle) {
                     let stamp = share_stamp(now_local);
-                    match entry {
-                        PeriodTableExportEntry::NativeShare => {
-                            let content =
-                                sleepy_core::format::native_exporter::export_period_table_share_text(
-                                    pt,
-                                );
-                            state.pending = Some(PendingExport::File {
-                                file_name: share_file_name(&pt.name, &stamp, "sleepy"),
-                                content,
-                            });
-                        }
-                        PeriodTableExportEntry::Json => {
-                            let content =
-                                sleepy_core::format::native_exporter::export_period_table_json(pt);
-                            state.pending = Some(PendingExport::File {
-                                file_name: share_file_name(&pt.name, &stamp, "json"),
-                                content,
-                            });
-                        }
-                    }
+                    let (file_name, content) = period_table_export_payload(entry, pt, &stamp);
+                    state.pending = Some(PendingExport::File { file_name, content });
                 }
             }
         });
@@ -619,8 +601,53 @@ fn format_share_error(err: &ShareError) -> String {
     err.to_string()
 }
 
-/// 条目行(:583-629 经典形态 Row); 返回是否本帧被点击。
-fn paint_item_row(
+/// 由条目生成待导出内容(作息表两项共用, C09g 第 5 步): 文件名走
+/// `share_file_name`, 内容走 `sleepy_core::format::native_exporter` 对应
+/// 导出器。本列表页的作息表导出组与编辑页分享面板
+/// (`route_seam::period_edit`)共用本函数, 不各自一份。
+pub(super) fn period_table_export_payload(
+    entry: PeriodTableExportEntry,
+    pt: &PeriodTable,
+    stamp: &str,
+) -> (String, String) {
+    match entry {
+        PeriodTableExportEntry::NativeShare => {
+            let content = sleepy_core::format::native_exporter::export_period_table_share_text(pt);
+            (share_file_name(&pt.name, stamp, "sleepy"), content)
+        }
+        PeriodTableExportEntry::Json => {
+            let content = sleepy_core::format::native_exporter::export_period_table_json(pt);
+            (share_file_name(&pt.name, stamp, "json"), content)
+        }
+    }
+}
+
+/// 待导出文件写入结果(成功/失败两态); 取消不经过本函数, 不产生提示
+/// (与安卓 PeriodTableShareSheet 同口径: 面板不自动关闭, 用户主动取消零提示)。
+pub(super) enum PendingExportWriteOutcome {
+    Saved(String),
+    Failed(String),
+}
+
+/// 处理待导出内容(落盘, C09g 第 5 步共用点): `paint_pending_export` 的
+/// "写入文件"按钮与编辑页分享面板共用同一条写入路径, 提示文案口径一致。
+pub(super) fn write_pending_export_file(path: &str, content: &str) -> PendingExportWriteOutcome {
+    match write_export_file(path, content) {
+        Ok(()) => PendingExportWriteOutcome::Saved(format!("已保存到 {path}")),
+        Err(err) => PendingExportWriteOutcome::Failed(format!("导出失败：{err}")),
+    }
+}
+
+/// 待导出文件的默认落盘路径(Downloads 目录对位); `pub(super)` 供分享面板
+/// 预填路径框, 同 `default_save_path` 口径。
+pub(super) fn default_pending_save_path(file_name: &str) -> String {
+    default_save_path(file_name)
+}
+
+/// 条目行(:583-629 经典形态 Row); 返回是否本帧被点击。`pub(super)`:
+/// `route_seam::period_edit` 分享面板复用同一行绘制(C09g 第 5 步), 避免
+/// 另起一份。
+pub(super) fn paint_item_row(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     title: &str,
@@ -707,14 +734,14 @@ fn paint_pending_export(
                     }
                     ui.horizontal(|ui| {
                         if ui.button("写入文件").clicked() {
-                            match write_export_file(&state.pending_path, content) {
-                                Ok(()) => {
-                                    state.status = Some(format!("已保存到 {}", state.pending_path));
+                            match write_pending_export_file(&state.pending_path, content) {
+                                PendingExportWriteOutcome::Saved(msg) => {
+                                    state.status = Some(msg);
                                     state.pending = None;
                                     state.pending_path.clear();
                                 }
-                                Err(err) => {
-                                    state.status = Some(format!("导出失败：{err}"));
+                                PendingExportWriteOutcome::Failed(msg) => {
+                                    state.status = Some(msg);
                                 }
                             }
                         }
@@ -1033,5 +1060,30 @@ mod tests {
         assert!(text.starts_with("【来自Sleepy】\n作息分享："));
         let json = sleepy_core::format::native_exporter::export_period_table_json(&pt);
         assert!(json.contains("startTime"));
+    }
+
+    /// C09g 第 5 步: `period_table_export_payload` 是编辑页分享面板与本页
+    /// 列表组共用的唯一生成点——两项各自拿到扩展名正确的文件名, 内容与
+    /// 核心生成器直接产出的字节一致(不在共用函数里二次加工)。
+    #[test]
+    fn period_table_export_payload_matches_core_generators_by_entry() {
+        let pt = period(9, "作息 A");
+        let stamp = "20261229_000000";
+
+        let (native_name, native_content) =
+            period_table_export_payload(PeriodTableExportEntry::NativeShare, &pt, stamp);
+        assert!(native_name.ends_with(".sleepy"), "{native_name}");
+        assert_eq!(
+            native_content,
+            sleepy_core::format::native_exporter::export_period_table_share_text(&pt)
+        );
+
+        let (json_name, json_content) =
+            period_table_export_payload(PeriodTableExportEntry::Json, &pt, stamp);
+        assert!(json_name.ends_with(".json"), "{json_name}");
+        assert_eq!(
+            json_content,
+            sleepy_core::format::native_exporter::export_period_table_json(&pt)
+        );
     }
 }

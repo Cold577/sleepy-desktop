@@ -3355,7 +3355,28 @@ impl ShellApp {
             state.show_copy_dialog = false;
             return true;
         }
+        // C09g 第 5 步: 分享面板同一优先级, 开着时 Esc/返回只关面板,
+        // 不退出整个编辑页(PeriodTableShareSheet 对位: 面板是页内弹出,
+        // 不是子页)。
+        if state.show_share_sheet {
+            state.show_share_sheet = false;
+            return true;
+        }
         false
+    }
+
+    /// C09g 第 5 步: 分享图标点击(PeriodTableEditScreen.kt 顶栏
+    /// `handleShare`): 页内弹出面板(PeriodTableShareSheet 对位), 不再跳
+    /// `Subpage::Export` 整页。重新打开时清空上一轮的待导出态/路径/提示
+    /// (与安卓每次重新 remember 等价, 避免残留上一张表的导出结果)。
+    fn period_edit_request_share(&mut self) {
+        let Some(state) = self.period_edit.as_mut() else {
+            return;
+        };
+        state.show_share_sheet = true;
+        state.share_pending = None;
+        state.share_pending_path.clear();
+        state.share_status = None;
     }
 
     /// C09g 第 4 步 1/3: 复制图标按钮(PeriodTableEditScreen.kt 顶栏
@@ -9441,6 +9462,49 @@ mod host_tables_wiring {
         assert!(consumed, "弹窗打开时应被消费");
         assert!(app.period_edit.is_some(), "整页不应退出");
         assert!(app.period_edit.as_ref().unwrap().pending.preview.is_none());
+        assert_eq!(app.subpages.last().copied(), Some(Subpage::PeriodEdit));
+    }
+
+    /// C09g 第 5 步: 分享图标点击只开页内面板, 不跳 `Subpage::Export`
+    /// 整页, 子页栈不变(PeriodTableShareSheet 对位)。
+    #[test]
+    fn period_edit_request_share_opens_sheet_without_leaving_page() {
+        let (mut app, _a, _b) = two_table_app();
+        let period_id = app.repo.insert_period_table_stamped(PeriodTable {
+            name: "子作息".to_owned(),
+            nodes_per_day: 8,
+            time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+            ..PeriodTable::default()
+        });
+        app.open_period_edit(period_id);
+        let subpages_before = app.subpages.clone();
+
+        app.period_edit_request_share();
+
+        assert!(app.period_edit.as_ref().unwrap().show_share_sheet);
+        assert!(app.period_edit.as_ref().unwrap().share_pending.is_none());
+        assert_eq!(app.subpages, subpages_before, "不应跳到导出整页");
+    }
+
+    /// C09g 第 5 步: 面板开着时 Esc 只关面板(与保存预览/删除确认/复制命名
+    /// 同一优先级), 不退出编辑页。
+    #[test]
+    fn period_edit_esc_with_open_share_sheet_only_closes_sheet() {
+        let (mut app, _a, _b) = two_table_app();
+        let period_id = app.repo.insert_period_table_stamped(PeriodTable {
+            name: "丑作息".to_owned(),
+            nodes_per_day: 8,
+            time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+            ..PeriodTable::default()
+        });
+        app.open_period_edit(period_id);
+        app.period_edit_request_share();
+
+        let consumed = app.dismiss_period_edit_dialog_on_back();
+
+        assert!(consumed, "面板打开时应被消费");
+        assert!(app.period_edit.is_some(), "整页不应退出");
+        assert!(!app.period_edit.as_ref().unwrap().show_share_sheet);
         assert_eq!(app.subpages.last().copied(), Some(Subpage::PeriodEdit));
     }
 
