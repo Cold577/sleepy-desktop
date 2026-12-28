@@ -131,6 +131,30 @@ where
     pub fn set_holiday_pipeline(&mut self, pipeline: HolidayFetchPipeline<H, Sp>) {
         self.holiday.get_mut().pipeline = pipeline;
     }
+
+    /// 批次 9: 读出内部节假日取数管线这份 `AppPrefs` 克隆副本里, 当前
+    /// 已经写入的节假日年度磁盘缓存键值 (`host::holiday_cache` 的
+    /// `holiday_entries_<year>` / `_loaded` 前缀, 由
+    /// `host::holiday_fetch_pipeline::write_disk_cache` 写入)。这份克隆
+    /// 只是 `main.rs::ReminderWiring::clone_prefs` 从正式 `AppPrefs` 整份
+    /// 拷出的内存副本, 它自己 `persist()` 是空操作, 取数成功写进去的
+    /// 磁盘缓存键永远不会落到正式偏好文件——接线层 (main.rs) 需要每帧把
+    /// 这里读到的键值同步进正式 `AppPrefs`, 否则下一次重建/下一次启动
+    /// 读到的仍是空缓存, 等价于每次都要重新联网。本方法只读, 不改动
+    /// 自身任何状态, 也不触碰设置页自己那条独立的
+    /// `ShellApp::holiday_pipeline`/`AppPrefs`。
+    pub fn holiday_disk_cache_entries(
+        &self,
+    ) -> Vec<(String, sleepy_core::prefs::codec::PrefValue)> {
+        self.holiday
+            .borrow()
+            .prefs
+            .store()
+            .all()
+            .into_iter()
+            .filter(|(key, _)| key.starts_with("holiday_entries_"))
+            .collect()
+    }
 }
 
 impl<H, Sp, S> CoursesSource for ProductionCoursesSource<H, Sp, S>
@@ -474,5 +498,59 @@ mod tests {
         let allowed = src.allows_reminder(1, today);
 
         assert!(allowed);
+    }
+
+    /// 固定成功的假传输层, 专供
+    /// [`holiday_disk_cache_entries_reflects_successful_fetch`] 验证"取数
+    /// 成功后能从这份内部克隆偏好里读出磁盘缓存键"这一步, 不关心具体
+    /// 年份数据内容。
+    #[derive(Clone)]
+    struct AlwaysSucceedHttp;
+
+    impl HolidayHttp for AlwaysSucceedHttp {
+        fn get(&self, _url: &str) -> Result<(u16, String), HolidayHttpError> {
+            Ok((
+                200,
+                r#"{"dates":[{"date":"2026-01-01","name":"元旦","type":"public_holiday"}]}"#
+                    .to_string(),
+            ))
+        }
+    }
+
+    /// 批次 9①: 取数成功后, [`ProductionCoursesSource::holiday_disk_cache_entries`]
+    /// 应该能读到落进内部克隆偏好的 `holiday_entries_<year>`/`_loaded`
+    /// 这组键——main.rs 接线层正是靠这个方法把结果同步回正式偏好(本测试
+    /// 只验证数据可读, 不测接线层本身, 那部分需要真实 `Repo`/sqlite,
+    /// 不在本文件单测范围)。
+    #[test]
+    fn holiday_disk_cache_entries_reflects_successful_fetch() {
+        let today = NaiveDate::from_ymd_opt(2026, 9, 7).unwrap();
+        let mut prefs = prefs();
+        enable_holiday_rules(&mut prefs);
+        let success_pipeline = HolidayFetchPipeline::new(AlwaysSucceedHttp, ImmediateSpawner);
+        let src = ProductionCoursesSource::new(
+            vec![table(1, true, true)],
+            Vec::new(),
+            Vec::new(),
+            Some(1),
+            today,
+            success_pipeline,
+            prefs,
+        );
+
+        assert!(
+            src.holiday_disk_cache_entries().is_empty(),
+            "取数完成前不该凭空出现磁盘缓存键"
+        );
+        // 首次调用只发起后台拉取, 结果要等下一次调用的 drain 才落槽
+        // (与本文件其它用例同一套"连调两次"约定)。
+        let _ = src.allows_reminder(1, today);
+        let _ = src.allows_reminder(1, today);
+
+        let entries = src.holiday_disk_cache_entries();
+        assert!(
+            entries.iter().any(|(k, _)| k == "holiday_entries_2026"),
+            "取数成功后应该能读到 2026 年的磁盘缓存键, 实际: {entries:?}"
+        );
     }
 }

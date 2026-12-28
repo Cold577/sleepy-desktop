@@ -321,11 +321,19 @@ impl ReminderWiring {
     /// 后调一次 `request_recalc`。
     fn poll(
         &mut self,
-        repo: &sleepy_app::host::repo::Repo<JsonFilePrefs, fn() -> i64>,
+        repo: &mut sleepy_app::host::repo::Repo<JsonFilePrefs, fn() -> i64>,
         current_table_id: Option<i64>,
         class_dnd_enabled: bool,
     ) {
         self.runtime.tick(current_table_id, class_dnd_enabled);
+        // 批次 9: 把这一次 `tick` (若恰好到点, 内部会经
+        // `CoursesSource::allows_reminder` → `HolidayFetchPipeline::
+        // get_year_data` 调用 `drain_results` 落槽) 新落进内部克隆偏好的
+        // 节假日年度磁盘缓存同步回正式偏好, 必须排在读探针快照之前:
+        // 这样如果这帧确有新值写入, `RepoPrefsProbe` 读到的就是已经同步
+        // 过的最新状态, 按"数据真的变了"走一次正常的 300ms 合并重建,
+        // 而不是下一帧才发现、又隔一帧才同步, 徒增一轮延迟。
+        self.sync_holiday_disk_cache(repo);
         let clock = ProductionClock::new();
         let db_probe = RepoDbProbe {
             conn: repo.connection(),
@@ -339,9 +347,34 @@ impl ReminderWiring {
         }
     }
 
+    /// 批次 9: 见 [`ProductionCoursesSource::holiday_disk_cache_entries`]
+    /// 文档——那份克隆偏好里的节假日磁盘缓存永远不会自己落到正式偏好
+    /// 文件, 这里按键逐个比较、值不同才写, 只碰
+    /// `holiday_entries_<year>`/`_loaded` 这一个前缀, 不影响其它任何
+    /// 偏好项, 也不触碰设置页自己独立的 `ShellApp::holiday_pipeline`。
+    /// 同步本身只在值确实不同 (通常是"从没有到有"或"失败态变成功") 时
+    /// 才写, 一旦同步过就与克隆那份一致, 不会反复触发写入, 不构成
+    /// 重建循环——下一次 `RepoPrefsProbe` 快照会看到这次写入, 走一次
+    /// 正常的"数据变了"重建, 此后两份只要都不再变就保持稳定。
+    fn sync_holiday_disk_cache(
+        &self,
+        repo: &mut sleepy_app::host::repo::Repo<JsonFilePrefs, fn() -> i64>,
+    ) {
+        let fresh = self.runtime.source().holiday_disk_cache_entries();
+        if fresh.is_empty() {
+            return;
+        }
+        let dest = repo.prefs_mut().store_mut().entries_mut();
+        for (key, value) in fresh {
+            if dest.get(&key) != Some(&value) {
+                dest.insert(key, value);
+            }
+        }
+    }
+
     fn rebuild(
         &mut self,
-        repo: &sleepy_app::host::repo::Repo<JsonFilePrefs, fn() -> i64>,
+        repo: &mut sleepy_app::host::repo::Repo<JsonFilePrefs, fn() -> i64>,
         current_table_id: Option<i64>,
     ) {
         let today = ProductionClock::new().today();
@@ -3322,7 +3355,7 @@ impl eframe::App for ShellApp {
         if let Some(reminder) = self.reminder.as_mut() {
             let current_table_id = self.pipeline.selected_table_id();
             let class_dnd_enabled = self.repo.prefs().is_class_dnd_enabled();
-            reminder.poll(&self.repo, current_table_id, class_dnd_enabled);
+            reminder.poll(&mut self.repo, current_table_id, class_dnd_enabled);
             if let Some(wake_epoch_ms) = reminder.next_wake_epoch_ms() {
                 let now_epoch_ms = ProductionClock::new().now_epoch_ms();
                 let delay_secs = ((wake_epoch_ms - now_epoch_ms).max(0) as f64) / 1000.0;

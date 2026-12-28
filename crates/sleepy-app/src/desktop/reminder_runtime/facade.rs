@@ -160,6 +160,13 @@ where
         self.loop_.next_due_epoch_ms()
     }
 
+    /// 只读借用内部课程来源 (批次 9: 接线层用它读
+    /// `ProductionCoursesSource::holiday_disk_cache_entries` 做取数结果
+    /// 回写, 不需要可变借用)。
+    pub fn source(&self) -> &S {
+        &self.source
+    }
+
     /// 可变借用内部课程来源 (批次 8 接线用: 课表/课程变更后先更新这里的
     /// 快照, 再调 [`Self::request_recalc`])。
     pub fn source_mut(&mut self) -> &mut S {
