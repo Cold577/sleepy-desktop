@@ -7086,7 +7086,19 @@ mod host_tables_wiring {
                     {
                         return false;
                     }
-                    m.vertices.iter().all(|v| v.color == tint)
+                    // 羽化边新增的透明顶点颜色 alpha=0, 不是真实填充色,
+                    // 认色只看不透明顶点, 且至少要有一个(排除整网格全透明
+                    // 的误判)。
+                    let mut has_opaque = false;
+                    let all_opaque_match = m.vertices.iter().all(|v| {
+                        if v.color.a() == 0 {
+                            true
+                        } else {
+                            has_opaque = true;
+                            v.color == tint
+                        }
+                    });
+                    has_opaque && all_opaque_match
                 })
             })
             .map(|m| m.calc_bounds().center())

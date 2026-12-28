@@ -783,7 +783,18 @@ fn android_renderer_viewport_transform_and_scale_uniform() {
     );
     // tint alpha 与路径 alpha 相乘。
     let half = ic::icon_mesh(&icon, rect, Color32::from_rgba_unmultiplied(255, 0, 0, 200));
-    assert!(half.vertices.iter().all(|v| v.color.a() == 200));
+    // 羽化边新增的透明顶点 alpha=0, 不参与 tint*path alpha 的口径校验;
+    // 不透明顶点仍应全部是 200, 且至少有一个。
+    let mut has_opaque = false;
+    assert!(half.vertices.iter().all(|v| {
+        if v.color.a() == 0 {
+            true
+        } else {
+            has_opaque = true;
+            v.color.a() == 200
+        }
+    }));
+    assert!(has_opaque, "半透明 tint 的网格应至少有一个不透明顶点");
 }
 
 #[test]
@@ -1016,7 +1027,18 @@ fn android_nav_item_paints_24dp_icon_and_dot_top_end() {
             "{tab:?} 图标在指示胶囊位(slot center y={icon_center_y})"
         );
         assert!(
-            mesh.vertices.iter().all(|v| v.color == tint),
+            {
+                let mut has_opaque = false;
+                let ok = mesh.vertices.iter().all(|v| {
+                    if v.color.a() == 0 {
+                        true
+                    } else {
+                        has_opaque = true;
+                        v.color == tint
+                    }
+                });
+                has_opaque && ok
+            },
             "{tab:?} tint 单色"
         );
     }
@@ -1055,7 +1077,18 @@ fn frame_has_icon(
                 && m.indices.len() == expected.indices.len()
                 && (b.width() - eb.width()).abs() <= 0.5
                 && (b.height() - eb.height()).abs() <= 0.5
-                && m.vertices.iter().all(|v| v.color == tint)
+                && {
+                    let mut has_opaque = false;
+                    let ok = m.vertices.iter().all(|v| {
+                        if v.color.a() == 0 {
+                            true
+                        } else {
+                            has_opaque = true;
+                            v.color == tint
+                        }
+                    });
+                    has_opaque && ok
+                }
         }
         _ => false,
     })
