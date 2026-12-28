@@ -14,7 +14,8 @@
 
 use chrono::{NaiveDate, TimeZone, Utc};
 use sleepy_app::desktop::reminder::{
-    resync_before_class, AlarmExtras, AlarmPort, CoursesSource, RC_BEFORE_CLASS_BASE,
+    resync_before_class, AlarmExtras, AlarmPort, BeforeClassEnv, CoursesSource,
+    RC_BEFORE_CLASS_BASE,
 };
 use sleepy_app::desktop::reminder_runtime::alarm_port::ProductionBeforeClassEnv;
 use sleepy_core::model::{Course, TimeTable};
