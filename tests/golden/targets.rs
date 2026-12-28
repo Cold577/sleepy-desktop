@@ -89,6 +89,11 @@ pub enum ComponentFamily {
     ExpandableCard,
     SubpageShell,
     WidgetEdit,
+    /// M-071 批次 0: 登录子页「导入此页」入口, 空闲态(按钮可点)。
+    JwImportCaptureBarIdle,
+    /// M-071 批次 0: 登录子页「导入此页」入口, 抓取进行中态(按钮置灰,
+    /// 文案换 `jw_fetching`)。
+    JwImportCaptureBarCapturing,
 }
 
 impl ComponentFamily {
@@ -97,6 +102,8 @@ impl ComponentFamily {
             ComponentFamily::ExpandableCard => "expandable_card",
             ComponentFamily::SubpageShell => "subpage_shell",
             ComponentFamily::WidgetEdit => "widget_edit",
+            ComponentFamily::JwImportCaptureBarIdle => "jw_import_capture_bar_idle",
+            ComponentFamily::JwImportCaptureBarCapturing => "jw_import_capture_bar_capturing",
         }
     }
 }
@@ -795,6 +802,8 @@ fn component_family_from_id(id: &str) -> ComponentFamily {
         "expandable_card" => ComponentFamily::ExpandableCard,
         "subpage_shell" => ComponentFamily::SubpageShell,
         "widget_edit" => ComponentFamily::WidgetEdit,
+        "jw_import_capture_bar_idle" => ComponentFamily::JwImportCaptureBarIdle,
+        "jw_import_capture_bar_capturing" => ComponentFamily::JwImportCaptureBarCapturing,
         other => panic!("scenes.json 未知 component: {other}"),
     }
 }
@@ -1393,6 +1402,16 @@ fn paint_component_frame(
                     scheme,
                     style,
                     "theme_appearance",
+                );
+            }
+            ComponentFamily::JwImportCaptureBarIdle => {
+                let _ = sleepy_app::render::jw_import_capture_bar::paint_jw_import_capture_bar(
+                    ui, scheme, "zh-CN", false, glass,
+                );
+            }
+            ComponentFamily::JwImportCaptureBarCapturing => {
+                let _ = sleepy_app::render::jw_import_capture_bar::paint_jw_import_capture_bar(
+                    ui, scheme, "zh-CN", true, glass,
                 );
             }
         }
