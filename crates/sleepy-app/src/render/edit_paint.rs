@@ -1058,7 +1058,7 @@ pub fn show_course_editor(
         let should_close = course_edit_modal(
             ui,
             scheme,
-            egui::Id::new("course_edit_edge_pick").with(block_id),
+            egui::Id::unique("course_edit_edge_pick").with(block_id),
             &resolve_string("irregular_node_pick"),
             |ui, content_width| {
                 // 预留高度推导见 `EDGE_PICK_SCROLL_RESERVED_DP` 注释。
@@ -1113,13 +1113,13 @@ pub fn show_course_editor(
         let should_close = course_edit_modal(
             ui,
             scheme,
-            egui::Id::new("course_edit_new_slot").with(node),
+            egui::Id::unique("course_edit_new_slot").with(node),
             &fill("irregular_node_new_title", &[&node.to_string()]),
             |ui, content_width| {
                 time_field_with_dialog(
                     ui,
                     scheme,
-                    egui::Id::new("course_edit_new_slot_start").with(node),
+                    egui::Id::unique("course_edit_new_slot_start").with(node),
                     &mut candidate.start,
                     &resolve_string("edge_insert_start_label"),
                     content_width,
@@ -1129,7 +1129,7 @@ pub fn show_course_editor(
                 time_field_with_dialog(
                     ui,
                     scheme,
-                    egui::Id::new("course_edit_new_slot_end").with(node),
+                    egui::Id::unique("course_edit_new_slot_end").with(node),
                     &mut candidate.end,
                     &resolve_string("edge_insert_end_label"),
                     content_width,
@@ -1170,13 +1170,13 @@ pub fn show_course_editor(
         let should_close = course_edit_modal(
             ui,
             scheme,
-            egui::Id::new("course_edit_slot_edit").with(node_val),
+            egui::Id::unique("course_edit_slot_edit").with(node_val),
             &resolve_string("irregular_slot_edit_title").replace("%1$d", &node_val.to_string()),
             |ui, content_width| {
                 time_field_with_dialog(
                     ui,
                     scheme,
-                    egui::Id::new("course_edit_slot_edit_start").with(node_val),
+                    egui::Id::unique("course_edit_slot_edit_start").with(node_val),
                     start,
                     &resolve_string("edge_insert_start_label"),
                     content_width,
@@ -1186,7 +1186,7 @@ pub fn show_course_editor(
                 time_field_with_dialog(
                     ui,
                     scheme,
-                    egui::Id::new("course_edit_slot_edit_end").with(node_val),
+                    egui::Id::unique("course_edit_slot_edit_end").with(node_val),
                     end,
                     &resolve_string("edge_insert_end_label"),
                     content_width,
@@ -1263,9 +1263,10 @@ fn course_edit_modal(
     body: impl FnOnce(&mut Ui, f32),
 ) -> bool {
     let viewport_width = ui.ctx().viewport_rect().width();
-    let dialog_width = (viewport_width - COURSE_EDIT_MODAL_SIDE_MARGIN_DP)
-        .min(COURSE_EDIT_MODAL_MAX_WIDTH_DP)
-        .max(COURSE_EDIT_MODAL_MIN_WIDTH_DP);
+    let dialog_width = (viewport_width - COURSE_EDIT_MODAL_SIDE_MARGIN_DP).clamp(
+        COURSE_EDIT_MODAL_MIN_WIDTH_DP,
+        COURSE_EDIT_MODAL_MAX_WIDTH_DP,
+    );
     let content_width = dialog_width - 2.0 * COURSE_EDIT_MODAL_PADDING_DP;
     let frame = egui::Frame::new()
         .fill(scheme.surface_container_high)
@@ -1331,7 +1332,7 @@ fn edge_candidate_row(
         let mut format = text_format(TypeToken::BodyMedium);
         format.color = fg;
         let job = egui::text::LayoutJob::single_section(label.to_string(), format);
-        let galley = ui.fonts(|f| f.layout_job(job));
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
         let text_pos = egui::pos2(rect.min.x + 16.0, rect.center().y - galley.size().y / 2.0);
         ui.painter().galley(text_pos, galley, fg);
     }
