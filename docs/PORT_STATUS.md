@@ -416,3 +416,22 @@ PR 79（`test/golden-nodate`）在 `tests/golden/scenes.json`、`tests/golden/ta
 这四个 PR 均不含绘制内容变化（PR 83/86 新增的玻璃抓取条/状态机组件当前均无渲染入口可达，PR 84 只接线 `dispatch_capture` 判定路由，PR 85 只新增课前数据源实现），预期现有 208 张基线零变化；并入后推送并开出指向 `feat/desktop-port` 的草稿 PR，golden 作业核对结果与预期一致，208 张基线逐一比对均为 `failures` 为空、`missing_actual` 为空、`missing_baseline` 为空，没有任何一张变化，故不涉及基线入库、总数仍为 208 张。
 
 教务导入链路现状更正：核对 `crates/sleepy-app/src/jw_login/host_wiring.rs` 与 `render/strings_locales.rs` 等渲染侧代码，确认 `request_capture`（经 `jw_capture_dispatch::dispatch_capture` 判定路由）目前只在 `host_wiring.rs` 自身的单元测试里被调用（`cap-1` 两处），渲染侧「导入此页」按钮只有文案常量，没有任何生产代码路径真正触发 `request_capture`。也就是说，教务抓取触发入口尚无生产调用点，目前桌面端没有任何学校能通过这条链路真正完成一次教务课表导入。此前台账或本文档中若有写成「教务直连登录链路已接通/可用」一类表述，均应以此为准改读为：解析器、路由判定、状态机、登录窗口等各段台账点名条目已逐条对齐安卓并通过验收，但各段之间尚未被一个生产调用点串联起来，端到端导入能力目前不存在。本轮未新增该调用点接线，因台账未点名此项，留待后续批次点名后再处理。
+
+### 2026 年 12 月 28 日本轮并入（int/wave16：PR 82、PR 87、PR 88）
+
+本轮在新建的汇总分支 `int/wave16`（从 `origin/feat/desktop-port` 的 `321d0f6` 切出）上，先用 `gh pr checks` 逐一核实三个草稿 PR 当前的线上结论（均为八项全绿），再按顺序合并，均为普通合并提交（`--no-ff`），保留原提交；三个 PR 合并时 Git 均自动完成，未产生冲突标记，无需人工逐处取舍。
+
+| 批次 | 来源 PR | 合并提交 | 该 PR 线上运行 | 结果 |
+| --- | --- | --- | --- | --- |
+| 节假日设置调休卡补充 | PR 82（`feat/holiday-settings-e`） | `a78b952` | https://github.com/lingion/sleepy-desktop/actions/runs/52225847839 | 八项通过 |
+| 提醒运行时课前免打扰与闹钟端口 | PR 87（`feat/reminder-runtime-34`） | `03c7bad` | https://github.com/lingion/sleepy-desktop/actions/runs/52226645979 | 八项通过 |
+| 教务抓取路由接入三套脚本模板 | PR 88（`feat/jw-scripts-a`） | `17b9d18` | https://github.com/lingion/sleepy-desktop/actions/runs/52226331611 | 八项通过 |
+
+本轮未并入及原因：无，三个草稿 PR 全部并入。
+
+教务脚本/提醒现状补充说明（本轮核实，未处理，留待后续批次点名）：
+
+- 教务脚本第一批（超星综合、经典正方、金智 jwapp 三套脚本模板）目前只证明了脚本模板本身的抓取与解析单元测试通过，尚未证明能从脚本执行一路走到课程数据落库，即脚本产出与导入预览/落库尾段之间尚无端到端贯通的证据，本轮未新增打通该链路的调用点。
+- 节假日/课前提醒一旦发出，提醒记录本身尚未存盘（无持久化落地），应用重启或进程结束后已发提醒的状态会丢失，可能导致重复提醒，本轮未处理此项。
+- 本轮新增的课前免打扰判定与闹钟端口（`alarm_port.rs`、`dnd_runtime.rs`）仍是独立实现，尚未接入主程序的提醒调度主循环，即生产代码路径里还没有任何地方真正调用这两个新模块来抑制或改写一次实际提醒，本轮未新增该接线。
+
