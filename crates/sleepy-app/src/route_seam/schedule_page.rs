@@ -177,6 +177,13 @@ fn paint_populated_schedule(
 ) {
     let week = app.pipeline.selected_week();
     let courses = app.pipeline.week_courses(&mut app.repo, week);
+    // G8: remember(selectedTableId) 会话态同步(切表两值重建为偏好值)须在
+    // 顶栏绘制前建立(ScheduleScreen.kt:163-165), 否则换表第一帧顶栏仍用
+    // 旧表比例; 周视图分支提前 return, 故不能留在它之后。
+    app.row_scale_session.sync_table(
+        app.pipeline.selected_table_id(),
+        app.repo.prefs().get_grid_row_scale(),
+    );
     app.paint_schedule_topbar(ui, scheme);
     // u11s: 失败 Toast 短条上屏(真实 Toast 平台面 CI, 与 backup_toast
     // 同款折算); 下一次成功操作不清除, 与安卓 Toast 自然超时语义记档。
@@ -216,12 +223,8 @@ fn paint_populated_schedule(
         .week_grey_days(&mut app.repo, &mut app.holiday_pipeline, week)
         .into_iter()
         .collect();
-    // G8: remember(selectedTableId) 会话态同步(切表两值重建为偏好值),
-    // 捏合手势帧泵(设置开关关闭则手势不挂), 会话缩放注入 env 供行高消费。
-    app.row_scale_session.sync_table(
-        app.pipeline.selected_table_id(),
-        app.repo.prefs().get_grid_row_scale(),
-    );
+    // G8: 捏合手势帧泵(设置开关关闭则手势不挂); 会话缩放同步已提前到
+    // paint_schedule_topbar 之前(周视图分支提前 return 也要同步)。
     app.pump_schedule_pinch(ui);
     // 义务 15: 课表页与浮卡同源 prefs 实值 env。
     let mut env = sleepy_app::host::prefs_bridge::schedule_page_env(
@@ -1300,6 +1303,8 @@ mod schedule_session_state_tests {
     use super::*;
     use sleepy_app::screens::schedule::topbar::ViewMode;
     use sleepy_app::screens::schedule::QuickAddRange;
+    use sleepy_core::migration::database::{CourseDao, SqliteDaos};
+    use sleepy_core::model::{Course, TimeTable};
     use sleepy_core::prefs::store::{AppPrefs, JsonFilePrefs};
 
     fn minimal_app() -> ShellApp {
@@ -1313,6 +1318,112 @@ mod schedule_session_state_tests {
 
     fn sample_course() -> sleepy_core::model::Course {
         sleepy_core::model::Course::default()
+    }
+
+    // 两张各有一节课的课表, 供行高比例换表同步测试复用(detail_app 同款最小夹具)。
+    fn two_table_app() -> (ShellApp, i64, i64) {
+        let repo = sleepy_app::host::repo::Repo::new(
+            sleepy_core::db::open_memory().unwrap(),
+            AppPrefs::new(JsonFilePrefs::in_memory()),
+            (|| 1_700_000_000_000) as fn() -> i64,
+        );
+        let mut app = ShellApp::with_repo(repo, None);
+        app.test_now = Some(
+            chrono::NaiveDate::from_ymd_opt(2026, 9, 21)
+                .unwrap()
+                .and_hms_opt(10, 0, 0)
+                .unwrap(),
+        );
+        let a_id = app
+            .repo
+            .insert_table(TimeTable {
+                name: "甲".to_owned(),
+                start_date: "2026-09-07".to_owned(),
+                max_week: 20,
+                nodes_per_day: 12,
+                time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+                ..TimeTable::default()
+            })
+            .unwrap();
+        let course_a = Course {
+            table_id: a_id,
+            course_name: "高数".to_owned(),
+            day: 1,
+            start_node: 1,
+            step: 2,
+            start_week: 1,
+            end_week: 20,
+            group_id: "g-a".to_owned(),
+            ..Course::default()
+        };
+        CourseDao::insert(&mut SqliteDaos::new(app.repo.connection()), course_a);
+        let b_id = app
+            .repo
+            .insert_table(TimeTable {
+                name: "乙".to_owned(),
+                start_date: "2026-09-07".to_owned(),
+                max_week: 20,
+                nodes_per_day: 12,
+                time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+                ..TimeTable::default()
+            })
+            .unwrap();
+        let course_b = Course {
+            table_id: b_id,
+            course_name: "大物".to_owned(),
+            day: 1,
+            start_node: 1,
+            step: 2,
+            start_week: 1,
+            end_week: 20,
+            group_id: "g-b".to_owned(),
+            ..Course::default()
+        };
+        CourseDao::insert(&mut SqliteDaos::new(app.repo.connection()), course_b);
+        app.reload_data();
+        (app, a_id, b_id)
+    }
+
+    fn paint_once(app: &mut ShellApp, view_mode: ViewMode) {
+        app.schedule_view_mode = view_mode;
+        let ctx = egui::Context::default();
+        sleepy_app::theme::fonts::install_fonts(&ctx);
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(480.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            app.paint_schedule(ui, &scheme, false, crate::course_neutral_argb(&scheme));
+        });
+    }
+
+    // ScheduleScreen.kt:163-165: rowHeightScale/savedRowScale 以课表 id 为
+    // key, 须在顶栏绘制前建立 — 换表第一帧结束时就要属于新课表(卡片视图)。
+    #[test]
+    fn row_scale_syncs_to_new_table_on_first_frame_cards_view() {
+        let (mut app, a_id, b_id) = two_table_app();
+        paint_once(&mut app, ViewMode::Cards);
+        assert_eq!(app.row_scale_session.table_id, Some(a_id));
+        let now = app.data_now();
+        app.pipeline.select_table(&mut app.repo, b_id, now);
+        paint_once(&mut app, ViewMode::Cards);
+        assert_eq!(app.row_scale_session.table_id, Some(b_id));
+    }
+
+    // 周视图分支提前 return, 换表同步仍须在第一帧内完成。
+    #[test]
+    fn row_scale_syncs_to_new_table_on_first_frame_full_view() {
+        let (mut app, a_id, b_id) = two_table_app();
+        paint_once(&mut app, ViewMode::Full);
+        assert_eq!(app.row_scale_session.table_id, Some(a_id));
+        let now = app.data_now();
+        app.pipeline.select_table(&mut app.repo, b_id, now);
+        paint_once(&mut app, ViewMode::Full);
+        assert_eq!(app.row_scale_session.table_id, Some(b_id));
     }
 
     // ScheduleScreen.kt:185 remember(selectedTableId): 首帧(key=None)无旧值
