@@ -85,6 +85,7 @@ pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorS
     let delete_visible = sleepy_app::screens::manage::tables::table_delete_entry_visible(
         app.edit_pending_new.is_some(),
     );
+    let today = app.data_now().date();
     let action = sleepy_app::render::manage::show_edit_table_form_with_editor(
         ui,
         scheme,
@@ -96,7 +97,7 @@ pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorS
         &mut app.edit_editor_state,
         &period_options,
         app.edit_pending_bind,
-        app.data_now().date(),
+        today,
     );
     // P2-2: SmartPeriodEditor 拒收 Toast(SmartPeriodEditor.kt:93
     // updateConfig 拒收即 Toast, 编辑页当场可见)— 独立
