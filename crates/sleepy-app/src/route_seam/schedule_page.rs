@@ -1490,9 +1490,10 @@ mod schedule_session_state_tests {
             )),
             ..Default::default()
         };
-        ctx.run_ui(input, |ui| {
+        let mut out = ctx.run_ui(input, |ui| {
             app.paint_schedule(ui, &scheme, false, crate::course_neutral_argb(&scheme));
         });
+        out.textures_delta.clear();
     }
 
     // ScheduleScreen.kt:163-165: rowHeightScale/savedRowScale 以课表 id 为
@@ -1524,8 +1525,10 @@ mod schedule_session_state_tests {
     // 可比, 不算改变, 不应收掉浮卡。
     #[test]
     fn float_table_session_first_paint_is_not_a_change() {
-        let mut float_state = CourseFloatState::default();
-        float_state.course = Some(sample_course());
+        let mut float_state = CourseFloatState {
+            course: Some(sample_course()),
+            ..Default::default()
+        };
         let mut key: Option<Option<i64>> = None;
         sync_float_table_session(&mut float_state, &mut key, Some(1));
         assert!(float_state.course.is_some());
@@ -1535,8 +1538,10 @@ mod schedule_session_state_tests {
     // 同一课表内换周(跨周拖动)不应收掉浮卡 — 浮卡 key 只认课表 id。
     #[test]
     fn float_table_session_same_table_across_weeks_keeps_float() {
-        let mut float_state = CourseFloatState::default();
-        float_state.course = Some(sample_course());
+        let mut float_state = CourseFloatState {
+            course: Some(sample_course()),
+            ..Default::default()
+        };
         let mut key = Some(Some(1));
         sync_float_table_session(&mut float_state, &mut key, Some(1));
         assert!(float_state.course.is_some());
@@ -1546,8 +1551,10 @@ mod schedule_session_state_tests {
     // paint_schedule 绘制入口)应收掉浮卡。
     #[test]
     fn float_table_session_table_switch_dismisses_float() {
-        let mut float_state = CourseFloatState::default();
-        float_state.course = Some(sample_course());
+        let mut float_state = CourseFloatState {
+            course: Some(sample_course()),
+            ..Default::default()
+        };
         let mut key = Some(Some(1));
         sync_float_table_session(&mut float_state, &mut key, Some(2));
         assert!(float_state.course.is_none());
