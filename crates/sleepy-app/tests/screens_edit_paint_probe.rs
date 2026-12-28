@@ -14,9 +14,10 @@ use sleepy_app::screens::edit::course_occurrence::CourseOccurrence;
 use sleepy_app::screens::edit::occurrence_editor::OccurrenceEditor;
 use sleepy_app::theme::fonts::install_fonts;
 use sleepy_app::theme::palette::light_scheme;
+use sleepy_app::theme::palette::WakeUpColorScheme;
 use sleepy_app::theme::type_scale::{text_format, TypeToken};
 use sleepy_core::model::{Course, TimeTable};
-use sleepy_core::time_table::DEFAULT_TIME_JSON;
+use sleepy_core::time_table::{EdgeCandidate, DEFAULT_TIME_JSON};
 
 fn date(s: &str) -> chrono::NaiveDate {
     chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
@@ -1801,5 +1802,237 @@ fn int_range_slider_with_min_equal_max_paints_summary_only() {
     assert!(
         centers.is_empty(),
         "max<min+1 时不应画出滑杆拇指: {centers:?}"
+    );
+}
+
+// ---- 节次槽位三弹窗(候选层/新建槽位/槽位编辑)改带遮罩 Modal, 保留输入 ----
+
+fn course_editor_for_slot_dialogs() -> CourseEditor {
+    CourseEditor::new(None, None, None, 12)
+}
+
+fn paint_course_editor(
+    c: &Context,
+    ed: &mut CourseEditor,
+    input: RawInput,
+) -> (egui::FullOutput, Vec<CourseEditAction>) {
+    let scheme = light_scheme();
+    let mut actions = Vec::new();
+    let mut out = c.run_ui(input, |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                actions = show_course_editor(
+                    ui,
+                    &scheme,
+                    ed,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    16,
+                    false,
+                );
+            });
+    });
+    out.textures_delta.clear();
+    (out, actions)
+}
+
+/// 弹窗容器矩形: 对位 `course_edit_modal` 的 `surface_container_high` 底色。
+fn slot_modal_rect(output: &egui::FullOutput, scheme: &WakeUpColorScheme) -> egui::Rect {
+    output
+        .shapes
+        .iter()
+        .find_map(|cl| match &cl.shape {
+            Shape::Rect(r) if r.fill == scheme.surface_container_high => Some(r.rect),
+            _ => None,
+        })
+        .expect("弹窗已打开, 应能找到弹窗底色矩形")
+}
+
+/// 候选行矩形(经典/玻璃同为圆角 12, 整行宽、最小高 48): 按底色
+/// (`secondary_container`/`surface_container_highest`)加"宽度接近弹窗内容宽、
+/// 高度 48"过滤, 避免跟页面上同色但窄得多的按钮(如"新增一个上课时段")混淆。
+fn candidate_row_rects(
+    output: &egui::FullOutput,
+    modal_rect: egui::Rect,
+    fill: egui::Color32,
+) -> Vec<egui::Rect> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|cl| match &cl.shape {
+            Shape::Rect(r)
+                if r.fill == fill
+                    && (r.rect.height() - 48.0).abs() < 0.5
+                    && r.rect.width() > 120.0
+                    && modal_rect.contains(r.rect.center()) =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn three_frame_click(
+    c: &Context,
+    ed: &mut CourseEditor,
+    base: &RawInput,
+    pos: egui::Pos2,
+) -> (egui::FullOutput, Vec<CourseEditAction>) {
+    let (_, _) = paint_course_editor(
+        c,
+        ed,
+        RawInput {
+            events: vec![Event::PointerMoved(pos)],
+            ..base.clone()
+        },
+    );
+    let (_, _) = paint_course_editor(
+        c,
+        ed,
+        RawInput {
+            events: vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            }],
+            ..base.clone()
+        },
+    );
+    paint_course_editor(
+        c,
+        ed,
+        RawInput {
+            events: vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::default(),
+            }],
+            ..base.clone()
+        },
+    )
+}
+
+#[test]
+fn new_slot_dialog_input_survives_extra_frames_then_confirms_with_correct_times() {
+    let c = ctx();
+    let mut ed = course_editor_for_slot_dialogs();
+    ed.new_slot_target = Some((
+        1,
+        EdgeCandidate {
+            node: -1,
+            start: "07:10".to_string(),
+            end: "07:50".to_string(),
+            exists: false,
+        },
+    ));
+    let base = base_input();
+    // 弹窗打开后先空画两帧(egui area 初始化 + 尺寸落定)。
+    let _ = paint_course_editor(&c, &mut ed, base.clone());
+    let _ = paint_course_editor(&c, &mut ed, base.clone());
+    // 对应"输入起止时间后再画两帧": 直接在 candidate.start/end 原地编辑,
+    // 不再克隆到帧内局部变量, 值应保持不变。
+    let _ = paint_course_editor(&c, &mut ed, base.clone());
+    let (out, _) = paint_course_editor(&c, &mut ed, base.clone());
+    assert_eq!(
+        ed.new_slot_target
+            .as_ref()
+            .map(|(_, cand)| (cand.start.clone(), cand.end.clone())),
+        Some(("07:10".to_string(), "07:50".to_string())),
+        "未关闭弹窗前, 起止时间不应被重置"
+    );
+    let confirm_pos = text_pos(&out, "添加");
+    let (_, actions) = three_frame_click(&c, &mut ed, &base, confirm_pos);
+    assert_eq!(
+        actions,
+        vec![CourseEditAction::ConfirmNewSlot(
+            "07:10".to_string(),
+            "07:50".to_string()
+        )],
+        "点确认应得到 ConfirmNewSlot 且时间与输入一致"
+    );
+}
+
+#[test]
+fn new_slot_dialog_backdrop_click_cancels_without_writing_back() {
+    let c = ctx();
+    let mut ed = course_editor_for_slot_dialogs();
+    ed.new_slot_target = Some((
+        1,
+        EdgeCandidate {
+            node: -1,
+            start: "07:10".to_string(),
+            end: "07:50".to_string(),
+            exists: false,
+        },
+    ));
+    let base = base_input();
+    let _ = paint_course_editor(&c, &mut ed, base.clone());
+    let opened = paint_course_editor(&c, &mut ed, base.clone()).0;
+    let scheme = light_scheme();
+    let modal_rect = slot_modal_rect(&opened, &scheme);
+    let outside = egui::pos2(4.0, 4.0);
+    assert!(
+        !modal_rect.contains(outside),
+        "测试前提: (4,4) 必须在弹窗矩形 {modal_rect:?} 之外"
+    );
+    let (_, actions) = three_frame_click(&c, &mut ed, &base, outside);
+    assert_eq!(
+        actions,
+        vec![CourseEditAction::CancelNewSlot],
+        "点遮罩应得到取消动作"
+    );
+}
+
+#[test]
+fn edge_candidate_row_click_on_blank_area_emits_action() {
+    let c = ctx();
+    let mut ed = course_editor_for_slot_dialogs();
+    ed.edge_pick_target = Some(1);
+    let base = base_input();
+    let _ = paint_course_editor(&c, &mut ed, base.clone());
+    let opened = paint_course_editor(&c, &mut ed, base.clone()).0;
+    let scheme = light_scheme();
+    let modal_rect = slot_modal_rect(&opened, &scheme);
+    let candidates = ed.edge_candidates(Some(DEFAULT_TIME_JSON));
+    let first = candidates.first().expect("默认课表应至少有一个候选节次");
+    let fill = if first.exists {
+        scheme.secondary_container
+    } else {
+        scheme.surface_container_highest
+    };
+    let rows = candidate_row_rects(&opened, modal_rect, fill);
+    let row = rows.first().expect("应能找到候选行矩形");
+    // 行右端空白处(非文字覆盖区), 仍应命中整行点击。
+    let blank_right = egui::pos2(row.max.x - 4.0, row.center().y);
+    let (_, actions) = three_frame_click(&c, &mut ed, &base, blank_right);
+    let expected = if first.exists {
+        CourseEditAction::PickExistingEdge(first.node)
+    } else {
+        CourseEditAction::OpenNewSlot(1, first.node)
+    };
+    assert_eq!(actions, vec![expected], "候选行右端空白处点击应产生动作");
+}
+
+#[test]
+fn slot_dialog_open_blocks_clicks_to_page_behind() {
+    let c = ctx();
+    let mut ed = course_editor_for_slot_dialogs();
+    // 先不开弹窗, 找到背后"新增一个上课时段"按钮的位置。
+    let base = base_input();
+    let before = paint_course_editor(&c, &mut ed, base.clone()).0;
+    let add_slot_pos = text_pos(&before, "新增一个上课时段");
+    ed.edge_pick_target = Some(1);
+    let _ = paint_course_editor(&c, &mut ed, base.clone());
+    let _ = paint_course_editor(&c, &mut ed, base.clone());
+    let (_, actions) = three_frame_click(&c, &mut ed, &base, add_slot_pos);
+    assert!(
+        !actions.contains(&CourseEditAction::AddSlot),
+        "弹窗打开时点击背后按钮不应产生动作: {actions:?}"
     );
 }

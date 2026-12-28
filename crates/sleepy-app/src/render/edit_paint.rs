@@ -7,6 +7,7 @@ use egui::{Color32, Ui};
 
 use crate::render::segmented::{show_segmented_at, SegmentOption};
 use crate::render::strings::resolve_string;
+use crate::render::time_picker_field::time_field_with_dialog;
 use crate::screens::edit::course_editor::CourseEditor;
 use crate::screens::edit::save_dialogs::Question;
 use crate::theme::course_color::android_parse_color;
@@ -1050,40 +1051,35 @@ pub fn show_course_editor(
         }
     }
     // 候选弹层(EdgeCandidatePickerDialog :1973-2034): Before 升序 + After 升序,
-    // 已有槽位显示默认时间, 新建候选点击进 NewEdgeSlotDialog。
+    // 已有槽位显示默认时间, 新建候选点击进 NewEdgeSlotDialog。三弹窗共用
+    // `course_edit_modal` 外壳(带遮罩, 点遮罩/Esc 取消)。
     if let Some(block_id) = editor.edge_pick_target {
         let mut answer = None;
-        egui::Window::new(resolve_string("irregular_node_pick"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ui.ctx(), |ui| {
-                // 预留高度: 该弹窗用 egui::Window(带默认标题栏), 不是自定义
-                // Frame, 口径换一套对应常量: Window 默认 window_margin 上下
-                // 2*6=12(egui 0.38.0 style/spacing.rs:118) + 标题栏按钮分配
-                // 高度取 TextStyle::Heading 字号 18pt(style/text_style.rs:240)
-                // 的通常行高, 近似 18*1.25≈22(containers/window.rs:1355
-                // heading_font_height, 与 icon_width=14 比较取较大者仍是
-                // 该近似值) + 标题栏与正文、列表与取消按钮两条默认
-                // item_spacing.y=4(style/spacing.rs:117) 共 8 + 取消按钮默认
-                // interact_size.y=20, 合计 12+22+8+20=62。
+        let should_close = course_edit_modal(
+            ui,
+            scheme,
+            egui::Id::new("course_edit_edge_pick").with(block_id),
+            &resolve_string("irregular_node_pick"),
+            |ui, content_width| {
+                // 预留高度推导见 `EDGE_PICK_SCROLL_RESERVED_DP` 注释。
                 let scroll_limit = crate::render::scroll_limit::scroll_area_height_limit(
                     360.0,
                     ui.ctx().content_rect().height(),
-                    62.0,
+                    EDGE_PICK_SCROLL_RESERVED_DP,
                 );
                 egui::ScrollArea::vertical()
                     .max_height(scroll_limit)
                     .min_scrolled_height(scroll_limit)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
                         for c in &candidates {
                             let label = if c.exists {
                                 fill("edge_node_range", &[&c.node.to_string(), &c.start, &c.end])
                             } else {
                                 fill("irregular_node_new", &[&c.node.to_string()])
                             };
-                            if ui.selectable_label(false, label).clicked() {
+                            if edge_candidate_row(ui, scheme, &label, c.exists).clicked() {
                                 answer = Some(if c.exists {
                                     CourseEditAction::PickExistingEdge(c.node)
                                 } else {
@@ -1092,77 +1088,254 @@ pub fn show_course_editor(
                             }
                         }
                     });
-                if ui.button(resolve_string("cancel")).clicked() {
-                    answer = Some(CourseEditAction::CancelEdgePick);
-                }
-            });
+                course_edit_modal_buttons(ui, content_width, |ui| {
+                    if ui
+                        .add(secondary_dialog_button(scheme, &resolve_string("cancel")))
+                        .clicked()
+                    {
+                        answer = Some(CourseEditAction::CancelEdgePick);
+                    }
+                });
+            },
+        );
+        if should_close && answer.is_none() {
+            answer = Some(CourseEditAction::CancelEdgePick);
+        }
         actions.extend(answer);
     }
     // 新建槽位对话框(NewEdgeSlotDialog :2038-2083): 起止时间两输入 + 添加。
-    if let Some((block_id, candidate)) = editor.new_slot_target.as_mut() {
-        let mut start = candidate.start.clone();
-        let mut end = candidate.end.clone();
-        let mut valid = true;
-        egui::Window::new(fill(
-            "irregular_node_new_title",
-            &[&candidate.node.to_string()],
-        ))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ui.ctx(), |ui| {
-            ui.label(resolve_string("edge_insert_start_label"));
-            ui.text_edit_singleline(&mut start);
-            ui.label(resolve_string("edge_insert_end_label"));
-            ui.text_edit_singleline(&mut end);
-            valid = parse_ok(&start) && parse_ok(&end);
-            if ui
-                .add_enabled(valid, egui::Button::new(resolve_string("edge_insert_ok")))
-                .clicked()
-            {
-                actions.push(CourseEditAction::ConfirmNewSlot(start.clone(), end.clone()));
-                let _ = block_id;
-            }
-            if ui.button(resolve_string("cancel")).clicked() {
-                actions.push(CourseEditAction::CancelNewSlot);
-            }
-        });
+    // 直接在 `candidate.start`/`candidate.end`(来自 `editor.new_slot_target`
+    // 的 `&mut` 引用)上就地编辑, 不再克隆到帧内局部变量——此前克隆后只读不
+    // 写回, 用户输入到下一帧就丢失, 这里一并修掉。
+    if let Some((_, candidate)) = editor.new_slot_target.as_mut() {
+        let node = candidate.node;
+        let mut answer = None;
+        let should_close = course_edit_modal(
+            ui,
+            scheme,
+            egui::Id::new("course_edit_new_slot").with(node),
+            &fill("irregular_node_new_title", &[&node.to_string()]),
+            |ui, content_width| {
+                time_field_with_dialog(
+                    ui,
+                    scheme,
+                    egui::Id::new("course_edit_new_slot_start").with(node),
+                    &mut candidate.start,
+                    &resolve_string("edge_insert_start_label"),
+                    content_width,
+                    false,
+                );
+                ui.add_space(12.0);
+                time_field_with_dialog(
+                    ui,
+                    scheme,
+                    egui::Id::new("course_edit_new_slot_end").with(node),
+                    &mut candidate.end,
+                    &resolve_string("edge_insert_end_label"),
+                    content_width,
+                    false,
+                );
+                let valid = parse_ok(&candidate.start) && parse_ok(&candidate.end);
+                course_edit_modal_buttons(ui, content_width, |ui| {
+                    if ui
+                        .add_enabled(
+                            valid,
+                            primary_dialog_button(scheme, &resolve_string("edge_insert_ok")),
+                        )
+                        .clicked()
+                    {
+                        answer = Some(CourseEditAction::ConfirmNewSlot(
+                            candidate.start.clone(),
+                            candidate.end.clone(),
+                        ));
+                    }
+                    if ui
+                        .add(secondary_dialog_button(scheme, &resolve_string("cancel")))
+                        .clicked()
+                    {
+                        answer = Some(CourseEditAction::CancelNewSlot);
+                    }
+                });
+            },
+        );
+        if should_close && answer.is_none() {
+            answer = Some(CourseEditAction::CancelNewSlot);
+        }
+        actions.extend(answer);
     }
     // 槽位默认时间编辑对话框(SlotEditDialog :2087-2134)。
     if let Some((node, start, end)) = editor.slot_edit_target.as_mut() {
-        let mut valid = true;
-        egui::Window::new(
-            resolve_string("irregular_slot_edit_title").replace("%1$d", &node.to_string()),
-        )
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ui.ctx(), |ui| {
-            ui.label(resolve_string("edge_insert_start_label"));
-            ui.text_edit_singleline(start);
-            ui.label(resolve_string("edge_insert_end_label"));
-            ui.text_edit_singleline(end);
-            valid = parse_ok(start) && parse_ok(end);
-            if ui
-                .add_enabled(valid, egui::Button::new(resolve_string("edge_insert_ok")))
-                .clicked()
-            {
-                actions.push(CourseEditAction::ConfirmSlotEdit(
-                    *node,
-                    start.clone(),
-                    end.clone(),
-                ));
-            }
-            if ui.button(resolve_string("cancel")).clicked() {
-                actions.push(CourseEditAction::CancelSlotEdit);
-            }
-        });
+        let node_val = *node;
+        let mut answer = None;
+        let should_close = course_edit_modal(
+            ui,
+            scheme,
+            egui::Id::new("course_edit_slot_edit").with(node_val),
+            &resolve_string("irregular_slot_edit_title").replace("%1$d", &node_val.to_string()),
+            |ui, content_width| {
+                time_field_with_dialog(
+                    ui,
+                    scheme,
+                    egui::Id::new("course_edit_slot_edit_start").with(node_val),
+                    start,
+                    &resolve_string("edge_insert_start_label"),
+                    content_width,
+                    false,
+                );
+                ui.add_space(12.0);
+                time_field_with_dialog(
+                    ui,
+                    scheme,
+                    egui::Id::new("course_edit_slot_edit_end").with(node_val),
+                    end,
+                    &resolve_string("edge_insert_end_label"),
+                    content_width,
+                    false,
+                );
+                let valid = parse_ok(start) && parse_ok(end);
+                course_edit_modal_buttons(ui, content_width, |ui| {
+                    if ui
+                        .add_enabled(
+                            valid,
+                            primary_dialog_button(scheme, &resolve_string("edge_insert_ok")),
+                        )
+                        .clicked()
+                    {
+                        answer = Some(CourseEditAction::ConfirmSlotEdit(
+                            node_val,
+                            start.clone(),
+                            end.clone(),
+                        ));
+                    }
+                    if ui
+                        .add(secondary_dialog_button(scheme, &resolve_string("cancel")))
+                        .clicked()
+                    {
+                        answer = Some(CourseEditAction::CancelSlotEdit);
+                    }
+                });
+            },
+        );
+        if should_close && answer.is_none() {
+            answer = Some(CourseEditAction::CancelSlotEdit);
+        }
+        actions.extend(answer);
     }
     actions
 }
 
 fn parse_ok(v: &str) -> bool {
     crate::screens::edit::validation::parse_hm(v).is_some()
+}
+
+/// 弹窗外壳宽度: 280..560, 且不超过视口宽减 48(两侧各留 24, 与
+/// `DIALOG_PADDING_DP` 同值)。
+const COURSE_EDIT_MODAL_MIN_WIDTH_DP: f32 = 280.0;
+const COURSE_EDIT_MODAL_MAX_WIDTH_DP: f32 = 560.0;
+const COURSE_EDIT_MODAL_SIDE_MARGIN_DP: f32 = 48.0;
+const COURSE_EDIT_MODAL_PADDING_DP: f32 = 24.0;
+/// 标题(`headlineSmall`)与正文间距。
+const COURSE_EDIT_MODAL_TITLE_GAP_DP: f32 = 16.0;
+/// 正文与按钮行间距。
+const COURSE_EDIT_MODAL_BUTTON_GAP_DP: f32 = 24.0;
+/// 按钮行内按钮间距。
+const COURSE_EDIT_MODAL_BUTTON_SPACING_DP: f32 = 8.0;
+/// 候选弹层滚动区预留高度: 外壳上下内边距各 24(`COURSE_EDIT_MODAL_PADDING_DP`
+/// 的两倍, 共 48) + 标题 `headlineSmall` 行高 32(`theme/type_scale.rs`
+/// `HeadlineSmall` 规格) + 标题-正文间距 16 + 正文-按钮行间距 24 + 取消按钮
+/// 默认 `interact_size.y` 20(egui 0.38.0 `style/spacing.rs:122`), 合计
+/// 48+32+16+24+20=140。
+const EDGE_PICK_SCROLL_RESERVED_DP: f32 = 140.0;
+
+/// 候选弹层/新建槽位/槽位编辑三弹窗共用的外壳: `egui::Modal`(带遮罩),
+/// 圆角 28(`ShapeToken::ExtraLarge`), 底色 `surface_container_high`,
+/// 内边距 24, 标题 `headlineSmall`。`body` 画正文(含按钮行), 收到的
+/// `content_width` 与外壳内边距后的可用宽一致, 供 `ui.set_width` 与
+/// `course_edit_modal_buttons` 复用。
+///
+/// 返回 true 表示本帧点了遮罩或按了 Esc(取消): 对位安卓 `onDismissRequest`,
+/// 值不写回。调用点据此关闭/清空自己持有的弹窗状态。
+fn course_edit_modal(
+    ui: &mut Ui,
+    scheme: &WakeUpColorScheme,
+    id: egui::Id,
+    title: &str,
+    body: impl FnOnce(&mut Ui, f32),
+) -> bool {
+    let viewport_width = ui.ctx().viewport_rect().width();
+    let dialog_width = (viewport_width - COURSE_EDIT_MODAL_SIDE_MARGIN_DP)
+        .min(COURSE_EDIT_MODAL_MAX_WIDTH_DP)
+        .max(COURSE_EDIT_MODAL_MIN_WIDTH_DP);
+    let content_width = dialog_width - 2.0 * COURSE_EDIT_MODAL_PADDING_DP;
+    let frame = egui::Frame::new()
+        .fill(scheme.surface_container_high)
+        .corner_radius(corner_radius(ShapeToken::ExtraLarge))
+        .inner_margin(egui::Margin::same(COURSE_EDIT_MODAL_PADDING_DP as i8));
+    let modal = egui::Modal::new(id).frame(frame).show(ui.ctx(), |ui| {
+        ui.set_width(content_width);
+        styled_label(ui, title, TypeToken::HeadlineSmall, scheme.on_surface);
+        ui.add_space(COURSE_EDIT_MODAL_TITLE_GAP_DP);
+        body(ui, content_width);
+    });
+    modal.should_close()
+}
+
+/// 按钮行: 右对齐, 间距 8, 与正文间距 24; `add_buttons` 按"从右到左"的视觉
+/// 顺序画(先画的在最右边), 对位安卓 AlertDialog confirmButton 在右、
+/// dismissButton 在左的顺序。
+fn course_edit_modal_buttons(ui: &mut Ui, content_width: f32, add_buttons: impl FnOnce(&mut Ui)) {
+    ui.add_space(COURSE_EDIT_MODAL_BUTTON_GAP_DP);
+    ui.allocate_ui_with_layout(
+        egui::vec2(content_width, 0.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = COURSE_EDIT_MODAL_BUTTON_SPACING_DP;
+            add_buttons(ui);
+        },
+    );
+}
+
+/// 确认键: `primary` 底、`on_primary` 字(:1342-1372 一类弹窗的 confirmButton
+/// 配色)。
+fn primary_dialog_button(scheme: &WakeUpColorScheme, label: &str) -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new(label.to_string()).color(scheme.on_primary))
+        .fill(scheme.primary)
+}
+
+/// 取消/次键: `secondary_container` 底、`on_secondary_container` 字。
+fn secondary_dialog_button(scheme: &WakeUpColorScheme, label: &str) -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new(label.to_string()).color(scheme.on_secondary_container))
+        .fill(scheme.secondary_container)
+}
+
+/// 候选行(`EdgeCandidatePickerDialog` 列表项 :1990-2015): 整行可点, 最小高
+/// 48, 整宽, 圆角 `ShapeToken::Medium`(12, 经典/玻璃同值), 横向内边距 16,
+/// 文字 `bodyMedium`; 已有槽位 `secondary_container`/`on_secondary_container`,
+/// 新建候选 `surface_container_highest`/`on_surface`。
+fn edge_candidate_row(
+    ui: &mut Ui,
+    scheme: &WakeUpColorScheme,
+    label: &str,
+    exists: bool,
+) -> egui::Response {
+    let (bg, fg) = if exists {
+        (scheme.secondary_container, scheme.on_secondary_container)
+    } else {
+        (scheme.surface_container_highest, scheme.on_surface)
+    };
+    let desired = egui::vec2(ui.available_width(), 48.0);
+    let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect_filled(rect, corner_radius(ShapeToken::Medium), bg);
+        let mut format = text_format(TypeToken::BodyMedium);
+        format.color = fg;
+        let job = egui::text::LayoutJob::single_section(label.to_string(), format);
+        let galley = ui.fonts(|f| f.layout_job(job));
+        let text_pos = egui::pos2(rect.min.x + 16.0, rect.center().y - galley.size().y / 2.0);
+        ui.painter().galley(text_pos, galley, fg);
+    }
+    response
 }
 
 /// ColorPickerDialog 绘制(:54-152): SV 面板 + 色相滑条 + 预览/hex + 确定/取消。
