@@ -62,9 +62,30 @@ fn canonical(key: &str) -> &str {
     }
 }
 
-/// 键 → 中文文案单点。未知键原样返回。
+thread_local! {
+    /// 当前界面线程使用的语言标签; 用线程局部而非进程全局, 避免并行测试互相污染。
+    static UI_LOCALE: std::cell::RefCell<String> = std::cell::RefCell::new("zh-CN".to_string());
+}
+
+/// 设置当前线程的界面语言。语言未变时不重复分配。
+pub fn set_ui_locale(locale: &str) {
+    UI_LOCALE.with(|cell| {
+        let mut current = cell.borrow_mut();
+        if current.as_str() != locale {
+            *current = locale.to_string();
+        }
+    });
+}
+
+/// 读取当前线程的界面语言。
+pub fn current_ui_locale() -> String {
+    UI_LOCALE.with(|cell| cell.borrow().clone())
+}
+
+/// 键 → 当前界面线程语言对应文案单点。未知键原样返回。
 pub fn resolve_string(key: &str) -> String {
-    resolve_string_locale(key, "zh-CN")
+    let locale = current_ui_locale();
+    resolve_string_locale(key, &locale)
 }
 
 /// 五张语言表由 tools/gen_strings.py 从安卓基线 res 全量生成, 见 strings_locales.rs。
@@ -113,3 +134,47 @@ fn is_traditional_chinese(locale: &str) -> bool {
 // N3: 画廊标题决策唯一真源 = screens/widgets/gallery.rs 已锁单点
 // collapsed_display_name(:375-378 base+多尺寸) / expanded_display_name(:431-433 base only)。
 // render 层原 gallery_group_title 重写决策且放置错位, 已删除; 调用点直接消费已锁单点。
+
+#[cfg(test)]
+mod ui_locale_tests {
+    use super::*;
+
+    #[test]
+    fn default_locale_is_zh_cn() {
+        let text = resolve_string("reminder_master");
+        assert_eq!(text, resolve_string_locale("reminder_master", "zh-CN"));
+    }
+
+    #[test]
+    fn set_ui_locale_en_switches_resolve_string() {
+        set_ui_locale("en");
+        let text = resolve_string("reminder_master");
+        assert_eq!(text, resolve_string_locale("reminder_master", "en"));
+        set_ui_locale("zh-CN");
+    }
+
+    #[test]
+    fn set_ui_locale_zh_tw_switches_resolve_string() {
+        set_ui_locale("zh-TW");
+        let text = resolve_string("reminder_master");
+        assert_eq!(text, resolve_string_locale("reminder_master", "zh-TW"));
+        set_ui_locale("zh-CN");
+    }
+
+    #[test]
+    fn other_thread_is_not_affected() {
+        set_ui_locale("en");
+        let handle = std::thread::spawn(|| {
+            // 新线程默认仍是 zh-CN, 不受主线程 set_ui_locale("en") 影响。
+            assert_eq!(current_ui_locale(), "zh-CN");
+            resolve_string("reminder_master")
+        });
+        let other_text = handle.join().unwrap();
+        assert_eq!(
+            other_text,
+            resolve_string_locale("reminder_master", "zh-CN")
+        );
+        assert_eq!(current_ui_locale(), "en");
+        set_ui_locale("zh-CN");
+    }
+}

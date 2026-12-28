@@ -25,7 +25,7 @@ use sleepy_app::render::float_host::FloatReturnHost;
 use sleepy_app::render::nav::NavStyle;
 use sleepy_app::render::settings::show_settings_row;
 use sleepy_app::render::sheets::{sheet_top_corner, show_course_detail_sheet, DetailSheetAction};
-use sleepy_app::render::strings::resolve_string;
+use sleepy_app::render::strings::{resolve_string, set_ui_locale};
 use sleepy_app::render::theme::{scheme_to_style, EguiOsTheme};
 use sleepy_app::screens::import::draft_box::DraftBox;
 use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
@@ -3491,6 +3491,9 @@ impl eframe::App for ShellApp {
     // `ui.ctx()` (`ui` 这里压根拿不到)。测试/截图构造路径 (`self.reminder
     // == None`) 不受影响, 仍然什么都不做。
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // fix/ui-locale: 窗口隐藏也会走这个入口, 必须在最前面同步界面语言,
+        // 否则最小化期间 resolve_string 仍停在上一次画面可见时的语言。
+        set_ui_locale(&self.repo.prefs().get_language());
         if let Some(reminder) = self.reminder.as_mut() {
             let current_table_id = self.pipeline.selected_table_id();
             let class_dnd_enabled = self.repo.prefs().is_class_dnd_enabled();
@@ -3505,6 +3508,10 @@ impl eframe::App for ShellApp {
 
     // eframe 0.38 契约: App::ui(&mut egui::Ui, &mut Frame)(epi.rs:197)。
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // fix/ui-locale: 每帧绘制最开头同步界面语言, 保证本帧内全部
+        // resolve_string 调用(约 330 处)都跟随设置页当前语言, 而不是
+        // 固定简体中文。语言未变时 set_ui_locale 内部不重复分配。
+        set_ui_locale(&self.repo.prefs().get_language());
         // 主题注入 (义务8): prefs + OS 深浅 → ThemeResolution → egui Style,
         // 逐帧重解 (设置页改动下一帧生效), 无跨帧缓存。
         let os = EguiOsTheme(ui.ctx().system_theme());
@@ -14818,6 +14825,41 @@ mod holiday_route_wiring {
             table_holiday_texts.iter().any(|t| t == "国庆节"),
             "TableHoliday 须画出调休映射卡标题; 实得 {table_holiday_texts:?}"
         );
+    }
+
+    /// fix/ui-locale: 设置页切到英文后, 画一帧「关于」子页, 断言不依赖
+    /// 显式 `resolve_string_locale` 调用的普通 `resolve_string("about_update")`
+    /// 也跟着变成英文(验证 330 处普通调用点共享同一当前界面语言)。
+    /// 用 `about_update`(「获取更新」/"Check for Updates") 而不是
+    /// `about_feedback_email`, 因为后者只是图标按钮的悬停说明, 不会画成
+    /// 文字节点。界面语言的恢复放在 `catch_unwind` 里, 断言失败时也会
+    /// 执行, 避免污染同线程后续测试。
+    #[test]
+    fn switching_ui_locale_to_en_changes_plain_resolve_string_calls() {
+        let (mut app, _a, _b) = two_tables_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+
+        app.repo.prefs_mut().set_language("en");
+        sleepy_app::render::strings::set_ui_locale(&app.repo.prefs().get_language());
+        let en_label = sleepy_app::render::strings::resolve_string_locale("about_update", "en");
+        let zh_label = sleepy_app::render::strings::resolve_string_locale("about_update", "zh-CN");
+        assert_eq!(en_label, "Check for Updates");
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let about_texts = subpage_texts(&ctx, &mut app, Subpage::Mine(MineRoute::About));
+            assert!(
+                about_texts.iter().any(|t| t == &en_label),
+                "切到英文后「关于」页普通 resolve_string 调用也应出英文; 实得 {about_texts:?}"
+            );
+            assert!(
+                !about_texts.iter().any(|t| t == &zh_label),
+                "切到英文后不应再画出简体中文文案; 实得 {about_texts:?}"
+            );
+        }));
+
+        sleepy_app::render::strings::set_ui_locale("zh-CN");
+        result.unwrap();
     }
 
     /// 步骤 4 之二: 在非当前课表(乙=b)上打开 `TableHoliday`, 展开调休映射卡
