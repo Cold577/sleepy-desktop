@@ -1,3 +1,4 @@
+
 (function(){
   var base = /^\/admin(\/|$)/.test(location.pathname) ? '/admin' : '';
   var initialUrl = location.href;
