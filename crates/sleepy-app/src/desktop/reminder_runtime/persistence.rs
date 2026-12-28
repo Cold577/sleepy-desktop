@@ -54,6 +54,7 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -73,9 +74,17 @@ struct LedgerDoc {
 /// 已排闹钟账本的一个落盘文件实例; 路径由调用方注入 (生产取
 /// `DataPaths::alarm_ledger()`, 取不到数据根目录时降级 [`Self::in_memory`],
 /// 与库/主偏好/WebDAV 三个落盘文档同一降级策略, 测试同样可以直接取临时路径)。
+/// 纯内存降级 (`path` 为空) 时仍然保留一份进程内 `memory` 副本做真正的同实例
+/// 读写回环——这不是半吊子落盘, 只是同一个 `FileArmedCodesLedger` 实例自己的
+/// 一次 `save` 之后紧跟的 `load` 必须读到刚存的值 (对位安卓
+/// `SharedPreferences.edit().apply()` 的内存先行可见语义, `apply()` 异步落盘前
+/// 立刻可从同一个 `SharedPreferences` 对象读回), 只是跨进程/跨实例不保留
+/// (等价于没有取得数据根目录时"这次启动的状态不落盘, 退出后就没了"的既有
+/// 降级哲学, 与库/主偏好/WebDAV 三个文档同一个决策)。
 #[derive(Debug, Clone)]
 pub struct FileArmedCodesLedger {
     path: Option<PathBuf>,
+    memory: Arc<Mutex<BTreeSet<i32>>>,
 }
 
 impl FileArmedCodesLedger {
@@ -83,23 +92,33 @@ impl FileArmedCodesLedger {
     pub fn at(path: impl Into<PathBuf>) -> Self {
         Self {
             path: Some(path.into()),
+            memory: Arc::new(Mutex::new(BTreeSet::new())),
         }
     }
 
-    /// 纯内存 (未取得数据根目录时的降级路径)。
+    /// 纯内存 (未取得数据根目录时的降级路径); 同实例内 `save`/`load` 仍然
+    /// 真实回环 (见本结构体文档), 跨实例/跨进程不保留。
     pub fn in_memory() -> Self {
-        Self { path: None }
+        Self {
+            path: None,
+            memory: Arc::new(Mutex::new(BTreeSet::new())),
+        }
     }
 
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
-    /// 文件缺失/损坏/形状不对/纯内存实例都回空集, 不 panic、不向上抛错 (见本文件
-    /// 头落盘格式一节)。
+    /// 有真实路径: 文件缺失/损坏/形状不对都回空集, 不 panic、不向上抛错 (见
+    /// 本文件头落盘格式一节)。纯内存实例: 回同实例上一次 `save` 的值 (首次
+    /// 为空集)。
     pub fn load(&self) -> BTreeSet<i32> {
         let Some(path) = &self.path else {
-            return BTreeSet::new();
+            return self
+                .memory
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
         };
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
@@ -110,13 +129,15 @@ impl FileArmedCodesLedger {
             .unwrap_or_default()
     }
 
-    /// 临时文件 + 同目录原子改名落盘; 纯内存实例为空操作。调用方
+    /// 临时文件 + 同目录原子改名落盘; 纯内存实例只写回本实例的 `memory`
+    /// (不触碰文件系统)。调用方
     /// (`ProductionBeforeClassEnv::save_armed_codes`) 按 `BeforeClassEnv` trait
     /// 不允许失败的签名, 吞掉真实 IO 错误 (权限等) 而不是让业务线程 panic, 与
     /// 安卓 `SharedPreferences.edit().apply()` 异步落盘失败不影响调用方这一点
     /// 同构 (`apply()` 本身不把错误报给调用方)。
     pub fn save(&self, codes: &BTreeSet<i32>) -> io::Result<()> {
         let Some(path) = &self.path else {
+            *self.memory.lock().unwrap_or_else(|p| p.into_inner()) = codes.clone();
             return Ok(());
         };
         if let Some(parent) = path.parent() {
@@ -209,11 +230,19 @@ mod tests {
     }
 
     #[test]
-    fn in_memory_instance_is_a_noop_round_trip_always_empty() {
+    fn in_memory_instance_round_trips_within_itself_but_not_across_new_instances() {
         let ledger = FileArmedCodesLedger::in_memory();
         assert!(ledger.load().is_empty());
         ledger.save(&[1].into_iter().collect()).unwrap();
-        assert!(ledger.load().is_empty());
+        assert_eq!(
+            ledger.load(),
+            [1].into_iter().collect(),
+            "同一个纯内存实例内, save 之后紧跟的 load 必须读到刚存的值"
+        );
+
+        // 新建的另一个纯内存实例 (对位真正的「重启」) 不共享状态, 从空集开始。
+        let fresh = FileArmedCodesLedger::in_memory();
+        assert!(fresh.load().is_empty());
     }
 
     #[test]
