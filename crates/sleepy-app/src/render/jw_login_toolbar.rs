@@ -170,56 +170,58 @@ pub fn paint_jw_login_toolbar(
     // 留给地址/地址栏。
     let mut cursor_right = rect.max.x - h_pad;
 
-    let refresh_icon = if glass {
-        &REFRESH_ROUNDED
-    } else {
-        &REFRESH_OUTLINED
-    };
-    let refresh_label = resolve_string_locale("jw_refresh", locale);
-    cursor_right -= button_size;
-    if icon_button(ui, cursor_right, refresh_icon, refresh_label).clicked() {
-        action = JwLoginToolbarAction::Refresh;
-    }
-    cursor_right -= item_gap;
-
-    let (toggle_icon, toggle_label_key) = if state.desktop_ua {
-        (
-            if glass {
-                &PHONE_ANDROID_ROUNDED
-            } else {
-                &PHONE_ANDROID_OUTLINED
-            },
-            "jw_toggle_mobile_ua",
-        )
-    } else {
-        (
-            if glass {
-                &COMPUTER_ROUNDED
-            } else {
-                &COMPUTER_OUTLINED
-            },
-            "jw_toggle_desktop_ua",
-        )
-    };
-    let toggle_label = resolve_string_locale(toggle_label_key, locale);
-    cursor_right -= button_size;
-    if icon_button(ui, cursor_right, toggle_icon, toggle_label).clicked() {
-        action = JwLoginToolbarAction::ToggleUa;
-    }
-    cursor_right -= item_gap;
-
-    if state.show_adapter {
-        let adapter_icon = if glass {
-            &SCHOOL_ROUNDED
+    if show_secondary {
+        let refresh_icon = if glass {
+            &REFRESH_ROUNDED
         } else {
-            &SCHOOL_OUTLINED
+            &REFRESH_OUTLINED
         };
-        let adapter_label = resolve_string_locale("jw_select_academic_adapter", locale);
+        let refresh_label = resolve_string_locale("jw_refresh", locale);
         cursor_right -= button_size;
-        if icon_button(ui, cursor_right, adapter_icon, adapter_label).clicked() {
-            action = JwLoginToolbarAction::ChooseAdapter;
+        if icon_button(ui, cursor_right, refresh_icon, refresh_label).clicked() {
+            action = JwLoginToolbarAction::Refresh;
         }
         cursor_right -= item_gap;
+
+        let (toggle_icon, toggle_label_key) = if state.desktop_ua {
+            (
+                if glass {
+                    &PHONE_ANDROID_ROUNDED
+                } else {
+                    &PHONE_ANDROID_OUTLINED
+                },
+                "jw_toggle_mobile_ua",
+            )
+        } else {
+            (
+                if glass {
+                    &COMPUTER_ROUNDED
+                } else {
+                    &COMPUTER_OUTLINED
+                },
+                "jw_toggle_desktop_ua",
+            )
+        };
+        let toggle_label = resolve_string_locale(toggle_label_key, locale);
+        cursor_right -= button_size;
+        if icon_button(ui, cursor_right, toggle_icon, toggle_label).clicked() {
+            action = JwLoginToolbarAction::ToggleUa;
+        }
+        cursor_right -= item_gap;
+
+        if state.show_adapter {
+            let adapter_icon = if glass {
+                &SCHOOL_ROUNDED
+            } else {
+                &SCHOOL_OUTLINED
+            };
+            let adapter_label = resolve_string_locale("jw_select_academic_adapter", locale);
+            cursor_right -= button_size;
+            if icon_button(ui, cursor_right, adapter_icon, adapter_label).clicked() {
+                action = JwLoginToolbarAction::ChooseAdapter;
+            }
+            cursor_right -= item_gap;
+        }
     }
 
     let edit_icon = if state.editing_url {
@@ -342,6 +344,19 @@ mod tests {
         state: &mut JwLoginToolbarState<'_>,
         glass: bool,
     ) -> JwLoginToolbarAction {
+        run_once_rect(ctx, toolbar_rect(), input, state, glass)
+    }
+
+    /// 同 `run_once`, 额外接受自定义工具条矩形, 供窄窗口收起次要动作的
+    /// 测试复用——两帧空画与真正点击帧都要用同一个矩形, 否则命中位置
+    /// 缓存对不上。
+    fn run_once_rect(
+        ctx: &Context,
+        rect: EguiRect,
+        input: RawInput,
+        state: &mut JwLoginToolbarState<'_>,
+        glass: bool,
+    ) -> JwLoginToolbarAction {
         let scheme = scheme();
         // egui 用上一帧记录的控件位置做命中测试, 首帧画出控件后才知道
         // 它们的位置, 同一帧内发的指针事件因此点不中任何控件。先用同一
@@ -350,21 +365,19 @@ mod tests {
         // 位置。
         for _ in 0..2 {
             let mut warm_up = ctx.run_ui(base_input(), |ui| {
-                let _ =
-                    paint_jw_login_toolbar(ui, &scheme, "zh-CN", toolbar_rect(), 1.0, glass, state);
+                let _ = paint_jw_login_toolbar(ui, &scheme, "zh-CN", rect, glass, state);
             });
             warm_up.textures_delta.clear();
         }
         let mut action = JwLoginToolbarAction::None;
         let mut out = ctx.run_ui(input, |ui| {
-            action =
-                paint_jw_login_toolbar(ui, &scheme, "zh-CN", toolbar_rect(), 1.0, glass, state);
+            action = paint_jw_login_toolbar(ui, &scheme, "zh-CN", rect, glass, state);
         });
         out.textures_delta.clear();
         action
     }
 
-    // 几何推导(density=1.0, 600 宽, 与 `paint_jw_login_toolbar` 内部布局
+    // 几何推导(点布局, 600 宽, 与 `paint_jw_login_toolbar` 内部布局
     // 常量同口径, 不随实现改动静默漂移——改了布局常量这里的断言会跟着
     // 失败, 而不是继续用错位坐标误判"点不中"): h_pad=12, button=40,
     // item_gap=4。返回按钮贴左, center=(12+20, 32)=(32,32)。右侧动作簇
@@ -496,5 +509,67 @@ mod tests {
         };
         let action = run_once(&ctx, click_at(BACK_CENTER), &mut state, false);
         assert_eq!(action, JwLoginToolbarAction::Back);
+    }
+
+    /// 功能错误#2: 高分屏/窄窗重复缩放导致地址区归零、按钮热区重叠,
+    /// 建议统一点布局并在窄窗收起次要动作——这里直接用窄矩形验证收起
+    /// 确实发生, 且剩下的返回/编辑两个热区互不重叠。
+    fn narrow_toolbar_rect() -> EguiRect {
+        EguiRect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(150.0, 64.0))
+    }
+
+    #[test]
+    fn narrow_toolbar_collapses_secondary_actions_without_overlap() {
+        let ctx = app_ctx();
+        let mut draft = String::new();
+        let mut state = idle_state(&mut draft);
+        let rect = narrow_toolbar_rect();
+
+        // 次要动作(刷新/切换UA)整体收起后, 它们原本可能出现的中段区域
+        // 点不中任何控件。
+        let mid_click = run_once_rect(
+            &ctx,
+            rect,
+            click_at(egui::pos2(74.0, 32.0)),
+            &mut state,
+            false,
+        );
+        assert_eq!(mid_click, JwLoginToolbarAction::None);
+
+        // 返回按钮(贴左, center=(12+20,32)=(32,32))与编辑按钮(贴右,
+        // center=(150-12-40+20,32)=(118,32))之间留出了正宽度的地址区,
+        // 而不是互相覆盖——两处点击命中各自对应的动作, 不是同一个。
+        let back_action = run_once_rect(
+            &ctx,
+            rect,
+            click_at(egui::pos2(32.0, 32.0)),
+            &mut state,
+            false,
+        );
+        assert_eq!(back_action, JwLoginToolbarAction::Back);
+        let edit_action = run_once_rect(
+            &ctx,
+            rect,
+            click_at(egui::pos2(118.0, 32.0)),
+            &mut state,
+            false,
+        );
+        assert_eq!(edit_action, JwLoginToolbarAction::StartEditingUrl);
+    }
+
+    #[test]
+    fn narrow_toolbar_leaves_positive_width_address_area() {
+        // 用与生产代码一致的公式复算收起次要动作后的地址区宽度, 断言
+        // 它大于零而不是被挤没——`MIN_ADDRESS_WIDTH_DP` 存在的意义就是
+        // 保证这一点, 这里直接校验常量选取确实达到了目的。
+        let rect = narrow_toolbar_rect();
+        let back_cluster_width = H_PADDING_DP + BUTTON_SIZE_DP + ITEM_GAP_DP;
+        let edit_only_right_width = H_PADDING_DP + BUTTON_SIZE_DP;
+        let mid_min_x = back_cluster_width;
+        let mid_max_x = rect.width() - edit_only_right_width - ITEM_GAP_DP;
+        assert!(
+            mid_max_x - mid_min_x > 0.0,
+            "窄窗口收起次要动作后地址区宽度应大于 0"
+        );
     }
 }

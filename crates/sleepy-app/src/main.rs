@@ -4787,7 +4787,6 @@ impl ShellApp {
         glass: bool,
     ) {
         let locale = self.repo.prefs().get_language();
-        let pixels_per_point = ui.ctx().pixels_per_point();
         let Some(host) = self.jw_login_host.as_mut() else {
             return;
         };
@@ -4802,13 +4801,7 @@ impl ShellApp {
             desktop_ua,
         };
         let action = sleepy_app::render::jw_login_toolbar::paint_jw_login_toolbar(
-            ui,
-            scheme,
-            &locale,
-            rect,
-            pixels_per_point,
-            glass,
-            &mut state,
+            ui, scheme, &locale, rect, glass, &mut state,
         );
         use sleepy_app::render::jw_login_toolbar::JwLoginToolbarAction;
         match action {
