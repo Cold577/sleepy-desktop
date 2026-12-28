@@ -285,19 +285,22 @@ pub fn show_course_editor(
                 &[&start.to_string(), &end.to_string()],
             )
         };
-        ui.label(summary);
-        range_drag(ui, start, end, 1, max_week, |s, e| {
-            editor.start_week = s;
-            editor.end_week = e;
-        });
-        if let Some(course) = editor.editing_course.as_ref() {
-            if crate::screens::edit::occurrence_editor::range_ghost_visible(
-                (start, end),
-                Some((course.start_week, course.end_week)),
-            ) {
-                ui.colored_label(scheme.on_surface_variant, "◌ 原周次");
-            }
-        }
+        let baseline = editor
+            .editing_course
+            .as_ref()
+            .map(|c| (c.start_week, c.end_week));
+        int_range_slider(
+            ui,
+            scheme,
+            &summary,
+            (start, end),
+            (1, max_week),
+            baseline,
+            |s, e| {
+                editor.start_week = s;
+                editor.end_week = e;
+            },
+        );
         if action_button(
             ui,
             scheme,
@@ -495,24 +498,26 @@ pub fn show_course_editor(
                                 block.step,
                                 max_std,
                             );
-                        ui.label(crate::screens::edit::occurrence_editor::node_summary(
-                            node_start, node_end,
-                        ));
-                        range_drag(ui, node_start, node_end, 1, max_std, |s, e| {
-                            actions.push(CourseEditAction::BlockNodeSlider(id, s, e));
-                        });
+                        let node_summary_text =
+                            crate::screens::edit::occurrence_editor::node_summary(
+                                node_start, node_end,
+                            );
                         // 幽灵基线: 两值皆非 null 才有(新卡 null → 无幽灵)。
-                        if let (Some(i0), Some(i1)) = (block.initial_start_node, block.initial_step)
-                        {
-                            let ghost =
-                                crate::screens::edit::occurrence_editor::range_ghost_visible(
-                                    (node_start, node_end),
-                                    Some((i0, i0 + i1 - 1)),
-                                );
-                            if ghost {
-                                ui.colored_label(scheme.on_surface_variant, "◌ 原位置");
-                            }
-                        }
+                        let baseline = match (block.initial_start_node, block.initial_step) {
+                            (Some(i0), Some(i1)) => Some((i0, i0 + i1 - 1)),
+                            _ => None,
+                        };
+                        int_range_slider(
+                            ui,
+                            scheme,
+                            &node_summary_text,
+                            (node_start, node_end),
+                            (1, max_std),
+                            baseline,
+                            |s, e| {
+                                actions.push(CourseEditAction::BlockNodeSlider(id, s, e));
+                            },
+                        );
                     }
                     // ---- 非常规选项折叠栏(:1761-1968): 栏头摘要消费已锁 irregular_options_summary ----
                     let summary = crate::screens::edit::meeting_block::irregular_options_summary(
@@ -681,31 +686,34 @@ pub fn show_course_editor(
                     }
                     // ---- 每卡周次(:1566-1584): 按周次(3)时隐藏滑杆改多选 ----
                     if block.week_type != 3 {
+                        ui.add_space(4.0); // 每卡周次滑杆整体上方另加 4。
                         let bw_start = block.start_week.clamp(1, max_week);
                         let bw_end = (block.end_week).clamp(bw_start, max_week);
-                        ui.label(if bw_start == bw_end {
+                        let bw_summary = if bw_start == bw_end {
                             fill("slot_summary_week_single", &[&bw_start.to_string()])
                         } else {
                             fill(
                                 "slot_summary_week_range",
                                 &[&bw_start.to_string(), &bw_end.to_string()],
                             )
-                        });
-                        range_drag(ui, bw_start, bw_end, 1, max_week, |s, e| {
-                            actions.push(CourseEditAction::BlockWeekSlider(id, s, e));
-                        });
-                        // 修复轮 2 P3: 周次幽灵基线 = 本卡打开页面时周次(:1580-1583
-                        // initialStartWeek/initialEndWeek), 与节次滑杆同判据; 新卡 null 永不画。
-                        if let (Some(i0), Some(i1)) =
-                            (block.initial_start_week, block.initial_end_week)
-                        {
-                            if crate::screens::edit::occurrence_editor::range_ghost_visible(
-                                (bw_start, bw_end),
-                                Some((i0, i1)),
-                            ) {
-                                ui.colored_label(scheme.on_surface_variant, "◌ 原周次");
-                            }
-                        }
+                        };
+                        // 幽灵基线(:1580-1583 initialStartWeek/initialEndWeek), 与节次
+                        // 滑杆同判据; 新卡 null 永不画。
+                        let bw_baseline = match (block.initial_start_week, block.initial_end_week) {
+                            (Some(i0), Some(i1)) => Some((i0, i1)),
+                            _ => None,
+                        };
+                        int_range_slider(
+                            ui,
+                            scheme,
+                            &bw_summary,
+                            (bw_start, bw_end),
+                            (1, max_week),
+                            bw_baseline,
+                            |s, e| {
+                                actions.push(CourseEditAction::BlockWeekSlider(id, s, e));
+                            },
+                        );
                     }
                     // 单双周 + 按周次 4 态(:1587-1604)。
                     let week_type_options = [
@@ -1305,58 +1313,232 @@ pub fn show_color_picker(
     action
 }
 
-/// 整数双头滑杆(IntRangeSlider 整数档): 起点/终点两柄 + steps 离散; snapRangeToInt 对位。
-fn range_drag(
+/// 拖拽会话里正占用的那只拇指(响应 id 为键存进 ctx 临时数据); 整段拖拽只动
+/// 这一只, 不会半途因为指针更靠近另一只而换手。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActiveThumb {
+    Start,
+    End,
+}
+
+/// 档位 v 的拇指中心 x(Material3 RangeSlider :283 的落点公式对位): min/max
+/// 两端分别落在轨道左边+2、右边-2; 其余档位在轨道两端各收口 8(拇指半宽),
+/// 不贴边, 按收口后的宽度线性插值再四舍五入。纯函数, 画拇指和算点击档位
+/// 共用同一套坐标, 保证画和点一致。
+fn range_thumb_x(left: f32, track_width: f32, min: i32, max: i32, v: i32) -> f32 {
+    let span = (max - min).max(1) as f32;
+    let f = (v - min) as f32 / span;
+    let offset = if max - min - 1 > 0 && f != 0.0 && f != 1.0 {
+        ((track_width - 16.0) * f).round() + 8.0
+    } else {
+        (track_width * f).round()
+    };
+    left + 2.0 + offset
+}
+
+/// 指针 x 落档: 取离 `range_thumb_x` 最近的那个整数档位。
+fn nearest_value(left: f32, track_width: f32, min: i32, max: i32, x: f32) -> i32 {
+    (min..=max)
+        .min_by(|&a, &b| {
+            let da = (range_thumb_x(left, track_width, min, max, a) - x).abs();
+            let db = (range_thumb_x(left, track_width, min, max, b) - x).abs();
+            da.partial_cmp(&db).unwrap()
+        })
+        .unwrap_or(min)
+}
+
+/// 整数双头滑杆(安卓 Material3 IntRangeSlider 样式): 摘要(labelLarge 半粗)
+/// + 滑杆(高 44, 拇指 4x44 圆角 2, 轨道高 16 竖直居中); `baseline` 命中且
+/// `range_ghost_visible` 为真时在滑杆上叠画原值幽灵(半透明色块+两道竖条)。
+/// `max < min + 1` 时只画摘要。
+fn int_range_slider(
     ui: &mut Ui,
-    start: i32,
-    end: i32,
-    min: i32,
-    max: i32,
+    scheme: &WakeUpColorScheme,
+    summary: &str,
+    value: (i32, i32),
+    bounds: (i32, i32),
+    baseline: Option<(i32, i32)>,
     mut on_change: impl FnMut(i32, i32),
 ) {
+    let (start, end) = value;
+    let (min, max) = bounds;
+    // 摘要: labelLarge 半粗, on_surface, 靠左(调用方都只给摘要, 没有另外
+    // 的 label 文案, 安卓口径下这种情况摘要靠左)。
+    let mut format = text_format(TypeToken::LabelLarge);
+    format.color = scheme.on_surface;
+    format.font_id.family = crate::theme::fonts::bold_family();
+    ui.add(egui::Label::new(egui::text::LayoutJob::single_section(
+        summary.to_string(),
+        format,
+    )));
     if max < min + 1 {
         return;
     }
+    ui.add_space(4.0);
     let (resp, painter) = ui.allocate_painter(
-        egui::vec2(ui.available_width(), 28.0),
+        egui::vec2(ui.available_width(), 44.0),
         egui::Sense::click_and_drag(),
     );
-    let r = resp.rect.shrink2(egui::vec2(10.0, 9.0));
-    let x_of = |v: i32| r.left() + (v - min) as f32 / (max - min) as f32 * r.width();
-    painter.line_segment(
-        [
-            egui::pos2(r.left(), r.center().y),
-            egui::pos2(r.right(), r.center().y),
-        ],
-        egui::Stroke::new(4.0, egui::Color32::from_gray(120)),
-    );
-    painter.line_segment(
-        [
-            egui::pos2(x_of(start), r.center().y),
-            egui::pos2(x_of(end), r.center().y),
-        ],
-        egui::Stroke::new(6.0, ui.visuals().selection.bg_fill),
-    );
-    for v in [start, end] {
-        painter.circle_filled(
-            egui::pos2(x_of(v), r.center().y),
-            10.0,
-            ui.visuals().selection.bg_fill,
+    let rect = resp.rect;
+    let left = rect.left();
+    let track_width = rect.width() - 4.0;
+    let center_y = rect.center().y;
+    let is_enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, is_enabled, summary));
+
+    let thumb_x = |v: i32| range_thumb_x(left, track_width, min, max, v);
+    let start_x = thumb_x(start);
+    let end_x = thumb_x(end);
+    const GAP: f32 = 8.0; // 拇指中心两侧各留 2(半厚)+6 的空隙不画轨道。
+
+    // 轨道(高 16, 竖直居中; 从左边+2 到右边-2, 拇指中心两侧留空)。
+    let track_top = center_y - 8.0;
+    let track_bottom = center_y + 8.0;
+    let track_left = left + 2.0;
+    let track_right = left + track_width + 2.0;
+    let seg1_right = start_x - GAP;
+    if seg1_right > track_left {
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(track_left, track_top),
+                egui::pos2(seg1_right, track_bottom),
+            ),
+            egui::CornerRadius {
+                nw: 8,
+                sw: 8,
+                ne: 2,
+                se: 2,
+            },
+            scheme.secondary_container,
         );
+    }
+    let sel_left = start_x + GAP;
+    let sel_right = end_x - GAP;
+    if sel_right > sel_left {
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(sel_left, track_top),
+                egui::pos2(sel_right, track_bottom),
+            ),
+            egui::CornerRadius::same(2),
+            scheme.primary,
+        );
+    }
+    let seg3_left = end_x + GAP;
+    if track_right > seg3_left {
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(seg3_left, track_top),
+                egui::pos2(track_right, track_bottom),
+            ),
+            egui::CornerRadius {
+                nw: 2,
+                sw: 2,
+                ne: 8,
+                se: 8,
+            },
+            scheme.secondary_container,
+        );
+    }
+
+    // 档位点(直径4): 选中段里用 secondary_container, 未选段里用 primary
+    // (跟各自段底色反过来配, 保证对比); 离任一拇指中心<=8 的不画。
+    if max - min - 1 > 0 {
+        for v in min..=max {
+            let x = thumb_x(v);
+            if (x - start_x).abs() <= GAP || (x - end_x).abs() <= GAP {
+                continue;
+            }
+            let color = if x > start_x && x < end_x {
+                scheme.secondary_container
+            } else {
+                scheme.primary
+            };
+            painter.circle_filled(egui::pos2(x, center_y), 2.0, color);
+        }
+    }
+
+    // 幽灵(baseline 先夹到 min..=max, range_ghost_visible 为真才画, 叠在
+    // 滑杆之上): 起止不同画高16圆角8的桥接色块(primary 25% 不透明度), 两端
+    // 各画一道 4x44 圆角2 竖条(primary 40% 不透明度)。
+    if let Some((b0, b1)) = baseline {
+        let b0 = b0.clamp(min, max);
+        let b1 = b1.clamp(min, max);
+        if crate::screens::edit::occurrence_editor::range_ghost_visible(
+            (start, end),
+            Some((b0, b1)),
+        ) {
+            let g0 = thumb_x(b0);
+            let g1 = thumb_x(b1);
+            if b0 != b1 {
+                let (lo, hi) = (g0.min(g1), g0.max(g1));
+                painter.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(lo, center_y - 8.0),
+                        egui::pos2(hi, center_y + 8.0),
+                    ),
+                    egui::CornerRadius::same(8),
+                    scheme.primary.gamma_multiply(0.25),
+                );
+            }
+            for gx in [g0, g1] {
+                painter.rect_filled(
+                    egui::Rect::from_center_size(egui::pos2(gx, center_y), egui::vec2(4.0, 44.0)),
+                    egui::CornerRadius::same(2),
+                    scheme.primary.gamma_multiply(0.40),
+                );
+            }
+        }
+    }
+
+    // 拇指(4x44, 圆角2, primary), 画在最上层。
+    for x in [start_x, end_x] {
+        painter.rect_filled(
+            egui::Rect::from_center_size(egui::pos2(x, center_y), egui::vec2(4.0, 44.0)),
+            egui::CornerRadius::same(2),
+            scheme.primary,
+        );
+    }
+
+    // 拖拽/点击: 按下那一刻选定离指针最近的拇指, 存进这个响应 id 专属的临时
+    // 数据; 整段拖拽只动存好的这一只, 松开清掉。中心重合或等距时指针在中心
+    // 左侧选起点、右侧选终点。起点不能越过终点、终点不能越过起点(各自夹住,
+    // 不换手不推另一只)。
+    let thumb_key = resp.id.with("active_thumb");
+    if resp.drag_started() || (resp.clicked() && !resp.dragged()) {
+        if let Some(p) = resp.interact_pointer_pos() {
+            let mid = (start_x + end_x) / 2.0;
+            let pick_start = if (start_x - end_x).abs() < 0.01 {
+                p.x <= mid
+            } else {
+                (p.x - start_x).abs() <= (p.x - end_x).abs()
+            };
+            let thumb = if pick_start {
+                ActiveThumb::Start
+            } else {
+                ActiveThumb::End
+            };
+            ui.ctx().data_mut(|d| d.insert_temp(thumb_key, thumb));
+        }
     }
     if resp.dragged() || resp.clicked() {
         if let Some(p) = resp.interact_pointer_pos() {
-            // 按下即吸附最近 thumb, 绝对落档(material3 RangeSlider 口径)。
-            let frac = ((p.x - r.left()) / r.width()).clamp(0.0, 1.0);
-            let v = min + (frac * (max - min) as f32).round() as i32;
-            let pick_start = (p.x - x_of(start)).abs() <= (p.x - x_of(end)).abs();
-            let (s, e) = if pick_start {
-                (v, end.max(v))
-            } else {
-                (start.min(v), v)
+            let active = ui
+                .ctx()
+                .data_mut(|d| d.get_temp::<ActiveThumb>(thumb_key))
+                .unwrap_or(ActiveThumb::Start);
+            let v = nearest_value(left, track_width, min, max, p.x);
+            let (new_start, new_end) = match active {
+                ActiveThumb::Start => (v.min(end), end),
+                ActiveThumb::End => (start, v.max(start)),
             };
-            on_change(s.clamp(min, max), e.clamp(min, max));
+            if (new_start, new_end) != (start, end) {
+                on_change(new_start, new_end);
+            }
         }
+    }
+    if resp.drag_stopped() {
+        ui.ctx().data_mut(|d| d.remove::<ActiveThumb>(thumb_key));
     }
 }
 
@@ -2072,13 +2254,20 @@ pub fn show_occurrence_editor(
                 if editor.standard_range {
                     // 标准区间卡: 双头滑杆替换两文本框(:176-205, 用户裁决「跟编辑节次完全对齐」)。
                     let (s, e) = editor.display_range();
-                    ui.label(crate::screens::edit::occurrence_editor::node_summary(s, e));
-                    range_drag(ui, s, e, 1, editor.max_std, |ns, ne| {
-                        editor.set_slider_values(ns, ne);
-                    });
-                    if editor.ghost_visible() {
-                        ui.colored_label(scheme.on_surface_variant, "◌ 原节次");
-                    }
+                    let summary = crate::screens::edit::occurrence_editor::node_summary(s, e);
+                    let baseline = editor.ghost_baseline;
+                    let max_std = editor.max_std;
+                    int_range_slider(
+                        ui,
+                        scheme,
+                        &summary,
+                        (s, e),
+                        (1, max_std),
+                        baseline,
+                        |ns, ne| {
+                            editor.set_slider_values(ns, ne);
+                        },
+                    );
                 } else {
                     ui.horizontal(|ui| {
                         let node_label = resolve_string("occurrence_node");
@@ -2273,6 +2462,30 @@ mod tile_grid_spacing_tests {
         assert!(
             (row_vgap - row_gap).abs() < 0.5,
             "相邻行间距应等于 row_gap({row_gap}): {row_vgap}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod range_thumb_x_tests {
+    use super::*;
+
+    /// 首尾档位分别落在 左边+2 和 右边-2(右边 = 左边 + track_width)。
+    #[test]
+    fn endpoints_land_on_track_edges() {
+        let left = 20.0_f32;
+        let track_width = 300.0_f32;
+        let min = 1;
+        let max = 16;
+        let start_x = range_thumb_x(left, track_width, min, max, min);
+        let end_x = range_thumb_x(left, track_width, min, max, max);
+        assert!(
+            (start_x - (left + 2.0)).abs() < 0.01,
+            "起点档位应落在左边+2: {start_x}"
+        );
+        assert!(
+            (end_x - (left + track_width - 2.0)).abs() < 0.01,
+            "终点档位应落在右边-2: {end_x}"
         );
     }
 }

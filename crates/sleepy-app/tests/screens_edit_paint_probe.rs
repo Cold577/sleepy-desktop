@@ -354,10 +354,9 @@ fn date_row_paste_invalid_string_does_not_emit() {
 
 // ---- 3. 周次幽灵绘制发射(beeb5bd 模型锁的绘制路径补锁) ----
 
-fn paint_course_texts(ed: &mut CourseEditor) -> Vec<String> {
+fn paint_course_output(ed: &mut CourseEditor) -> egui::FullOutput {
     let c = ctx();
     let scheme = light_scheme();
-    let mut texts = Vec::new();
     let mut out = c.run_ui(base_input(), |ui| {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -376,12 +375,32 @@ fn paint_course_texts(ed: &mut CourseEditor) -> Vec<String> {
             });
     });
     out.textures_delta.clear();
+    out
+}
+
+fn paint_course_texts(ed: &mut CourseEditor) -> Vec<String> {
+    let out = paint_course_output(ed);
+    let mut texts = Vec::new();
     for cl in &out.shapes {
         if let Shape::Text(t) = &cl.shape {
             texts.push(t.galley.job.text.clone());
         }
     }
     texts
+}
+
+/// 原值幽灵竖条(int_range_slider 画在滑杆之上): 4x44、primary 40% 不透明度
+/// 填充的矩形。按这个精确配色/尺寸判定幽灵图形有没有画出来, 不再找文字。
+fn ghost_bar_present(out: &egui::FullOutput, primary: egui::Color32) -> bool {
+    let ghost_fill = primary.gamma_multiply(0.40);
+    out.shapes.iter().any(|cl| match &cl.shape {
+        Shape::Rect(r) => {
+            r.fill == ghost_fill
+                && (r.rect.width() - 4.0).abs() < 0.5
+                && (r.rect.height() - 44.0).abs() < 0.5
+        }
+        _ => false,
+    })
 }
 
 #[test]
@@ -392,15 +411,16 @@ fn week_slider_ghost_paints_only_with_initial_baseline_and_divergence() {
     ed.blocks[0].initial_end_week = Some(9);
     ed.blocks[0].start_week = 3;
     ed.blocks[0].end_week = 9;
-    let texts = paint_course_texts(&mut ed);
+    let scheme = light_scheme();
+    let out = paint_course_output(&mut ed);
     assert!(
-        !texts.iter().any(|t| t.contains("原周次")),
+        !ghost_bar_present(&out, scheme.primary),
         "静置(显示==基线)不画幽灵"
     );
     ed.blocks[0].end_week = 12;
-    let texts = paint_course_texts(&mut ed);
+    let out = paint_course_output(&mut ed);
     assert!(
-        texts.iter().any(|t| t.contains("原周次")),
+        ghost_bar_present(&out, scheme.primary),
         "拖离基线绘制层必须画幽灵"
     );
 }
@@ -416,9 +436,10 @@ fn week_slider_ghost_never_paints_for_fresh_card_without_initials() {
         ),
         (None, None)
     );
-    let texts = paint_course_texts(&mut ed);
+    let scheme = light_scheme();
+    let out = paint_course_output(&mut ed);
     assert!(
-        !texts.iter().any(|t| t.contains("原周次")),
+        !ghost_bar_present(&out, scheme.primary),
         "新卡无原值永不画幽灵"
     );
 }
@@ -429,13 +450,22 @@ fn week_slider_ghost_never_paints_for_fresh_card_without_initials() {
 /// 每卡颜色区的 20dp 色块圆(半径同为 10)都在用。先用"周次范围"卡标题的
 /// y 坐标定位那张卡, 只取标题紧跟着的那一行(一个有限窗口内, 不写死坐标)
 /// 里的两个柄, 避免数到别处的圆。
-fn course_week_thumb_centers(out: &egui::FullOutput) -> Vec<egui::Pos2> {
+fn course_week_thumb_centers(out: &egui::FullOutput, primary: egui::Color32) -> Vec<egui::Pos2> {
     let title_y = text_pos(out, "周次范围").y;
     let mut centers: Vec<egui::Pos2> = out
         .shapes
         .iter()
         .filter_map(|cl| match &cl.shape {
-            Shape::Circle(cs) if (cs.radius - 10.0).abs() < 0.01 => Some(cs.center),
+            // 拇指换成 Material3 样式后是 4x44、primary 全不透明的矩形,
+            // 不再是半径 10 的圆(幽灵竖条同尺寸但不透明度只有 40%, fill
+            // 精确比较不会混进来)。
+            Shape::Rect(r)
+                if r.fill == primary
+                    && (r.rect.width() - 4.0).abs() < 0.5
+                    && (r.rect.height() - 44.0).abs() < 0.5 =>
+            {
+                Some(r.rect.center())
+            }
             _ => None,
         })
         .filter(|c| c.y > title_y && c.y < title_y + 120.0)
@@ -444,8 +474,23 @@ fn course_week_thumb_centers(out: &egui::FullOutput) -> Vec<egui::Pos2> {
     centers
 }
 
-/// 课程级周次滑杆两帧点击(布局读柄位 → 按下+抬起同帧落点), 落点按线性插值
-/// 换算到目标周次 `target_v`, 与 `range_drag` 的 `x_of` 公式互逆。
+/// 和生产代码 `range_thumb_x` 同一套公式(本地复制一份, 不碰私有函数): 端点
+/// 落在 左边+2/右边-2, 中间档位在轨道两端各收口 8 再线性插值。
+fn test_range_thumb_x(left: f32, track_width: f32, min: i32, max: i32, v: i32) -> f32 {
+    let span = (max - min).max(1) as f32;
+    let f = (v - min) as f32 / span;
+    let offset = if max - min - 1 > 0 && f != 0.0 && f != 1.0 {
+        ((track_width - 16.0) * f).round() + 8.0
+    } else {
+        (track_width * f).round()
+    };
+    left + 2.0 + offset
+}
+
+/// 课程级周次滑杆两帧点击(布局读柄位 → 按下+抬起同帧落点); 读到的两个柄
+/// 对应当前 start_week(较小 x)/end_week(较大 x), 反推轨道 left/宽度后用
+/// `test_range_thumb_x` 算目标周次 `target_v` 的落点, 与生产代码画拇指同一
+/// 套坐标。
 fn drag_course_week_slider(c: &Context, ed: &mut CourseEditor, max_week: i32, target_v: i32) {
     let scheme = light_scheme();
     let base = base_input();
@@ -467,16 +512,12 @@ fn drag_course_week_slider(c: &Context, ed: &mut CourseEditor, max_week: i32, ta
             });
     });
     warm.textures_delta.clear();
-    let centers = course_week_thumb_centers(&warm);
+    let centers = course_week_thumb_centers(&warm, scheme.primary);
     assert_eq!(centers.len(), 2, "应恰好两个周次滑杆柄: {centers:?}");
-    let s = ed.start_week.clamp(1, max_week);
-    let e = ed.end_week.clamp(s, max_week).max(s);
-    let frac = if e == s {
-        0.0
-    } else {
-        (target_v - s) as f32 / (e - s) as f32
-    };
-    let x = centers[0].x + (centers[1].x - centers[0].x) * frac;
+    // centers 按 x 升序排列, 对应周次升序的两个拇指; 反推 left/track_width。
+    let left = centers[0].x - 2.0;
+    let track_width = centers[1].x - centers[0].x;
+    let x = test_range_thumb_x(left, track_width, 1, max_week, target_v);
     let pos = egui::pos2(x, centers[0].y);
     let press = RawInput {
         events: vec![
@@ -743,7 +784,7 @@ fn switch_thumb_center(out: &egui::FullOutput) -> egui::Pos2 {
         .iter()
         .find_map(|cl| match &cl.shape {
             // 开关拇指: 未选中半径 8(SWITCH_THUMB_UNCHECKED_R_DP), 区别于
-            // 滑杆柄半径 10(range_drag)。
+            // 档位点半径 2(int_range_slider)。
             Shape::Circle(cs) if (cs.radius - 8.0).abs() < 0.05 => Some(cs.center),
             _ => None,
         })
@@ -1460,5 +1501,125 @@ fn new_course_has_no_pending_scroll_and_offset_stays_zero() {
     assert!(
         rects[0].top().abs() <= 2.0,
         "新建课程未发生任何滚动, 唯一一张卡应仍在视口顶部附近: {rects:?}"
+    );
+}
+
+// ---- 双头滑杆(render/edit_paint.rs int_range_slider 换安卓 Material3 样式) ----
+
+/// 起点拇指拖过终点时应停在终点, 终点不被推着走(不换手、不互推)。
+#[test]
+fn course_week_slider_dragging_start_past_end_clamps_to_end() {
+    let c = ctx();
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    ed.end_week = 10; // end < max(16), 留出"起点越过终点"的空间。
+    let max_week = 16;
+    let scheme = light_scheme();
+    let base = base_input();
+    let paint = |c: &Context, ed: &mut CourseEditor, input: RawInput| -> egui::FullOutput {
+        let mut out = c.run_ui(input, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    show_course_editor(
+                        ui,
+                        &scheme,
+                        ed,
+                        true,
+                        false,
+                        "",
+                        DEFAULT_TIME_JSON,
+                        max_week,
+                        false,
+                    );
+                });
+        });
+        out.textures_delta.clear();
+        out
+    };
+    // 先空画两帧(egui 用上一帧位置做命中判断, 首次点击前要有稳定的上一帧)。
+    paint(&c, &mut ed, base.clone());
+    let warm = paint(&c, &mut ed, base.clone());
+    let centers = course_week_thumb_centers(&warm, scheme.primary);
+    assert_eq!(centers.len(), 2, "应恰好两个周次滑杆柄: {centers:?}");
+    let left = centers[0].x - 2.0;
+    let track_width = centers[1].x - centers[0].x;
+    let start_pos = egui::pos2(centers[0].x, centers[0].y);
+
+    // 按下在起点拇指上, 拾取 Start。
+    let press = RawInput {
+        events: vec![
+            Event::PointerMoved(start_pos),
+            Event::PointerButton {
+                pos: start_pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+        ],
+        ..base.clone()
+    };
+    paint(&c, &mut ed, press);
+    // 先小幅移动触发拖拽(此时指针仍贴着起点, 保证拾取的是 Start 而不是
+    // 离目标位置更近的 End), 再继续拖到终点右边(目标周次 14, 越过 end=10)。
+    let nudge_pos = egui::pos2(start_pos.x + 1.0, start_pos.y);
+    let nudge = RawInput {
+        events: vec![Event::PointerMoved(nudge_pos)],
+        ..base.clone()
+    };
+    paint(&c, &mut ed, nudge);
+    let target_x = test_range_thumb_x(left, track_width, 1, max_week, 14);
+    let drag_pos = egui::pos2(target_x, start_pos.y);
+    let drag = RawInput {
+        events: vec![Event::PointerMoved(drag_pos)],
+        ..base.clone()
+    };
+    paint(&c, &mut ed, drag);
+    let release = RawInput {
+        events: vec![Event::PointerButton {
+            pos: drag_pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }],
+        ..base
+    };
+    paint(&c, &mut ed, release);
+
+    assert_eq!(ed.end_week, 10, "终点不应被起点推着走");
+    assert_eq!(ed.start_week, 10, "起点越过终点时应停在终点");
+}
+
+/// min==max(单值域)时只画摘要, 不画滑杆图形。
+#[test]
+fn int_range_slider_with_min_equal_max_paints_summary_only() {
+    let c = ctx();
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    let scheme = light_scheme();
+    // 课程级滑杆 bounds = (1, max_week); max_week=1 时 max<min+1, 只画摘要。
+    let max_week = 1;
+    ed.start_week = 1;
+    ed.end_week = 1;
+    let mut out = c.run_ui(base_input(), |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                show_course_editor(
+                    ui,
+                    &scheme,
+                    &mut ed,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    max_week,
+                    false,
+                );
+            });
+    });
+    out.textures_delta.clear();
+    let centers = course_week_thumb_centers(&out, scheme.primary);
+    assert!(
+        centers.is_empty(),
+        "max<min+1 时不应画出滑杆拇指: {centers:?}"
     );
 }
