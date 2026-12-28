@@ -94,8 +94,9 @@ mod tests {
         );
         assert_eq!(
             FETCH_JS.matches("#dqxnxq2").count(),
-            1,
-            "selects 替换应恰好引入一次 #dqxnxq2 选择器"
+            2,
+            "selects 替换引入的注入块里 #dqxnxq2 出现两次(本页 querySelector 一次, \
+             同源 iframe contentDocument.querySelector 兜底一次)"
         );
         // 替换后的原 selects 行仍保留在替换块末尾, 原脚本后续逻辑未被破坏。
         assert_eq!(FETCH_JS.matches(SELECTS_OLD).count(), 1);
