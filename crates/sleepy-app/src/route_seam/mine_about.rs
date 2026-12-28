@@ -40,6 +40,46 @@ pub(crate) fn paint(
     };
     let about_action = show_about_page(ui, scheme, settings_style, &version, &mut update_ui);
     app.handle_about_page_action(ui.ctx(), about_action);
+    // G10-004 步骤4: 更新弹窗只在关于页画(本函数即关于页绘制入口),
+    // 画在 show_about_page 之后, 盖在整页之上(egui::Modal 自带遮罩)。
+    let dialog_outcome = sleepy_app::render::update_dialog::paint_update_dialog(
+        ui.ctx(),
+        scheme,
+        &app.about_update_state,
+    );
+    handle_update_dialog_outcome(app, ui.ctx(), dialog_outcome);
+}
+
+/// G10-004 步骤4: 更新弹窗出口接线。基线 AboutScreen.kt:606-617 回调, 桌面
+/// 平台差异(文件头/update_dialog.rs 文件头同一处说明): 取消/挡板/Esc 统一
+/// 回 Idle; 主按钮含义按当前真实状态决定——`UpdateAvailable` 态是"下载"
+/// (桌面不能装 APK, 改为用系统浏览器打开 release 页, 随后回到 Idle);
+/// `Failed` 态是"重试"(桌面未实现下载, 统一按重新检查处理, 不区分
+/// `is_check_failure`)。
+fn handle_update_dialog_outcome(
+    app: &mut ShellApp,
+    ctx: &egui::Context,
+    outcome: sleepy_app::render::update_dialog::UpdateDialogOutcome,
+) {
+    use sleepy_app::render::update_dialog::UpdateDialogOutcome;
+    use sleepy_app::screens::mine::about::UpdateUiState;
+    match outcome {
+        UpdateDialogOutcome::None => {}
+        UpdateDialogOutcome::Dismiss => {
+            app.about_update_state = UpdateUiState::Idle;
+        }
+        UpdateDialogOutcome::Primary => match &app.about_update_state {
+            UpdateUiState::UpdateAvailable { version, .. } => {
+                let target = format!("https://github.com/lingion/sleepy/releases/tag/v{version}");
+                let _ = (app.external_opener)(&target);
+                app.about_update_state = UpdateUiState::Idle;
+            }
+            UpdateUiState::Failed { .. } => {
+                start_about_update_check(app, ctx);
+            }
+            _ => {}
+        },
+    }
 }
 
 /// C06a: 关于页点击出口的用系统打开链接分派——仅决策"点哪打开哪",

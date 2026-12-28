@@ -118,6 +118,12 @@ pub enum ComponentFamily {
     /// 不分支, 四主题沿用与 `JwGlassToolbarCollapsed`/`Expanded`一致的
     /// 既有做法: 同一调用只换 `scheme`, 不按主题跳过。
     JwGlassCaptureBar,
+    /// G10-004 步骤4: 关于页更新弹窗(`render::update_dialog::paint_update_dialog`),
+    /// 有新版态(`UpdateUiState::UpdateAvailable`, 带一段更新日志夹具)。
+    AboutUpdateDialogAvailable,
+    /// G10-004 步骤4: 关于页更新弹窗, 检查失败态
+    /// (`UpdateUiState::Failed{is_check_failure: true}`)。
+    AboutUpdateDialogFailed,
 }
 
 impl ComponentFamily {
@@ -134,6 +140,8 @@ impl ComponentFamily {
             ComponentFamily::JwGlassToolbarCollapsed => "jw_glass_toolbar_collapsed",
             ComponentFamily::JwGlassToolbarExpanded => "jw_glass_toolbar_expanded",
             ComponentFamily::JwGlassCaptureBar => "jw_glass_capture_bar",
+            ComponentFamily::AboutUpdateDialogAvailable => "about_update_dialog_available",
+            ComponentFamily::AboutUpdateDialogFailed => "about_update_dialog_failed",
         }
     }
 }
@@ -867,6 +875,8 @@ fn component_family_from_id(id: &str) -> ComponentFamily {
         "jw_glass_toolbar_collapsed" => ComponentFamily::JwGlassToolbarCollapsed,
         "jw_glass_toolbar_expanded" => ComponentFamily::JwGlassToolbarExpanded,
         "jw_glass_capture_bar" => ComponentFamily::JwGlassCaptureBar,
+        "about_update_dialog_available" => ComponentFamily::AboutUpdateDialogAvailable,
+        "about_update_dialog_failed" => ComponentFamily::AboutUpdateDialogFailed,
         other => panic!("scenes.json 未知 component: {other}"),
     }
 }
@@ -1677,6 +1687,40 @@ fn paint_component_frame(
                     sleepy_app::render::jw_glass::GlassOffset::ZERO,
                     sleepy_app::render::jw_glass::GlassOffset::ZERO,
                     1.0,
+                );
+            }
+            ComponentFamily::AboutUpdateDialogAvailable => {
+                // G10-004 步骤4 夹具: 有新版, 更新日志带标题/列表/粗体/代码,
+                // 覆盖 paint_changelog 的主要块级/行内分支。
+                use sleepy_app::screens::mine::about::UpdateUiState;
+                let state = UpdateUiState::UpdateAvailable {
+                    version: "9.9.9".to_string(),
+                    changelog: "## 新特性\n- 支持**粗体**与`代码`\n- [项目主页](https://github.com/lingion/sleepy)\n\n修复了一些问题。".to_string(),
+                    url: "https://example.invalid/app.apk".to_string(),
+                };
+                let dialog_ctx = ui.ctx().clone();
+                let _ = sleepy_app::render::update_dialog::paint_update_dialog(
+                    &dialog_ctx,
+                    scheme,
+                    &state,
+                );
+            }
+            ComponentFamily::AboutUpdateDialogFailed => {
+                // G10-004 步骤4 夹具: 检查失败, 复用 drain_about_update_check
+                // 落的同一失败文案口径(error_unknown)。
+                use sleepy_app::screens::mine::about::UpdateUiState;
+                let state = UpdateUiState::Failed {
+                    message: sleepy_app::render::strings::resolve_string("error_unknown"),
+                    version: String::new(),
+                    changelog: String::new(),
+                    url: String::new(),
+                    is_check_failure: true,
+                };
+                let dialog_ctx = ui.ctx().clone();
+                let _ = sleepy_app::render::update_dialog::paint_update_dialog(
+                    &dialog_ctx,
+                    scheme,
+                    &state,
                 );
             }
         }
