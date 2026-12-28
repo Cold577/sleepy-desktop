@@ -13894,6 +13894,34 @@ mod app_closeout_delete_entry {
         );
         assert!(app.repo.get_table(id).is_some(), "确认前零写库");
     }
+
+    /// 编辑页打开后课表被别处删除(非本页确认链): 只画「课表数据未找到」,
+    /// 不再画表单(EditTableScreen.kt :102-116 table==null 分支, 保存按钮
+    /// 必须缺席)。
+    #[test]
+    fn android_edit_page_shows_not_found_placeholder_when_table_vanishes() {
+        let (mut app, id) = delete_entry_app();
+        app.open_edit_table(id);
+        // 模拟别处删除: 直接写库, 不经本页确认链(close_subpage 不触发)。
+        app.repo.delete_table(id);
+        let c = egui::Context::default();
+        install_fonts(&c);
+        let out = paint_edit(&c, &mut app);
+        let not_found = resolve_string("edit_table_not_found");
+        assert!(
+            out.shapes.iter().any(
+                |cl| matches!(&cl.shape, egui::Shape::Text(t) if t.galley.job.text == not_found)
+            ),
+            "课表已不存在必须画占位文字",
+        );
+        let save_text = resolve_string("edit_table_save");
+        assert!(
+            !out.shapes.iter().any(
+                |cl| matches!(&cl.shape, egui::Shape::Text(t) if t.galley.job.text == save_text)
+            ),
+            "占位态不得再画保存按钮",
+        );
+    }
 }
 
 #[cfg(test)]

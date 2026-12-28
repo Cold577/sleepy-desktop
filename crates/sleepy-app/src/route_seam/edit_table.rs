@@ -5,10 +5,34 @@
 use crate::{styled_label, ShellApp, Subpage};
 use sleepy_app::screens::manage::edit_table::SchedulePolicy;
 use sleepy_app::theme::palette::WakeUpColorScheme;
-use sleepy_app::theme::type_scale::TypeToken;
+use sleepy_app::theme::type_scale::{text_format, TypeToken};
 use sleepy_core::prefs::store::UiStyle;
 
 pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+    // 课表已不存在(被别处删除)且非新建待确认态: 只画占位文字, 表单/弹窗全不画
+    // (EditTableScreen.kt :102-116 table==null 分支; 安卓异步加载还有
+    // EditorInitializingPage 占位, 桌面同步读库不需要)。
+    let table_missing = app
+        .edit_table_id
+        .map(|id| app.repo.get_table(id).is_none())
+        .unwrap_or(false);
+    if table_missing && app.edit_pending_new.is_none() {
+        egui::Frame::new()
+            .inner_margin(egui::Margin::same(24))
+            .show(ui, |ui| {
+                let text = sleepy_app::render::strings::resolve_string("edit_table_not_found");
+                let galley = ui
+                    .painter()
+                    .layout_job(egui::text::LayoutJob::single_section(
+                        text.clone(),
+                        text_format(TypeToken::BodyLarge),
+                    ));
+                let avail_h = ui.available_height();
+                ui.add_space(((avail_h - galley.size().y) * 0.5).max(0.0));
+                styled_label(ui, &text, TypeToken::BodyLarge, scheme.on_background);
+            });
+        return;
+    }
     // 修复轮 P3-6: 节次/自动配置变化即草稿变化(EditTableScreen
     // .kt:327/:339 onRowsChange/onSmartConfigChange →
     // editState.updateDraft), 旧策略当场失效, radio 本帧回
