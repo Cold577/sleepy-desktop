@@ -834,7 +834,7 @@ mod tests {
         state: &mut TimePickerState,
         input: egui::RawInput,
     ) -> egui::FullOutput {
-        ctx.run_pass(input, |ctx| {
+        let mut out = ctx.run_pass(input, |ctx| {
             egui::Window::new("tp_header_test")
                 .id(egui::Id::unique("tp_header_test"))
                 .fixed_pos(Pos2::ZERO)
@@ -843,7 +843,11 @@ mod tests {
                 .show(ctx, |ui| {
                     paint_time_header(ui, scheme, state);
                 });
-        })
+        });
+        // 丢弃前必须先清空未应用的纹理增量，否则 epaint Drop 会告警
+        // （"Dropped TexturesDelta with N unapplied deltas"），CI 上会导致测试失败。
+        out.textures_delta.clear();
+        out
     }
 
     fn find_rect_by_fill(output: &egui::FullOutput, fill: Color32) -> Option<Rect> {
@@ -959,7 +963,7 @@ mod tests {
         state: &mut TimePickerState,
         input: egui::RawInput,
     ) -> egui::FullOutput {
-        ctx.run_pass(input, |ctx| {
+        let mut out = ctx.run_pass(input, |ctx| {
             egui::Window::new("tp_dial_test")
                 .id(egui::Id::unique("tp_dial_test"))
                 .fixed_pos(Pos2::ZERO)
@@ -972,7 +976,9 @@ mod tests {
                 .show(ctx, |ui| {
                     paint_dial(ui, scheme, state);
                 });
-        })
+        });
+        out.textures_delta.clear();
+        out
     }
 
     /// 跑一帧：固定宽度 `width` 的容器里，按真实布局顺序画时/分色块行 + 36dp
@@ -984,7 +990,7 @@ mod tests {
         input: egui::RawInput,
         width: f32,
     ) -> egui::FullOutput {
-        ctx.run_pass(input, |ctx| {
+        let mut out = ctx.run_pass(input, |ctx| {
             egui::Window::new("tp_wide_dial_test")
                 .id(egui::Id::unique("tp_wide_dial_test"))
                 .fixed_pos(Pos2::ZERO)
@@ -997,7 +1003,9 @@ mod tests {
                     ui.add_space(36.0);
                     paint_dial(ui, scheme, state);
                 });
-        })
+        });
+        out.textures_delta.clear();
+        out
     }
 
     fn find_circle_by_radius(output: &egui::FullOutput, radius: f32) -> Option<Pos2> {

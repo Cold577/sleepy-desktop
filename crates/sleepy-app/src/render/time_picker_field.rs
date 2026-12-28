@@ -133,7 +133,7 @@ mod tests {
         width: f32,
         input: egui::RawInput,
     ) -> egui::FullOutput {
-        ctx.run_pass(input, |ctx| {
+        let mut out = ctx.run_pass(input, |ctx| {
             egui::Window::new("tp_field_test")
                 .id(egui::Id::unique("tp_field_test"))
                 .fixed_pos(Pos2::ZERO)
@@ -143,7 +143,11 @@ mod tests {
                 .show(ctx, |ui| {
                     time_field_with_dialog(ui, scheme, id, value, "label", width, false);
                 });
-        })
+        });
+        // 丢弃前必须先清空未应用的纹理增量，否则 epaint Drop 会告警
+        // （"Dropped TexturesDelta with N unapplied deltas"），CI 上会导致测试失败。
+        out.textures_delta.clear();
+        out
     }
 
     fn screen_input(events: Vec<egui::Event>) -> egui::RawInput {
