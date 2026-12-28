@@ -5264,13 +5264,15 @@ impl ShellApp {
         if let Some(weeks) = confirmed_weeks {
             preview.parse_result.max_week = weeks;
         }
+        let confirmed_time_json = self.confirmed_time_json.clone();
+        let combo_schedule_json = preview.parse_result.combo_schedule_json.clone();
         let request = sleepy_jw::pipeline::preview::NewTableImportRequest {
             confirmed_start_date_raw: start,
             confirmed_table_name: self.confirmed_table_name.clone(),
-            confirmed_time_json: self.confirmed_time_json.clone(),
+            confirmed_time_json: confirmed_time_json.clone(),
             bind_period_table_id: self.confirmed_bind_period_id,
             from_confirmed_jw_import: self.import_from_jw_activity,
-            confirmed_combo_schedule_json: preview.parse_result.combo_schedule_json.clone(),
+            confirmed_combo_schedule_json: combo_schedule_json.clone(),
             ..sleepy_jw::pipeline::preview::NewTableImportRequest::default()
         };
         match sleepy_jw::pipeline::preview::apply_new_table_import(
@@ -5282,7 +5284,30 @@ impl ShellApp {
                 // 修复轮 1 F5: importNewTable(:306) onDataChanged, 编排在
                 // jw 单点(禁触碰), 请求在宿主消费点产出。
                 self.repo.notify_data_changed();
+                // JwImportActivity.kt:1057-1065: 组合作息非空但
+                // usableComboScheduleJson 判定不可用(格式无法识别)时,
+                // 课表仍正常导入, 只提示跳过分季节作息; 仅教务来源弹窗
+                // 判定, 文件导入不出现此提示。import_toast 单槽通道
+                // (show_import_message)一次只能显示一条, 这里把导入
+                // 成功与跳过提示合并成一条文案依次显示, 不单独再弹一次。
+                let combo_skipped = self.import_from_jw_activity
+                    && !sleepy_core::format::kotlin_is_blank(&combo_schedule_json)
+                    && sleepy_core::format::kotlin_is_blank(
+                        &sleepy_jw::pipeline::periods::usable_combo_schedule_json(
+                            &confirmed_time_json,
+                            &combo_schedule_json,
+                        ),
+                    );
                 self.finish_import_success();
+                if combo_skipped {
+                    let locale = self.repo.prefs().get_language();
+                    let hint = sleepy_app::render::strings::resolve_string_locale(
+                        "jw_combo_schedule_skipped",
+                        &locale,
+                    );
+                    let success = resolve_string("import_success");
+                    self.show_import_message(format!("{success}\n{hint}"));
+                }
             }
             Err(msg) => {
                 // :703-705 catch → readFailedFormat(e.message)。
@@ -10176,6 +10201,58 @@ mod host_import_preview_wiring {
         let tables = app.repo.get_all_tables();
         assert_eq!(1, tables.len());
         assert_eq!(16, tables[0].max_week, "文件导入 max_week 不受周数字段影响");
+    }
+
+    /// JwImportActivity.kt:1057-1065: 教务来源、组合作息非空但格式无法
+    /// 识别(usableComboScheduleJson 判定不可用)时, 课表仍正常导入,
+    /// 只追加 jw_combo_schedule_skipped 提示(与导入成功合并成一条文案,
+    /// 单槽通道不盖掉)。
+    #[test]
+    fn new_table_confirm_jw_combo_schedule_invalid_shows_skip_toast() {
+        let mut app = import_app();
+        app.push_import_entry(false);
+        app.import_from_jw_activity = true;
+        app.import_text = NEW_TABLE_JSON.to_owned();
+        app.run_import_parse(&NoNet);
+        app.confirmed_start_date = "2026-09-21".to_owned();
+        app.confirmed_weeks_text = "16".to_owned();
+        app.import_preview
+            .as_mut()
+            .expect("教务解析须已装配预览")
+            .parse_result
+            .combo_schedule_json = r#"{"not":"valid-combo"}"#.to_owned();
+        app.handle_new_table_confirm();
+        assert_eq!(None, app.confirm_error);
+        assert_eq!(1, app.repo.get_all_tables().len(), "格式无法识别仍正常落库");
+        let toast = app.import_toast.clone().expect("应有合并提示文案");
+        assert!(toast.contains(&resolve_string("import_success")));
+        assert!(toast.contains(&resolve_string("jw_combo_schedule_skipped")));
+    }
+
+    /// 组合作息为空串(默认无组合作息)时不出现跳过提示, 只有普通的
+    /// 导入成功文案。
+    #[test]
+    fn new_table_confirm_jw_combo_schedule_blank_shows_no_skip_toast() {
+        let mut app = import_app();
+        app.push_import_entry(false);
+        app.import_from_jw_activity = true;
+        app.import_text = NEW_TABLE_JSON.to_owned();
+        app.run_import_parse(&NoNet);
+        app.confirmed_start_date = "2026-09-21".to_owned();
+        app.confirmed_weeks_text = "16".to_owned();
+        assert!(
+            app.import_preview
+                .as_ref()
+                .unwrap()
+                .parse_result
+                .combo_schedule_json
+                .is_empty(),
+            "手动粘贴的 NEW_TABLE_JSON 本就无组合作息"
+        );
+        app.handle_new_table_confirm();
+        assert_eq!(None, app.confirm_error);
+        assert_eq!(1, app.repo.get_all_tables().len());
+        assert_eq!(Some(resolve_string("import_success")), app.import_toast);
     }
 
     #[test]
