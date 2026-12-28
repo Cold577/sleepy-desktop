@@ -94,6 +94,19 @@ pub enum ComponentFamily {
     /// M-071 批次 0: 登录子页「导入此页」入口, 抓取进行中态(按钮置灰,
     /// 文案换 `jw_fetching`)。
     JwImportCaptureBarCapturing,
+    /// jw-sg-asset 批次 2: 教务脚本弹窗提示框(`show_sg_interaction_dialog`
+    /// `Kind::Alert` 分支)。`show_sg_interaction_dialog` 不接收 `UiStyle`/
+    /// glass 参数, 画法与经典/液态玻璃主题无关, 故只拍 classic_light/
+    /// classic_dark 两态(同 `WidgetEdit` 先例), 不拍 glass 两态。
+    JwSgAlertDialog,
+    /// jw-sg-asset 批次 2: 教务脚本弹窗输入框(`Kind::Prompt`), 夹具带一条
+    /// 校验失败错误文案(`error_visible = true`)。主题画法与 `JwSgAlertDialog`
+    /// 同理只拍经典明暗两态。
+    JwSgPromptDialog,
+    /// jw-sg-asset 批次 2: 教务脚本弹窗单选列表(`Kind::Selection`), 夹具
+    /// 三候选且 `default_selected_index = Some(1)`(选中第二项)。主题画法
+    /// 同理只拍经典明暗两态。
+    JwSgSelectionDialog,
     /// G06-11 批五: 教务登录页玻璃工具条, 折叠端点(expandProgress=0)。
     JwGlassToolbarCollapsed,
     /// G06-11 批五: 教务登录页玻璃工具条, 展开端点(expandProgress=1)。
@@ -115,6 +128,9 @@ impl ComponentFamily {
             ComponentFamily::WidgetEdit => "widget_edit",
             ComponentFamily::JwImportCaptureBarIdle => "jw_import_capture_bar_idle",
             ComponentFamily::JwImportCaptureBarCapturing => "jw_import_capture_bar_capturing",
+            ComponentFamily::JwSgAlertDialog => "sg_interaction_dialog_alert",
+            ComponentFamily::JwSgPromptDialog => "sg_interaction_dialog_prompt",
+            ComponentFamily::JwSgSelectionDialog => "sg_interaction_dialog_selection",
             ComponentFamily::JwGlassToolbarCollapsed => "jw_glass_toolbar_collapsed",
             ComponentFamily::JwGlassToolbarExpanded => "jw_glass_toolbar_expanded",
             ComponentFamily::JwGlassCaptureBar => "jw_glass_capture_bar",
@@ -818,6 +834,9 @@ fn component_family_from_id(id: &str) -> ComponentFamily {
         "widget_edit" => ComponentFamily::WidgetEdit,
         "jw_import_capture_bar_idle" => ComponentFamily::JwImportCaptureBarIdle,
         "jw_import_capture_bar_capturing" => ComponentFamily::JwImportCaptureBarCapturing,
+        "sg_interaction_dialog_alert" => ComponentFamily::JwSgAlertDialog,
+        "sg_interaction_dialog_prompt" => ComponentFamily::JwSgPromptDialog,
+        "sg_interaction_dialog_selection" => ComponentFamily::JwSgSelectionDialog,
         "jw_glass_toolbar_collapsed" => ComponentFamily::JwGlassToolbarCollapsed,
         "jw_glass_toolbar_expanded" => ComponentFamily::JwGlassToolbarExpanded,
         "jw_glass_capture_bar" => ComponentFamily::JwGlassCaptureBar,
@@ -1028,7 +1047,69 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
         ..Default::default()
     };
     let scheme2 = scheme;
-    let output = ctx.run_ui(input, |ui| match target.family {
+    // jw-capture-behavior 批: `jw_import_capture_bar_capturing` 场景在
+    // 绘制层之外额外叠一条 `show_import_message` 悬浮提示条——`egui::Area`
+    // 的锚定位置要靠上一帧记忆的内容尺寸才能落在正确坐标, 本函数平时只
+    // `run_ui` 一次(静态首帧快照), Area 首帧没有记忆尺寸会定位到视口外,
+    // 导致截图里什么都看不到(已用 compare.py 产物核验到这一点)。只给
+    // 这一个场景单独补一次热身帧, 不改变其余场景一贯的单帧快照约定。
+    let mut warmup_textures_delta = None;
+    let mut final_input = input;
+    if matches!(
+        target.component_family,
+        Some(ComponentFamily::JwImportCaptureBarCapturing)
+            | Some(ComponentFamily::JwSgAlertDialog)
+            | Some(ComponentFamily::JwSgPromptDialog)
+            | Some(ComponentFamily::JwSgSelectionDialog)
+    ) {
+        let mut warmup_input = final_input.clone();
+        // jw-capture-behavior 批续: `show_import_message` 的 `egui::Area`
+        // 默认 `fade_in(true)` (egui 0.38 containers/area.rs:152/703-712),
+        // 不透明度 = remap_clamp((当前帧 time - 首次可见 time), 0..=
+        // animation_time, 0..=1) 再 quadratic_out, `animation_time` 默认
+        // 0.2s(egui::Style::default, style/mod.rs:247)。热身帧与最终帧
+        // 都沿用 `RawInput::default()` 时 `time` 字段是 None, egui 对
+        // `time: None` 的处理是 `self.time += predicted_dt`(input_state/
+        // mod.rs:375, predicted_dt 默认 1/60s), 两次 run_ui 合计只推进约
+        // 0.033s, 远小于 0.2s 的动画时长, 于是落盘帧仍停在淡入中途(实测
+        // opacity 远小于 1), 截图里提示文字和底色几乎融在一起, 不是用户
+        // 会看到的稳定画面。这里显式钉死两帧的 `time`: 热身帧在 t=0 让
+        // Area 记下 `last_became_visible_at`, 最终帧跳到 t=1.0(远超过
+        // 0.2s), 让 Area 落在淡入结束后的稳定不透明度, 不改动生产界面
+        // 的动画逻辑本身, 只改测试夹具喂给 egui 的时间。
+        //
+        // jw-sg-asset 批次 2 续: `show_sg_interaction_dialog` 同样用
+        // `egui::Area`(`.anchor(Align2::CENTER_CENTER, ..)`, 未关闭
+        // 默认 `fade_in`), 首帧还要靠 `AreaState.size` 记忆才能在 `anchor`
+        // 分支算出居中位置(area.rs:516-551, 首帧 `size` 为 `None` 时会强制
+        // `sizing_pass = true` 且整帧 `invisible()`), 两点都与
+        // `jw_import_capture_bar_capturing` 同理, 故三个弹窗场景并入同一套
+        // 热身帧 + 钉死时间处理, 不单独另写一套。
+        warmup_input.time = Some(0.0);
+        final_input.time = Some(1.0);
+        let mut warmup = ctx.run_ui(warmup_input, |ui| {
+            paint_component_frame(
+                ui,
+                &scheme2,
+                ui_style,
+                target
+                    .component_family
+                    .expect("热身分支只匹配携带 component_family 的目标"),
+                w,
+                h,
+            );
+        });
+        // 热身帧只为给 Area 预热一帧记忆尺寸; 但热身帧往往是字形纹理/
+        // 字体图集第一次被用到的那一帧, 它的 `textures_delta` 带着真正
+        // 建纹理所需的增量——若在这里直接丢弃(早前版本误用 `clear()`),
+        // 字体上下文会认为该增量已经"发过了", 第二帧(真正落盘的那帧)
+        // 不会再重复带出同一份增量, 于是 renderer 永远拿不到这份纹理,
+        // 截图整帧发黑(已用 CI 实测复现)。正确做法是把热身帧的增量
+        // 挪到最终帧一并带出, 交给 capture_target_to_png 的 renderer 去
+        // 消费, 而不是就地清空。
+        warmup_textures_delta = Some(std::mem::take(&mut warmup.textures_delta));
+    }
+    let mut output = ctx.run_ui(final_input, |ui| match target.family {
         GoldenFamily::Shell | GoldenFamily::Nav => paint_shell_frame(
             ui,
             &scheme2,
@@ -1094,6 +1175,19 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
         GoldenFamily::WeekPage => paint_week_page_frame(ui, &scheme2, dark, w, h),
     });
     let primitives = ctx.tessellate(output.shapes, 1.0);
+    if let Some(mut warmup_delta) = warmup_textures_delta {
+        // `TexturesDelta` 实现了 `Drop`, 不能整体按字段移出(E0509);
+        // 用 `mem::take` 换出各字段的所有权, `warmup_delta` 自身留空
+        // vec 再正常 drop, 不触发未处理增量的 debug_assert。
+        output
+            .textures_delta
+            .set
+            .extend(std::mem::take(&mut warmup_delta.set));
+        output
+            .textures_delta
+            .free
+            .extend(std::mem::take(&mut warmup_delta.free));
+    }
     ComposedFrame {
         primitives,
         textures_delta: output.textures_delta,
@@ -1348,6 +1442,61 @@ fn paint_picker_frame(
     });
 }
 
+/// jw-sg-asset 批次 2 夹具: 教务脚本弹窗提示框(`Kind::Alert`), 合成请求
+/// 不对应任何真实抓包存档, 只核验布局分支与动作编码(同模块内 `#[cfg(test)]`
+/// 的既有合成样本口径)。
+fn sg_dialog_alert_request() -> sleepy_jw::parsers::sg_bridge::interaction::InteractionRequest {
+    use sleepy_jw::parsers::sg_bridge::interaction::{InteractionRequest, Kind};
+    InteractionRequest {
+        session_id: "golden".to_string(),
+        id: 1,
+        kind: Kind::Alert,
+        title: "提示".to_string(),
+        content: "即将结束当前登录会话, 未提交的内容不会保存。".to_string(),
+        confirm_text: String::new(),
+        tip: String::new(),
+        default_text: String::new(),
+        items: Vec::new(),
+        default_selected_index: None,
+    }
+}
+
+/// jw-sg-asset 批次 2 夹具: 教务脚本弹窗输入框(`Kind::Prompt`); 画面场景
+/// 额外在 `SgDialogEditState` 上钉死一条校验失败错误文案(见调用方)。
+fn sg_dialog_prompt_request() -> sleepy_jw::parsers::sg_bridge::interaction::InteractionRequest {
+    use sleepy_jw::parsers::sg_bridge::interaction::{InteractionRequest, Kind};
+    InteractionRequest {
+        session_id: "golden".to_string(),
+        id: 2,
+        kind: Kind::Prompt,
+        title: "请输入学号".to_string(),
+        content: String::new(),
+        confirm_text: "提交".to_string(),
+        tip: "请输入学号后六位".to_string(),
+        default_text: "2021".to_string(),
+        items: Vec::new(),
+        default_selected_index: None,
+    }
+}
+
+/// jw-sg-asset 批次 2 夹具: 教务脚本弹窗单选列表(`Kind::Selection`), 三候选
+/// 且默认选中第二项(`default_selected_index = Some(1)`)。
+fn sg_dialog_selection_request() -> sleepy_jw::parsers::sg_bridge::interaction::InteractionRequest {
+    use sleepy_jw::parsers::sg_bridge::interaction::{InteractionRequest, Kind};
+    InteractionRequest {
+        session_id: "golden".to_string(),
+        id: 3,
+        kind: Kind::Selection,
+        title: "选择校区".to_string(),
+        content: String::new(),
+        confirm_text: String::new(),
+        tip: String::new(),
+        default_text: String::new(),
+        items: vec!["南区".to_string(), "北区".to_string(), "东区".to_string()],
+        default_selected_index: Some(1),
+    }
+}
+
 /// B03 独立组件场景: 把可展开分组卡 / 子页通用外壳直接画在整幅画布上。
 /// 画布底色 = 主题 background; 组件走 `render::expandable_card` /
 /// `render::subpage_shell` 的真实绘制入口, 不接页面。
@@ -1423,13 +1572,64 @@ fn paint_component_frame(
             }
             ComponentFamily::JwImportCaptureBarIdle => {
                 let _ = sleepy_app::render::jw_import_capture_bar::paint_jw_import_capture_bar(
-                    ui, scheme, "zh-CN", false, glass,
+                    ui,
+                    scheme,
+                    "zh-CN",
+                    "jw_nav_hint",
+                    glass,
                 );
             }
             ComponentFamily::JwImportCaptureBarCapturing => {
+                // jw-capture-behavior 批: 按钮本身不再因"抓取中"置灰或换
+                // 文案(对齐安卓 :848/:620——与 idle 态绘制结果一致), 这个
+                // 场景改为展示点击后真正的可见差异: 既有提示条通道弹出的
+                // `jw_fetching` 提示, 不是底栏常驻文案。
                 let _ = sleepy_app::render::jw_import_capture_bar::paint_jw_import_capture_bar(
-                    ui, scheme, "zh-CN", true, glass,
+                    ui,
+                    scheme,
+                    "zh-CN",
+                    "jw_nav_hint",
+                    glass,
                 );
+                sleepy_app::render::import::show_import_message(
+                    ui.ctx(),
+                    scheme,
+                    &sleepy_app::render::strings::resolve_string("jw_fetching"),
+                );
+            }
+            ComponentFamily::JwSgAlertDialog => {
+                use sleepy_app::render::sg_interaction_dialog::{
+                    show_sg_interaction_dialog, SgDialogEditState,
+                };
+                let request = sg_dialog_alert_request();
+                let mut state = SgDialogEditState::initial(&request);
+                let dialog_ctx = ui.ctx().clone();
+                let _ =
+                    show_sg_interaction_dialog(&dialog_ctx, scheme, &request, &mut state, "zh-CN");
+            }
+            ComponentFamily::JwSgPromptDialog => {
+                use sleepy_app::render::sg_interaction_dialog::{
+                    show_sg_interaction_dialog, SgDialogEditState,
+                };
+                let request = sg_dialog_prompt_request();
+                let mut state = SgDialogEditState::initial(&request);
+                // 夹具: 校验失败后的错误文案常驻可见(对位 :59-67
+                // handleAcknowledged false 分支写回的服务端错误)。
+                state.error_text = "学号格式不正确, 请输入 6 位数字".to_string();
+                state.error_visible = true;
+                let dialog_ctx = ui.ctx().clone();
+                let _ =
+                    show_sg_interaction_dialog(&dialog_ctx, scheme, &request, &mut state, "zh-CN");
+            }
+            ComponentFamily::JwSgSelectionDialog => {
+                use sleepy_app::render::sg_interaction_dialog::{
+                    show_sg_interaction_dialog, SgDialogEditState,
+                };
+                let request = sg_dialog_selection_request();
+                let mut state = SgDialogEditState::initial(&request);
+                let dialog_ctx = ui.ctx().clone();
+                let _ =
+                    show_sg_interaction_dialog(&dialog_ctx, scheme, &request, &mut state, "zh-CN");
             }
             ComponentFamily::JwGlassToolbarCollapsed => {
                 let _ = sleepy_app::render::jw_glass_paint::paint_jw_glass_toolbar(

@@ -17,8 +17,10 @@
 //! `LoginShellConfig` + `School` 驱动。
 
 use sleepy_jw::catalog::School;
+use sleepy_jw::parsers::sg_bridge;
 
 use super::config::initial_desktop_ua;
+use super::host_wiring::SG_ASSET_DATA_DIR;
 use super::shell::LoginShellConfig;
 
 /// 选校后的准入结果。
@@ -57,15 +59,27 @@ pub fn decide_school_select_outcome(school: &School) -> SchoolSelectOutcome {
     SchoolSelectOutcome::Open(login_shell_config_for(school))
 }
 
-/// 消费阶段的配置装配: `LoginShellConfig` 字段来源 —— `url` = 目录原值
-/// (选校产出的入口网址未经地址栏规范化, 对位 `JwWebViewLoginScreen` 初始
-/// `loadUrl(school.url)`; 规范化只发生在用户后续在地址栏提交时, :434-452,
-/// 不在本步), `declared_type` = `school.ty`, `desktop_ua` 初值 =
+/// 消费阶段的配置装配: `LoginShellConfig` 字段来源 —— `url` 一般情形 =
+/// 目录原值(选校产出的入口网址未经地址栏规范化, 对位
+/// `JwWebViewLoginScreen` 初始 `loadUrl(school.url)`; 规范化只发生在
+/// 用户后续在地址栏提交时, :434-452, 不在本步); `sg_asset` 协议改走
+/// `sg_bridge::decide_sg_adapter`(对位 :862-864 `JwWebView` 的 `url`
+/// 计算 —— 候选恰一个直接其 `importUrl`, 候选多个且未选中时
+/// `about:blank` 等用户在选择框里选定, 候选为零仍是学校原网址)。
+/// `declared_type` = `school.ty`, `desktop_ua` 初值 =
 /// `config::initial_desktop_ua(school)`, `recreate_key` 初值 0
 /// (对位 `recreateKey` remember 初态)。
 pub fn login_shell_config_for(school: &School) -> LoginShellConfig {
+    let url = if school.ty.as_deref() == Some("sg_asset") {
+        let read_asset =
+            |path: &str| sg_bridge::embedded_assets::read_embedded_asset(path).map(str::to_owned);
+        let candidates = sg_bridge::entries(SG_ASSET_DATA_DIR, &school.name, &read_asset);
+        sg_bridge::decide_sg_adapter(&candidates, &school.url).initial_url
+    } else {
+        school.url.clone()
+    };
     LoginShellConfig {
-        url: school.url.clone(),
+        url,
         desktop_ua: initial_desktop_ua(school),
         recreate_key: 0,
         declared_type: school.ty.clone(),
@@ -102,6 +116,66 @@ mod tests {
                 assert_eq!(config.url, school.url);
                 assert_eq!(config.declared_type, school.ty);
                 assert_eq!(config.recreate_key, 0);
+            }
+            other => panic!("expected Open, got {other:?}"),
+        }
+    }
+
+    /// sg_asset 协议, manifest 内不存在该校名(候选为空)时, 初始网址仍
+    /// 回落学校目录原值, 不产出 about:blank(对位 `decide_sg_adapter`
+    /// 候选为空分支, :862-864 `else school.url.ifBlank { ... }`)。
+    #[test]
+    fn sg_asset_school_without_manifest_entry_keeps_school_url() {
+        let school = School {
+            status: STATUS_SUPPORTED.to_string(),
+            url: "https://jw.example.edu.cn/".to_string(),
+            ty: Some("sg_asset".to_string()),
+            name: "本测试不存在的学校名称占位".to_string(),
+            ..School::default()
+        };
+        match decide_school_select_outcome(&school) {
+            SchoolSelectOutcome::Open(config) => {
+                assert_eq!(config.url, school.url);
+            }
+            other => panic!("expected Open, got {other:?}"),
+        }
+    }
+
+    /// sg_asset 协议, 候选恰一个(三峡大学/CTGU)时初始网址直接取其
+    /// importUrl, 不是学校目录原网址(对位 :862-864)。
+    #[test]
+    fn sg_asset_single_candidate_school_opens_with_import_url() {
+        let school = School {
+            status: STATUS_SUPPORTED.to_string(),
+            url: "https://ctgu.example.edu.cn/".to_string(),
+            ty: Some("sg_asset".to_string()),
+            name: "三峡大学".to_string(),
+            ..School::default()
+        };
+        match decide_school_select_outcome(&school) {
+            SchoolSelectOutcome::Open(config) => {
+                assert_ne!(config.url, school.url);
+                assert!(config.url.starts_with("http"));
+            }
+            other => panic!("expected Open, got {other:?}"),
+        }
+    }
+
+    /// sg_asset 协议, 候选多于一个(东北大学: 本科/研究生两个适配器)且
+    /// 未选中时初始网址为 `about:blank`, 等用户在选择框选定(对位
+    /// :862-864 `sgAdapterChoice?.importUrl ?: "about:blank"`)。
+    #[test]
+    fn sg_asset_multiple_candidates_school_opens_about_blank() {
+        let school = School {
+            status: STATUS_SUPPORTED.to_string(),
+            url: "https://neu.example.edu.cn/".to_string(),
+            ty: Some("sg_asset".to_string()),
+            name: "东北大学".to_string(),
+            ..School::default()
+        };
+        match decide_school_select_outcome(&school) {
+            SchoolSelectOutcome::Open(config) => {
+                assert_eq!(config.url, "about:blank");
             }
             other => panic!("expected Open, got {other:?}"),
         }

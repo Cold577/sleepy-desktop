@@ -38,7 +38,6 @@ use crate::jw_login::config::{
     should_inject_viewport, DESKTOP_USER_AGENT, DESKTOP_VIEWPORT_JS, VIEWPORT_REINJECT_DELAY_MS,
 };
 use crate::jw_login::diag_network::DIAG_NETWORK_INSTALL_JS;
-use crate::jw_login::frames::capture_script;
 use crate::jw_login::runtime::{
     dispatch_page_load, prepare_rebuild_url, toggle_desktop_ua_and_rebuild, CaptureControl,
     NavigationUrlState, ShellWebView, UaRebuild, ViewportScheduler, ViewportTimer,
@@ -314,14 +313,21 @@ impl CaptureControl for LoginCaptureState {
 pub enum LoginShellEvent {
     /// 导航 URL 变化 (doUpdateVisitedHistory / onPageFinished 对位)。
     UrlChanged(String),
+    /// 页面开始加载 (onPageStarted 对位, 基线 JwWebViewLoginScreen.kt
+    /// :872; 宿主据此 `cancelCapture(dismissAdapter = false)` 并清零
+    /// `sgDocumentUsed`, 不关闭适配脚本选择框, 不碰整帧抓取重试状态机)。
+    PageStarted(String),
     /// 页面加载完成。
     PageFinished(String),
     /// 下载开始 (url, 建议保存路径)。
     DownloadStarted(String, PathBuf),
     /// 下载完成 (url, 实际路径, 是否成功)。
     DownloadCompleted(String, Option<PathBuf>, bool),
-    /// 多帧捕获 JSON 回传 (evaluate_script_with_callback 原文)。
-    FrameSnapshot(String),
+    /// 多帧捕获 JSON 回传 (evaluate_script_with_callback 原文) + 发起时的
+    /// 代次号 (jw-login-retry 批次续作任务 2 新增: 迟到的旧代回调必须能
+    /// 被宿主识别并丢弃, 不能被当成当前代的结果——`request_frame_capture`
+    /// 调用方在每次全新"导入此页"点击时递增代次, 组内重试沿用同一代次)。
+    FrameSnapshot(String, u32),
     /// `__sleepyBridge.onWiseduResult(json)` 常驻桥回传 (M-071 批次 A;
     /// 对位安卓 `WiseduBridge.onWiseduResult`, 任意时刻可达, 宿主状态机消费
     /// 留给批次 C/D)。
@@ -396,6 +402,11 @@ pub fn open_login_webview<W: wry::raw_window_handle::HasWindowHandle>(
             let navigation = navigation.clone();
             move |event, url| {
                 let finished = matches!(event, PageLoadEvent::Finished);
+                if matches!(event, PageLoadEvent::Started) {
+                    if let Ok(mut sink) = events.lock() {
+                        sink.push(LoginShellEvent::PageStarted(url.clone()));
+                    }
+                }
                 if finished {
                     if let Ok(mut sink) = events.lock() {
                         sink.push(LoginShellEvent::PageFinished(url.clone()));
@@ -522,15 +533,19 @@ pub fn rebuild_login_webview<W: wry::raw_window_handle::HasWindowHandle>(
 }
 
 /// 多帧捕获触发 (对已创建 WebView; 测试禁调用)。回传原文进事件出口,
-/// 解包走 frames::unwrap_capture_response (纯函数, 已测)。
+/// 解包走 frames::unwrap_capture_response (纯函数, 已测)。`script` 由
+/// 调用方传入(`host::jw_frame_host::JwFrameHost::request_capture`/`tick`
+/// 产出, 首轮与各重试轮用同一份模板, 本函数不重新决定脚本内容);
+/// `generation` 原样打在回传事件上, 供宿主辨认迟到的旧代回调。
 pub fn request_frame_capture(
     webview: &WebView,
-    declared_type: Option<&str>,
+    script: &str,
+    generation: u32,
     events: Arc<Mutex<Vec<LoginShellEvent>>>,
 ) -> wry::Result<()> {
-    webview.evaluate_script_with_callback(&capture_script(declared_type), move |raw| {
+    webview.evaluate_script_with_callback(script, move |raw| {
         if let Ok(mut sink) = events.lock() {
-            sink.push(LoginShellEvent::FrameSnapshot(raw));
+            sink.push(LoginShellEvent::FrameSnapshot(raw, generation));
         }
     })
 }
