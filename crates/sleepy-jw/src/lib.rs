@@ -14,6 +14,7 @@ pub mod diagnostics;
 pub mod draft;
 pub mod ecupl;
 pub mod html;
+pub mod jw_capture_router;
 pub mod orgjson;
 pub mod parity;
 pub mod parsers;
