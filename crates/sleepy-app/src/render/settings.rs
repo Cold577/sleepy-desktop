@@ -1156,6 +1156,7 @@ fn settings_toggle_row(
 ) {
     let has_sub = subtitle.is_some();
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
         let text_w = (ui.available_width() - SWITCH_TRACK_W_DP - CONTROL_GAP_DP).max(0.0);
         let title_galley =
             styled_wrapped_galley(ui, title, TypeToken::BodyMedium, scheme.on_surface, text_w);

@@ -59,37 +59,40 @@ fn header(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, style: SettingsStyle, e
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
         let (icon, _) = ui.allocate_exact_size(egui::Vec2::splat(icon_size), egui::Sense::hover());
-        let text = ui.allocate_ui_with_layout(
-            egui::vec2(width, 0.0),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_width(width);
-                ui.set_min_height(list_row_min_height(style, false) - 8.0);
-                ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
-                if glass {
-                    styled_label(
-                        ui,
-                        "reminder_before_class_title",
-                        TypeToken::LabelLarge,
-                        scheme.on_surface,
-                    );
-                } else {
-                    styled_bold_label(
-                        ui,
-                        "reminder_before_class_title",
-                        TypeToken::TitleSmall,
-                        scheme.on_surface,
-                    );
-                }
-                styled_label(
-                    ui,
-                    "reminder_before_class_sub",
-                    TypeToken::BodySmall,
-                    scheme.on_surface_variant,
-                );
-            },
+        let title_galley = if glass {
+            styled_wrapped_galley(
+                ui,
+                "reminder_before_class_title",
+                TypeToken::LabelLarge,
+                scheme.on_surface,
+                width,
+            )
+        } else {
+            styled_bold_wrapped_galley(
+                ui,
+                "reminder_before_class_title",
+                TypeToken::TitleSmall,
+                scheme.on_surface,
+                width,
+            )
+        };
+        let subtitle_galley = styled_wrapped_galley(
+            ui,
+            "reminder_before_class_sub",
+            TypeToken::BodySmall,
+            scheme.on_surface_variant,
+            width,
         );
-        let center = egui::pos2(icon.center().x, text.response.rect.center().y);
+        let row_rect = centered_toggle_text_row(
+            ui,
+            width,
+            list_row_min_height(style, false) - 8.0,
+            title_galley,
+            scheme.on_surface,
+            Some(subtitle_galley),
+            scheme.on_surface_variant,
+        );
+        let center = egui::pos2(icon.center().x, row_rect.center().y);
         if !glass {
             ui.painter().rect_filled(
                 egui::Rect::from_center_size(center, icon.size()),
@@ -111,7 +114,7 @@ fn header(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, style: SettingsStyle, e
             },
         );
         ui.allocate_ui_with_layout(
-            egui::vec2(SWITCH_TRACK_W_DP, text.response.rect.height()),
+            egui::vec2(SWITCH_TRACK_W_DP, row_rect.height()),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 material_switch(ui, scheme, enabled);

@@ -925,6 +925,93 @@ mod tests {
         );
     }
 
+    // 每节课前提醒卡片头: 文字块(标题顶到说明底)中心应与开关中心对齐, 同
+    // daily_sub_toggle_switch_centers_on_text_block。
+    #[test]
+    fn before_class_header_switch_centers_on_text_block() {
+        fn text_rect(shapes: &[egui::epaint::ClippedShape], text: &str) -> egui::Rect {
+            shapes
+                .iter()
+                .find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == text => {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("文案 {text:?} 未上屏"))
+        }
+        let mut app = reminder_app();
+        app.repo.prefs_mut().set_reminder_enabled(true);
+        let ctx = new_ctx();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let frame = paint_reminder_page(&mut app, &ctx, &scheme, style, base_input());
+        let tracks = switches(&frame.shapes);
+        let title_top = text_rect(
+            &frame.shapes,
+            &resolve_string("reminder_before_class_title"),
+        )
+        .top();
+        let sub_bottom =
+            text_rect(&frame.shapes, &resolve_string("reminder_before_class_sub")).bottom();
+        let text_block_center_y = (title_top + sub_bottom) / 2.0;
+        let switch = *tracks
+            .iter()
+            .min_by(|a, b| {
+                (a.y - text_block_center_y)
+                    .abs()
+                    .partial_cmp(&(b.y - text_block_center_y).abs())
+                    .unwrap()
+            })
+            .expect("提醒页应至少画出一个开关");
+        assert!(
+            (switch.y - text_block_center_y).abs() <= 1.0,
+            "每节课前提醒开关中心与文字块(标题顶到说明底)中心相差应不超过 1: 开关 {}, 文字块中心 {}",
+            switch.y,
+            text_block_center_y
+        );
+    }
+
+    // settings_toggle_row 通用开关行: 开关右缘应与行右缘(每日提醒卡分隔线右端)对齐,
+    // 不应因 item_spacing 默认值与文字宽扣除值(CONTROL_GAP_DP)不一致而偏左。
+    #[test]
+    fn settings_toggle_row_switch_right_edge_aligns_with_row() {
+        let mut app = reminder_app();
+        app.repo.prefs_mut().set_reminder_enabled(true);
+        app.repo.prefs_mut().set_daily_reminder_enabled(true);
+        let ctx = new_ctx();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let frame = paint_reminder_page(&mut app, &ctx, &scheme, style, base_input());
+        let row_right = frame
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if (r.rect.height() - 1.0).abs() < 0.3 => Some(r.rect.right()),
+                _ => None,
+            })
+            .expect("每日提醒卡的今日/明日子开关之间应有分隔线");
+        let today_label = text_pos(
+            &frame.shapes,
+            &resolve_string("reminder_daily_today_toggle_title"),
+        );
+        let today_sub = text_pos(
+            &frame.shapes,
+            &resolve_string("reminder_daily_today_toggle_sub"),
+        );
+        let today_toggle = *switches(&frame.shapes)
+            .iter()
+            .find(|pos| pos.y >= today_label.y - 2.0 && pos.y <= today_sub.y + 2.0)
+            .expect("今日摘要开关应落在标题与说明文字之间");
+        let switch_right = today_toggle.x + SWITCH_TRACK_W_DP / 2.0;
+        assert!(
+            (switch_right - row_right).abs() <= 0.5,
+            "开关右缘应与行右缘对齐: 开关右缘 {}, 行右缘 {}",
+            switch_right,
+            row_right
+        );
+    }
+
     // 每日提醒: 时间选择器点开, 表盘选时, 确认后新时间落入对应偏好。
     #[test]
     fn daily_time_picker_confirm_writes_selected_time() {
