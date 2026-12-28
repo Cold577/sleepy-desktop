@@ -24,7 +24,7 @@ use sleepy_core::model::Course;
 use sleepy_core::prefs::keys::{
     KEY_HOLIDAY_STYLE, KEY_PERIOD_HEADER_HANGING, KEY_PERIOD_HEADER_LAYOUT,
     KEY_PERIOD_HEADER_SHOW_X, KEY_PERIOD_HEADER_STYLE, KEY_PERIOD_HEADER_TIME_ALIGNMENT,
-    KEY_SHOW_DATE,
+    KEY_SHOW_DATE, KEY_WIDGET_SEPARATOR,
 };
 use sleepy_glass::vertical::fit::{
     day_avail_width, unified_char_size, CardBudget, Measure, NameBudget,
@@ -1076,6 +1076,12 @@ fn paint_week_list_face(
 /// 而保留。灰日课程色不透明度与删除线按 KEY_HOLIDAY_STYLE 偏好; 课程色按 KEY_WIDGET_COLORLESS
 /// 偏好决定是否取中性色, 持久 hue 快照留待后续接线批次传入(本批次 WeekData 未携带 hue, 按组内
 /// stable_hue 回退)。
+/// today 由调用方注入(WidgetBitmapRenderers.kt:869 LocalDate.now(AppClock) 同义, 零
+/// chrono::Local::now, 生产入口传当前日期, 测试/截图夹具传固定日期, 行为不变)。
+/// SMALL 变体 + 容器宽度 <150dp → 走紧凑档(renderWeekListCompact :863-872): 用
+/// compact_shown_days(单一口径) 换日列、keepDateOrder=true 保真实日期序(规避周日窗口
+/// 跨 dayOfWeek 边界重排), 复用本函数其余几何与绘制逐字节不变; REGULAR 或 SMALL 被拖
+/// 大 ≥150dp(renderWeekList :881-891) 仍走星序全量排版。
 #[allow(clippy::too_many_arguments)]
 pub fn show_week_list_widget(
     ui: &mut egui::Ui,
@@ -1087,10 +1093,18 @@ pub fn show_week_list_widget(
     status_h: f32,
     policy: WidgetScrollPolicy,
     use_alias: bool,
+    today: NaiveDate,
     measure: &dyn Fn(&str) -> f32,
 ) {
     let _ = measure;
-    let shown: Vec<DayData> = {
+    let rect = ui.available_rect_before_wrap();
+    // renderWeekList(:881-891): SMALL + wDp<150 → compact(今天邻域 ≤3 列, 真实日期序);
+    // REGULAR 或 SMALL 被拖大 ≥150dp → 仍走全量排版星序。
+    let is_compact = matches!(family, WidgetFamily::WeekListSmall) && rect.width() < 150.0;
+    let shown: Vec<DayData> = if is_compact {
+        let today_dow = today.weekday().number_from_monday() as i32;
+        compact_shown_days(data, &data.visible_days, today_dow)
+    } else {
         let mut d = data
             .days
             .iter()
@@ -1100,9 +1114,6 @@ pub fn show_week_list_widget(
         d.sort_by_key(|d| d.day_of_week);
         d
     };
-    // 本函数签名不接受外部注入的 today(改签名需同时改 host/float_runtime.rs 调用点,
-    // 超出本批文件范围); 高亮今天列改用本机时钟, 列宽/课程/固定窗等像素与数据逻辑不受影响。
-    let today = chrono::Local::now().date_naive();
     let windows = compute_week_list_windows(&shown, height_dp, status_h);
     let content_h = week_list_content_height_dp(data, &data.visible_days);
     let fits = windows.iter().all(window_fits);
@@ -1115,7 +1126,6 @@ pub fn show_week_list_widget(
     );
     let colorless = prefs.get_bool(sleepy_core::prefs::keys::KEY_WIDGET_COLORLESS, false);
     let holiday_style = prefs.get_string(KEY_HOLIDAY_STYLE, "grey");
-    let rect = ui.available_rect_before_wrap();
     match mode {
         BodyMode::Clipped => {
             paint_week_list_face(
@@ -1422,7 +1432,8 @@ fn week_view_name_line_h(painter: &Painter) -> f32 {
 /// 周视图一帧(renderWeekViewRegular, WidgetBitmapRenderers.kt:1220-1379): 整幅底 → 列框 →
 /// 有课列的至多两行课名(9dp, textPad 4dp, 今天 onPrimaryContainer 透明度 0xD1, 否则
 /// onSurfaceVariant)、课间分隔线、列底「+N」。可见课与「+N」取固定窗结果(对应 visibleByCol 与
-/// footerByCol)。分隔线开关桌面读不到偏好, 按默认值(画)处理。
+/// footerByCol)。分隔线开关读 AppPrefs.isWidgetSeparator 同款偏好(WidgetBitmapRenderers.kt:1232、
+/// WG9B-004), 由调用方(show_week_view_widget)传入。
 #[allow(clippy::too_many_arguments)]
 fn paint_week_view_face(
     painter: &Painter,
@@ -1433,6 +1444,7 @@ fn paint_week_view_face(
     windows: &[WindowResult],
     today: NaiveDate,
     use_alias: bool,
+    show_separator: bool,
 ) {
     use crate::widgets::scheme_host::argb_to_color32;
     let density = 1.0;
@@ -1443,7 +1455,6 @@ fn paint_week_view_face(
     else {
         return;
     };
-    let show_separator = true;
     let text_pad = dp(4.0);
     let course_gap = dp(3.0);
     let measure9 = |t: &str| -> f32 { week_view_name_width(painter, t) };
@@ -1519,6 +1530,10 @@ fn paint_week_view_face(
 /// 参数只为与其余三种形态同签名而保留。
 /// 估窗的行高、量宽与 statusH 在本函数内按安卓 WeekViewWidget.kt:67-88 求, 与 paint_week_view_face
 /// 画课名同源, 不由调用方传入; 由调用方另传一套行高与量宽时, 估出的窗口会和画出来的对不上。
+/// WeekView 族绘制: 按安卓 renderWeekView(:1183-1204) SMALL 变体 + 容器宽度 <150dp 走紧凑档
+/// (renderWeekViewCompact :1186-1204), 用 compact_shown_days(单一口径, 与 WeekList 共用)换日列,
+/// keepDateOrder=true 保真实日期序(规避周日窗口跨 dayOfWeek 边界重排); REGULAR 或 SMALL 被拖大
+/// ≥150dp 仍走星序全量排版(renderWeekViewRegular 函数体逐字节不变, 只换 shown 的来源)。
 #[allow(clippy::too_many_arguments)]
 pub fn show_week_view_widget(
     ui: &mut egui::Ui,
@@ -1532,7 +1547,12 @@ pub fn show_week_view_widget(
     use_alias: bool,
 ) {
     use crate::widgets::models::{SemesterStatus, WeekDisplayStatus};
-    let shown: Vec<DayData> = {
+    let rect = ui.available_rect_before_wrap();
+    let is_compact = matches!(family, WidgetFamily::WeekViewSmall) && rect.width() < 150.0;
+    let shown: Vec<DayData> = if is_compact {
+        let today_dow = today.weekday().number_from_monday() as i32;
+        compact_shown_days(data, &data.visible_days, today_dow)
+    } else {
         let mut d = data
             .days
             .iter()
@@ -1542,7 +1562,6 @@ pub fn show_week_view_widget(
         d.sort_by_key(|d| d.day_of_week);
         d
     };
-    let rect = ui.available_rect_before_wrap();
     let col_w = week_family_column_rects(rect, shown.len(), 1.0, false)
         .first()
         .map_or(rect.width(), |c| c.width());
@@ -1575,6 +1594,7 @@ pub fn show_week_view_widget(
         .map(|w| w.visible.len() as f32 * line_h)
         .sum();
     let mode = form_body_mode(family, policy, content_total, height_dp, fits);
+    let show_separator = prefs.get_bool(KEY_WIDGET_SEPARATOR, true);
     let s = widget_bitmap_scheme(
         prefs,
         &data.theme_key,
@@ -1592,6 +1612,7 @@ pub fn show_week_view_widget(
                 &windows,
                 today,
                 use_alias,
+                show_separator,
             );
             ui.advance_cursor_after_rect(rect);
         }
@@ -1608,6 +1629,7 @@ pub fn show_week_view_widget(
                     &windows,
                     today,
                     use_alias,
+                    show_separator,
                 );
             });
         }

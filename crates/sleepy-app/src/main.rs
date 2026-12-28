@@ -315,12 +315,17 @@ struct PendingLoginOpen {
     school: sleepy_jw::catalog::School,
 }
 
-/// C05a 续批: 选校未通过准入时的提示弹窗态 (对位 `catalogNotice`,
-/// JwImportActivity.kt:1095/1325-1349)。`message_key` 是
-/// `render::strings` 的 key, 由 UI 侧按当前语言解析。
+/// C05a 续批 + jw-outcomes 批: 选校未通过准入时的提示弹窗态 (对位
+/// `catalogNotice`, JwImportActivity.kt:1095/1325-1349)。`message_key`
+/// 是 `render::strings` 的 key, 由 UI 侧按当前语言解析。`may_try`/`school`
+/// 由 jw-outcomes 批补上: 前者对位 :1327 `mayTry`, 决定是否画「仍要尝试」
+/// 按钮; 后者是点击「仍要尝试」后装配登录窗口配置所需的学校数据
+/// (对位 :1340-1346 复用同一个 `school`, 不重新查目录)。
 struct JwCatalogNotice {
     school_name: String,
     message_key: &'static str,
+    may_try: bool,
+    school: sleepy_jw::catalog::School,
 }
 
 /// P2-4 (c): 宣布后待执行的排查包组装作业。snapshot/school 于宣布时捕获
@@ -3743,11 +3748,14 @@ impl ShellApp {
                         TypeToken::BodyMedium,
                         scheme.on_surface,
                     );
-                    // C05a 续批: 打开失败(wry 建窗错误)的用户可见反馈,
-                    // 复用教务错误弹窗骨架, 不 panic。
-                    self.paint_jw_login_open_error(ui, scheme);
                 }
             }
+            // C05a 续批: 打开失败(wry 建窗错误)的用户可见反馈, 复用教务
+            // 错误弹窗骨架。jw-outcomes 批把这一行搬出 `JwWebViewLogin`
+            // 专属分支: `FetchError`/`ParseError` 结局退回选校页之后,
+            // 同一条消息要能在 `SchoolSelect` 子页继续显示, 不该只在登录
+            // 窗子页才画得出来。
+            self.paint_jw_login_open_error(ui, scheme);
         });
     }
 
@@ -3921,16 +3929,54 @@ impl ShellApp {
         }
     }
 
-    /// 断点 E 终态分发(main.rs 每帧 pump 之后取走调用): 本批只实现 `Parsed`
-    /// 消费, 其余三类结局留给失败/超时/关窗批次。
+    /// 断点 E/F 终态分发(main.rs 每帧 pump 之后取走调用): `Parsed` 走既有
+    /// 落库尾段; `FetchError`/`ParseError`/`Closed` 三类结局经
+    /// `jw_login::outcome::decide_jw_login_outcome_action` 纯函数映射后,
+    /// 由 `apply_jw_login_outcome_action` 执行最薄的界面动作分派(jw-outcomes
+    /// 批收口断点 F)。
     fn consume_jw_login_result(
         &mut self,
         result: sleepy_app::jw_login::host_wiring::LoginHostResult,
     ) {
         use sleepy_app::jw_login::host_wiring::LoginHostResult;
-        if let LoginHostResult::Parsed(capture) = result {
-            self.ingest_jw_login_parsed(*capture);
+        match result {
+            LoginHostResult::Parsed(capture) => self.ingest_jw_login_parsed(*capture),
+            other => {
+                if let Some(action) =
+                    sleepy_app::jw_login::outcome::decide_jw_login_outcome_action(&other)
+                {
+                    self.apply_jw_login_outcome_action(action);
+                }
+            }
         }
+    }
+
+    /// jw-outcomes 批: 结局动作 → 界面状态变更。两个分支都要退回选校页
+    /// (对位安卓 :1275 `onBack = { stage = Stage.SelectSchool }` 同一个
+    /// 落点), 区别只在于是否顺带弹错误提示。
+    fn apply_jw_login_outcome_action(
+        &mut self,
+        action: sleepy_app::jw_login::outcome::JwLoginOutcomeAction,
+    ) {
+        use sleepy_app::jw_login::outcome::JwLoginOutcomeAction;
+        match action {
+            JwLoginOutcomeAction::ShowErrorAndReturnToSchoolSelect { message } => {
+                self.jw_login_open_error = Some(message);
+                self.return_to_school_select();
+            }
+            JwLoginOutcomeAction::ReturnToSchoolSelectSilently => {
+                self.return_to_school_select();
+            }
+        }
+    }
+
+    /// jw-outcomes 批: 登录窗子页 → 选校子页, 与 `school_select.rs` 里
+    /// 选校成功时反方向的 `close_subpage` + `push_subpage` 同款写法对称,
+    /// 不清 `school_select_state`(保留已选学校列表/搜索词, 安卓同路径
+    /// 也没有重建 `SelectSchool` 的 `remember`)。
+    fn return_to_school_select(&mut self) {
+        self.close_subpage();
+        self.push_subpage(Subpage::SchoolSelect);
     }
 
     /// 断点 E 落地入口消费(对位安卓 `onHtmlCaptured` 解析成功后"不直接落库,
@@ -3953,22 +3999,52 @@ impl ShellApp {
         self.dispatch_preview_outcome(outcome, target);
     }
 
-    /// C05a 续批: catalogNotice 弹窗绘制 + 动作消费(「关闭」= 清空通知态,
-    /// 不跳转, 对位 :1328 `onDismissRequest`/:1341 非 mayTry 分支)。
+    /// C05a 续批 + jw-outcomes 批: catalogNotice 弹窗绘制 + 动作消费。
+    /// 「关闭」= 清空通知态, 不跳转(对位 :1328 `onDismissRequest`/:1341
+    /// 非 mayTry 分支, 以及 mayTry 为真时的 :1346 dismissButton, 两处
+    /// 落点相同)。「仍要尝试」(:1334-1340, 仅 may_try 时可能产生)=
+    /// 复用 `login_shell_config_for` 直接装配登录窗口配置, 走与准入通过
+    /// 相同的开窗请求, 不经 `decide_school_select_outcome` 重新判定。
     fn paint_jw_catalog_notice(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
         let Some(notice) = self.jw_catalog_notice.as_ref() else {
             return;
         };
         let locale = self.repo.prefs().get_language();
-        let dismissed = sleepy_app::render::jw_catalog_notice::show_jw_catalog_notice(
+        let school_name = notice.school_name.clone();
+        let message_key = notice.message_key;
+        let may_try = notice.may_try;
+        let action = sleepy_app::render::jw_catalog_notice::show_jw_catalog_notice(
             ui.ctx(),
             scheme,
-            &notice.school_name,
-            notice.message_key,
+            &school_name,
+            message_key,
+            may_try,
             &locale,
         );
-        if dismissed {
-            self.jw_catalog_notice = None;
+        use sleepy_app::render::jw_catalog_notice::JwCatalogNoticeAction;
+        match action {
+            JwCatalogNoticeAction::None => {}
+            JwCatalogNoticeAction::Dismissed => {
+                self.jw_catalog_notice = None;
+            }
+            JwCatalogNoticeAction::TryAnyway => {
+                let Some(notice) = self.jw_catalog_notice.take() else {
+                    return;
+                };
+                let config =
+                    sleepy_app::jw_login::open_request::login_shell_config_for(&notice.school);
+                self.repo
+                    .prefs_mut()
+                    .record_recent_jw_school(&notice.school.stable_key());
+                self.import_school = Some(notice.school.clone());
+                self.pending_login_open = Some(PendingLoginOpen {
+                    config,
+                    school: notice.school,
+                });
+                self.school_select_state = None;
+                self.close_subpage();
+                self.push_subpage(Subpage::JwWebViewLogin);
+            }
         }
     }
 

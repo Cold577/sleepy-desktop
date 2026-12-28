@@ -7,9 +7,10 @@
 //!
 //! 安卓侧未通过准入时并非直接拦死: `mayTry` 学校的提示弹窗里还有一个
 //! 「仍要尝试」二次确认按钮, 点击后照样进入 `WebViewLogin`(:1340-1346)。
-//! 本批只接"选校 → 登录窗口"这一条直线, 该二次确认通道不在本批范围
-//! (结局收口留给下一批), 所以这里未通过准入一律停在原地弹提示、不跳转
-//! ——这是安卓行为的严格子集, 不产生比安卓多的行为。
+//! 该二次确认通道由 jw-outcomes 批在 `render::jw_catalog_notice`/`main.rs`
+//! 接通: 点击后复用本文件的 `login_shell_config_for` 直接装配登录窗口配置,
+//! 不重新跑一遍 `decide_school_select_outcome` 的准入判定(否则又会判回
+//! `Blocked`)——与准入通过走同一条开窗路径, 不产生比安卓多的行为。
 //!
 //! 全部函数都是不依赖真实窗口的纯函数, 真正创建 `wry::WebView` 的那一步
 //! 在 `host_wiring::LoginHost::open`, 由 `main.rs` 每帧用这里产出的
@@ -29,7 +30,8 @@ pub enum SchoolSelectOutcome {
     /// 未通过准入 (对位 :1095 `catalogNotice = school`)。`message_key`
     /// 对位 :1330 文案选择(`jw_catalog_unverified_message`/
     /// `jw_catalog_pending_message`); `may_try` 对位 :1327 `mayTry`,
-    /// 本批不接"仍要尝试"二次通道, 字段仅供上层决定是否在 PR 里记差距。
+    /// 由 `render::jw_catalog_notice` 据此决定是否画出「仍要尝试」按钮
+    /// (jw-outcomes 批接通)。
     Blocked {
         message_key: &'static str,
         may_try: bool,

@@ -358,3 +358,25 @@ PR 63 为 `test/golden-coverage`，新增了设置子页六路由（settings_gen
 合入上述五个 PR 后，汇总分支在草稿 PR 70 上的运行 [52203592496](https://github.com/lingion/sleepy-desktop/actions/runs/52203592496) 中，`golden` 作业报告：`total` 200、`failures` 为空、`missing_actual` 为空、`missing_baseline` 恰为上述 26 张，与预期完全一致，未发现任何既有 174 张基线被 PR 66 或其余四个 PR 改动。已用该次运行 `golden-report` 产物里的 `actual/` 对应 26 张新场景图逐一加入 `tests/golden/baselines`（提交 `22c22b9`），`git status` 核实本次改动仅为新增文件，既有 174 张未被触碰；入库后本地基线总数由 174 张增至 200 张。
 
 本轮未并入：无，五个草稿 PR 全部并入。
+
+### 2026 年 12 月 28 日本轮并入（int/wave13：PR 71、PR 73、PR 76、PR 69、PR 72、PR 75）
+
+本轮续做此前因供应方故障中断的任务：接手时工作树与同名远端分支、草稿 PR 均不存在，故按原计划新建工作树 `int-wave13`、新建分支 `int/wave13`，从 `origin/feat/desktop-port`（`e336a91`）切出，未复用任何旧产物。先用 `gh pr checks` 逐一核实六个来源分支的线上结论，再按顺序合并，均为普通合并提交（`--no-ff`），自动合并无冲突。
+
+| 批次 | 来源 PR | 合并提交 | 该 PR 线上运行结论 |
+| --- | --- | --- | --- |
+| 教务直连登录结局反馈与二次确认、预填三项 | PR 71（`feat/jw-outcomes`） | `594d749` | 八项全绿 |
+| 节假日组合取数管线对位 getYearEntries/getYearData/refreshYearEntries/preload | PR 73（`feat/holiday-fetch-pipeline`） | `3d1ad1a` | 八项全绿 |
+| 导入确认页课表名/作息/校历三项按原始抓取现算预填 | PR 76（`feat/jw-prefill`） | `e6c610e` | 八项全绿 |
+| WeekList 今日日期注入与 Small<150 紧凑窗、今天列标题色 | PR 69（`feat/parity-widget-weeklist-rest`） | `b60a9a1` | golden 外七项全绿，golden 判红为预期画面变化 |
+| WeekView 补 Small<150 紧凑窗(M-064) | PR 72（`feat/parity-widget-weekview-compact`） | `016d904` | golden 外七项全绿，golden 判红为预期画面变化 |
+| 周视图小组件分隔线读 widget_separator 偏好 | PR 75（`feat/parity-widget-wg10`） | `4dfe8a1` | golden 外七项全绿，golden 判红为预期画面变化 |
+
+本轮未并入：PR 74，fmt-clippy-test 两端均未通过，未并入。
+
+PR 75（`feat/parity-widget-wg10`）与 PR 76（`feat/jw-prefill`）的线程此前中断未交回报，并入前逐条读了其提交与改动：
+
+- PR 75 共四个提交：`a9a37b7` 为 WeekList 补今日日期注入与 Small<150 紧凑窗（M-063 遗留），`c709c9d` 补周列表今天列标题 `on_primary_container` 的测试期望，`dd48a2a` 为 WeekView 补 Small<150 紧凑窗（M-064），`ecf5f58` 让周视图小组件分隔线读 `widget_separator` 偏好。改动集中在 `crates/sleepy-app/src/render/widgets_paint.rs`、`crates/sleepy-app/src/host/float_runtime.rs` 与对应 golden 契约测试，未发现比安卓多做的行为；与安卓仍不一致之处：周视图小组件在小于 150 像素宽度下的紧凑布局断点只覆盖了 M-063/M-064 两条台账点名的场景，未覆盖 WeekGrid 小组件同等宽度下是否需要同样断点，此点台账未点名，本轮未处理。
+- PR 76 共三个提交：`3f10226` 为教务直连登录失败结局反馈与仍要尝试二次确认（断点 F），`1fafdd7` 给 `catalogNotice` 按钮点击测试补量尺寸垫场帧，`dc42ea0` 为导入确认页课表名/作息/校历三项按原始抓取现算预填。改动涉及 `jw_login` 模块、`main.rs`、`render/import.rs`、`render/jw_catalog_notice.rs`、`route_seam/school_select.rs`、`screens/import/preview_chain.rs`，未发现比安卓多做的行为；与安卓仍不一致之处：预填三项目前只在导入确认页首次渲染时现算一次，未对位安卓在用户手动刷新课表后是否重新现算预填值，此点本轮未处理，留待后续台账条目点名再核实。
+
+并入上述六个 PR 后推送并开出指向 `feat/desktop-port` 的草稿 PR 77，`golden` 作业在运行 [52210114946](https://github.com/lingion/sleepy-desktop/actions/runs/52210114946) 中报告：`total` 200、`failures` 恰为 `widget/week_list` 下 small/standard/wide 三档 × classic/glass 两主题 × light/dark 两模式共 12 张（`small/classic_dark.png`、`small/classic_light.png`、`small/glass_dark.png`、`small/glass_light.png`、`standard/classic_dark.png`、`standard/classic_light.png`、`standard/glass_dark.png`、`standard/glass_light.png`、`wide/classic_dark.png`、`wide/classic_light.png`、`wide/glass_dark.png`、`wide/glass_light.png`），`missing_actual`、`missing_baseline` 均为空。核对改动的 `tests/golden/targets.rs` 差异，本轮只给既有的周列表画面函数多传了一个 `today` 参数用于注入调用方日期，未新增任何场景定义；因此变化只落在既有的 `widget/week_list` 12 张基线上（今天列高亮由调用方注入日期所致），widget 目录之外与 `widget/week_view`、`widget/week_grid` 等其余既有基线均为 pass，与预期完全一致。已用该次运行 `golden-report` 产物里的 `actual/` 对应 12 张图逐一替换本地同名基线文件（提交 `8a667b0`），其余基线未改动，基线总数不变，仍为 200 张（本轮无新增场景，只替换既有 12 张）。
