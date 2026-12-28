@@ -9,7 +9,9 @@
 //! - WidgetManagementScreen.kt:107-118 单分组列表, 行 = 标题 + 副标题两行,
 //!   index>0 顶部分隔线;
 //! - WidgetGalleryScreen.kt:82 两列 + :312/:333 卡框比例 row_box_aspect_ratios,
-//!   卡内 = 变体名 + 预览占位(资源图未移植, 记 CI 金像/资源批);
+//!   卡内 = 变体名 + 预览图(widget-gallery-cards 批已接: render/
+//!   widget_preview_images.rs 解码安卓同名 PNG, Fit 居中, 多尺寸组标题行
+//!   加 AccordionChevron, 见本文件 gallery_card/show_gallery);
 //! - WidgetEditScreen 各分区: Schedule 单选行 / Alias 单选行 / Compact 单选行 /
 //!   Scroll 开关 + 确认流 / Appearance 透明度滑杆与色板;
 //! - 行为设置行: 标题 + 右侧开关(置顶/穿透/锁定位, desktop 新增标记不额外绘制)。
@@ -232,34 +234,139 @@ fn gallery_card_size(ui: &egui::Ui, variants: &[WidgetVariantInfo], index: usize
     egui::vec2(width, width / ratio_at(&ratios, index))
 }
 
+/// 禁用态淡化系数(既有单点口径, 卡片画面图+字统一消费同一值)。
+const GALLERY_CARD_DISABLED_ALPHA: f32 = 0.38;
+
+/// 展开指示箭头外框(dp)。Classic AccordionChevron 固定 24dp 图标盒
+/// (render/expandable_card.rs:138-155 toggle_affordance RotatingChevron
+/// icon_dp=24 分支同口径, 画廊折叠卡复用同一常量, 不新开一套尺寸)。
+const GALLERY_CHEVRON_SIZE_DP: f32 = 24.0;
+const GALLERY_CHEVRON_GAP_DP: f32 = 8.0;
+/// 预览图与标题行之间的竖向间距(基线 :396/:525 Spacer(height=8.dp))。
+const GALLERY_TITLE_GAP_DP: f32 = 8.0;
+
+/// 预览图 contentScale=Fit: 在容器矩形内保持原图宽高比, 居中, 不裁切
+/// (ContentScale.Fit 语义, WidgetGalleryScreen.kt :391-397/:523-530)。
+fn fit_image_rect(container: egui::Rect, image_aspect: f32) -> egui::Rect {
+    if !image_aspect.is_finite() || image_aspect <= 0.0 {
+        return container;
+    }
+    let container_aspect = container.width() / container.height().max(1.0);
+    if image_aspect > container_aspect {
+        let height = container.width() / image_aspect;
+        let y = container.center().y - height * 0.5;
+        egui::Rect::from_min_size(
+            egui::pos2(container.min.x, y),
+            egui::vec2(container.width(), height),
+        )
+    } else {
+        let width = container.height() * image_aspect;
+        let x = container.center().x - width * 0.5;
+        egui::Rect::from_min_size(
+            egui::pos2(x, container.min.y),
+            egui::vec2(width, container.height()),
+        )
+    }
+}
+
+/// 画廊卡片: 预览图(占满卡宽, Fit 居中) + 8dp 间距 + 居中两行省略标题
+/// (折叠卡标题带多尺寸后缀时标题右侧加 AccordionChevron, 与标题同一行
+/// 整体居中, 基线 WidgetGalleryScreen.kt:405-413)。整块(图+标题)可点,
+/// 禁用时图与字一起按同一淡化系数变淡(卡片原有占位块口径延续)。
 fn gallery_card(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
+    preview_image_res: &str,
     title: &str,
+    show_chevron: bool,
     enabled: bool,
-    size: egui::Vec2,
+    box_size: egui::Vec2,
 ) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let resolved_title = crate::render::strings::resolve_string(title);
+    let alpha = if enabled {
+        1.0
+    } else {
+        GALLERY_CARD_DISABLED_ALPHA
+    };
+    let text_color = scheme.on_surface.gamma_multiply(alpha);
+
+    // 标题(+可选箭头)整体居中两行省略: 先排版文字(wrap 留出箭头位), 取实际
+    // 占用宽高后, 再把「文字+间距+箭头」整块按卡宽居中(对位 Android
+    // Column(CenterHorizontally) 包 Row(spacedBy(8dp)) 的几何)。
+    let chevron_reserve = if show_chevron {
+        GALLERY_CHEVRON_SIZE_DP + GALLERY_CHEVRON_GAP_DP
+    } else {
+        0.0
+    };
+    let title_wrap_width = (box_size.x - chevron_reserve).max(1.0);
+    let mut job = egui::text::LayoutJob::default();
+    {
+        let mut format = text_format(TypeToken::TitleSmall);
+        format.color = text_color;
+        job.append(&resolved_title, 0.0, format);
+    }
+    job.wrap.max_width = title_wrap_width;
+    job.wrap.max_rows = 2;
+    job.halign = egui::Align::Center;
+    let galley = ui.painter().layout_job(job);
+    let text_size = galley.rect.size();
+
+    let title_row_height = text_size.y.max(if show_chevron {
+        GALLERY_CHEVRON_SIZE_DP
+    } else {
+        0.0
+    });
+    let total_size = egui::vec2(
+        box_size.x,
+        box_size.y + GALLERY_TITLE_GAP_DP + title_row_height,
+    );
+    let (rect, resp) = ui.allocate_exact_size(total_size, egui::Sense::click());
     if ui.is_rect_visible(rect) {
-        ui.painter()
-            .rect_filled(rect, 20.0f32, scheme.surface_container_high);
-        let color = if enabled {
-            scheme.on_surface
+        let image_rect = egui::Rect::from_min_size(rect.min, box_size);
+        if let Some(handle) =
+            crate::render::widget_preview_images::preview_texture(ui.ctx(), preview_image_res)
+        {
+            let fitted = fit_image_rect(image_rect, handle.aspect_ratio());
+            let tint = egui::Color32::WHITE.gamma_multiply(alpha);
+            egui::Image::new((handle.id(), handle.size_vec2()))
+                .tint(tint)
+                .paint_at(ui, fitted);
         } else {
-            scheme.on_surface.gamma_multiply(0.38)
-        };
-        ui.painter().text(
-            egui::pos2(rect.center().x, rect.bottom() - 14.0),
-            egui::Align2::CENTER_BOTTOM,
-            crate::render::strings::resolve_string(title),
-            egui::FontId::proportional(12.0),
-            color,
+            // 预览图缺失/解码失败兜底: 维持原卡片底色块, 不留空白。
+            ui.painter()
+                .rect_filled(image_rect, 20.0f32, scheme.surface_container_high);
+        }
+
+        let title_top = rect.min.y + box_size.y + GALLERY_TITLE_GAP_DP;
+        let block_width = text_size.x + if show_chevron { chevron_reserve } else { 0.0 };
+        let block_left = rect.min.x + (box_size.x - block_width).max(0.0) * 0.5;
+        let text_pos = egui::pos2(
+            block_left,
+            title_top + (title_row_height - text_size.y) * 0.5,
         );
+        ui.painter().galley(text_pos, galley, text_color);
+        if show_chevron {
+            let chevron_rect = egui::Rect::from_min_size(
+                egui::pos2(
+                    block_left + text_size.x + GALLERY_CHEVRON_GAP_DP,
+                    title_top + (title_row_height - GALLERY_CHEVRON_SIZE_DP) * 0.5,
+                ),
+                egui::vec2(GALLERY_CHEVRON_SIZE_DP, GALLERY_CHEVRON_SIZE_DP),
+            );
+            crate::render::icons::paint_icon(
+                ui.painter(),
+                &crate::render::icons::EXPAND_MORE_OUTLINED,
+                chevron_rect,
+                scheme.on_surface_variant.gamma_multiply(alpha),
+            );
+        }
     }
     enabled && resp.clicked()
 }
 
 /// 画廊接线: 行排布消费 build_gallery_rows; 点击回传变体名或展开组键。
+/// 页面内边距左右/上下各 16(先查外层未加左右内边距, 本层统一落地);
+/// 行间距/列间距各 12(对位 Android :305/:522 spacedBy(12.dp))。
 pub fn show_gallery(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -267,65 +374,106 @@ pub fn show_gallery(
     rows: &[GalleryRow],
     interaction: &GalleryInteraction,
 ) -> Option<String> {
-    // 基线 :244 折叠卡比例按「组序头主变体」跨组算行(:312/:333 按组下标取),
-    // 本层同一口径: primaryRowAspectRatios = row_box_aspect_ratios(主变体, 2)。
-    let primaries: Vec<WidgetVariantInfo> = groups.iter().map(|g| g.primary_variant).collect();
-    let primary_ratios = row_box_aspect_ratios(&primaries, GALLERY_COLUMNS);
-    let mut clicked: Option<String> = None;
-    for row in rows {
-        match row {
-            GalleryRow::Collapsed { first, second, .. } => {
-                ui.horizontal(|ui| {
-                    for group in [Some(first), second.as_ref()].into_iter().flatten() {
-                        let enabled =
-                            card_enabled(interaction, group.primary_variant.receiver_name);
-                        let index = groups.iter().position(|g| g.key == group.key).unwrap_or(0);
-                        let size = collapsed_card_size(ui, &primary_ratios, index);
-                        // N3: 折叠卡标题消费已锁单点 collapsed_display_name
-                        // (基线 :375-378 base+多尺寸后缀), render 层只出文案不重写决策。
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(16, 16))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+            // 基线 :244 折叠卡比例按「组序头主变体」跨组算行(:312/:333 按组下标取),
+            // 本层同一口径: primaryRowAspectRatios = row_box_aspect_ratios(主变体, 2)。
+            let primaries: Vec<WidgetVariantInfo> =
+                groups.iter().map(|g| g.primary_variant).collect();
+            let primary_ratios = row_box_aspect_ratios(&primaries, GALLERY_COLUMNS);
+            let mut clicked: Option<String> = None;
+            for row in rows {
+                match row {
+                    GalleryRow::Collapsed { first, second, .. } => {
+                        let card_width = gallery_card_width(ui);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            for slot in [Some(first), second.as_ref()] {
+                                let Some(group) = slot else {
+                                    // 一行只有一张时右侧留出等宽空位, 维持两列表格对齐。
+                                    ui.add_space(card_width);
+                                    continue;
+                                };
+                                let enabled =
+                                    card_enabled(interaction, group.primary_variant.receiver_name);
+                                let index =
+                                    groups.iter().position(|g| g.key == group.key).unwrap_or(0);
+                                let size = collapsed_card_size(ui, &primary_ratios, index);
+                                // N3: 折叠卡标题消费已锁单点 collapsed_display_name
+                                // (基线 :375-378 base+多尺寸后缀), render 层只出文案不重写决策。
+                                let full = crate::render::strings::resolve_string(
+                                    group.primary_variant.display_name_res,
+                                );
+                                let title =
+                                    crate::screens::widgets::gallery::collapsed_display_name(
+                                        group, &full,
+                                    );
+                                if gallery_card(
+                                    ui,
+                                    scheme,
+                                    group.primary_variant.preview_image_res,
+                                    &title,
+                                    group.is_multi_size,
+                                    enabled,
+                                    size,
+                                ) {
+                                    clicked = Some(match gallery_click(group) {
+                                        GalleryClickOutcome::ExpandGroup(key) => key.to_string(),
+                                        GalleryClickOutcome::CreateVariant(receiver) => {
+                                            receiver.to_string()
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    }
+                    GalleryRow::Expanded { group } => {
+                        // N3: 展开组头消费已锁单点 expanded_display_name
+                        // (基线 :431-433 仅基名, 无「（多尺寸）」后缀)。
                         let full = crate::render::strings::resolve_string(
                             group.primary_variant.display_name_res,
                         );
                         let title =
-                            crate::screens::widgets::gallery::collapsed_display_name(group, &full);
-                        if gallery_card(ui, scheme, &title, enabled, size) {
-                            clicked = Some(match gallery_click(group) {
-                                GalleryClickOutcome::ExpandGroup(key) => key.to_string(),
-                                GalleryClickOutcome::CreateVariant(receiver) => {
-                                    receiver.to_string()
+                            crate::screens::widgets::gallery::expanded_display_name(group, &full);
+                        styled_label(ui, &title, TypeToken::TitleSmall, scheme.on_surface);
+                        let mut index = 0usize;
+                        while index < group.all_variants.len() {
+                            let card_width = gallery_card_width(ui);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 12.0;
+                                for offset in 0..GALLERY_COLUMNS {
+                                    let Some(variant) = group.all_variants.get(index + offset)
+                                    else {
+                                        // 奇数项补齐空占位, 维持 2 列表格对齐。
+                                        ui.add_space(card_width);
+                                        continue;
+                                    };
+                                    let enabled = card_enabled(interaction, variant.receiver_name);
+                                    let size =
+                                        gallery_card_size(ui, &group.all_variants, index + offset);
+                                    if gallery_card(
+                                        ui,
+                                        scheme,
+                                        variant.preview_image_res,
+                                        variant.display_name_res,
+                                        false,
+                                        enabled,
+                                        size,
+                                    ) {
+                                        clicked = Some(variant.receiver_name.to_string());
+                                    }
                                 }
                             });
+                            index += GALLERY_COLUMNS;
                         }
                     }
-                });
-            }
-            GalleryRow::Expanded { group } => {
-                // N3: 展开组头消费已锁单点 expanded_display_name
-                // (基线 :431-433 仅基名, 无「（多尺寸）」后缀)。
-                let full =
-                    crate::render::strings::resolve_string(group.primary_variant.display_name_res);
-                let title = crate::screens::widgets::gallery::expanded_display_name(group, &full);
-                styled_label(ui, &title, TypeToken::TitleSmall, scheme.on_surface);
-                let mut index = 0usize;
-                while index < group.all_variants.len() {
-                    ui.horizontal(|ui| {
-                        for offset in 0..GALLERY_COLUMNS {
-                            let Some(variant) = group.all_variants.get(index + offset) else {
-                                continue;
-                            };
-                            let enabled = card_enabled(interaction, variant.receiver_name);
-                            let size = gallery_card_size(ui, &group.all_variants, index + offset);
-                            if gallery_card(ui, scheme, variant.display_name_res, enabled, size) {
-                                clicked = Some(variant.receiver_name.to_string());
-                            }
-                        }
-                    });
-                    index += GALLERY_COLUMNS;
                 }
             }
-        }
-    }
-    clicked
+            clicked
+        })
+        .inner
 }
 
 /// 编辑页帧动作(全部走 edit 模型单点回传, 本层不写存储)。
