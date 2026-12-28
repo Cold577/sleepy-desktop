@@ -366,7 +366,12 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             self.generation.clone(),
             &old_webview,
         );
-        drop(old_webview);
+        // 功能错误#5 抽出的纯决策(`resolve_toggle_ua_outcome`): 只有
+        // 重建成功才该丢弃旧窗口, 失败时旧 WebView 与 `context` 都必须
+        // 原样放回——抽成纯函数是为了不用真实窗口也能把两条分支各写
+        // 一条穷举测试, 不止靠读代码判断。
+        let (restored_webview, context, rebuilt) =
+            resolve_toggle_ua_outcome(old_webview, context, rebuilt);
         match rebuilt {
             Ok(rebuilt) => {
                 self.webview = Some(rebuilt.webview);
@@ -379,10 +384,16 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
                 Ok(())
             }
             Err(err) => {
-                // 重建失败: 旧 WebView 句柄已经 drop, 没有可回退的窗口;
-                // `config`/`sep_jar`/`timer` 原样放回, 让登录页留在"无
-                // 网页"的已知状态而不是 panic, 调用方(main.rs)按既有的
-                // `jw_login_open_error` 槽位呈现给用户。
+                // 重建失败: `restored_webview` 是 `Some(old_webview)`,
+                // 连同 `context`/`config`/`sep_jar`/`timer` 一起原样
+                // 放回——登录页仍然可用(保留原网页/上下文/配置), 用户
+                // 可以再点刷新或再次切换重试, 不会像修复前那样丢失
+                // `context` 导致下一次切换因为取不全这五者而静默
+                // `return Ok(())`、实际什么都没做却回报成功。调用方
+                // (main.rs)仍按既有的 `jw_login_open_error` 槽位把这次
+                // 失败呈现给用户。
+                self.webview = restored_webview;
+                self.context = Some(context);
                 self.config = Some(config);
                 self.sep_jar = Some(sep_jar);
                 self.timer = Some(timer);
@@ -1156,6 +1167,26 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
         let _ = frame_host.request_capture(declared_type, current_url);
         self.frame_host = Some(frame_host);
         generation
+    }
+}
+
+/// 功能错误#5 抽出的纯决策, 供 `LoginHost::toggle_desktop_ua` 消费:
+/// 重建成功时旧窗口该被丢弃、换上新句柄, 这里返回 `None` 让调用方
+/// 不再持有它; 重建失败时旧窗口不能被丢弃, 返回 `Some(old_webview)`
+/// 原样交还调用方。`context` 不参与成功/失败判断, 两条分支都原样
+/// 放回——修复前的缺陷正是失败分支漏放了 `context`, 下一次切换因为
+/// `LoginHost::context` 变成 `None` 就会在 `toggle_desktop_ua` 开头的
+/// 五元组 `let...else` 直接短路 `return Ok(())`, 静默假装成功, 实际
+/// 什么都没做。抽成泛型纯函数是为了不建真实窗口也能把两条分支都
+/// 测到, 不止靠读代码判断这条规则有没有被改歪。
+fn resolve_toggle_ua_outcome<Wv, Ctx, T, E>(
+    old_webview: Wv,
+    context: Ctx,
+    rebuilt: Result<T, E>,
+) -> (Option<Wv>, Ctx, Result<T, E>) {
+    match rebuilt {
+        Ok(ok) => (None, context, Ok(ok)),
+        Err(err) => (Some(old_webview), context, Err(err)),
     }
 }
 
@@ -3289,5 +3320,40 @@ mod tests {
         host.sg_adapter_dialog_open = false;
         host.open_adapter_dialog();
         assert!(host.sg_adapter_dialog_open);
+    }
+
+    /// 功能错误#5: 重建成功时旧窗口该被丢弃(换上新句柄), 不该继续
+    /// 被调用方持有。
+    #[test]
+    fn resolve_toggle_ua_outcome_discards_old_webview_on_success() {
+        let (restored, context, rebuilt) =
+            resolve_toggle_ua_outcome("old-webview", "ctx-token", Ok::<&str, &str>("new-webview"));
+        assert_eq!(
+            restored, None,
+            "重建成功应该丢弃旧窗口, 调用方不该继续持有它"
+        );
+        assert_eq!(context, "ctx-token");
+        assert_eq!(rebuilt, Ok("new-webview"));
+    }
+
+    /// 功能错误#5: 重建失败时旧窗口与 `context` 都必须原样放回——
+    /// 修复前的缺陷正是 `context` 在失败分支里漏放了, 下一次切换因为
+    /// 取不全五元组而静默 `return Ok(())`, 这里直接断言 `context` 和
+    /// 旧窗口两者都完整交还。
+    #[test]
+    fn resolve_toggle_ua_outcome_restores_old_webview_and_context_on_failure() {
+        let (restored, context, rebuilt) =
+            resolve_toggle_ua_outcome("old-webview", "ctx-token", Err::<&str, &str>("boom"));
+        assert_eq!(
+            restored,
+            Some("old-webview"),
+            "重建失败不能丢弃旧窗口, 原来的句柄要原样放回让页面继续可用"
+        );
+        assert_eq!(
+            context, "ctx-token",
+            "重建失败也必须放回 context, 不能让下一次切换因为五元组里\
+             缺一个 Some 就整体短路返回假成功"
+        );
+        assert_eq!(rebuilt, Err("boom"));
     }
 }
