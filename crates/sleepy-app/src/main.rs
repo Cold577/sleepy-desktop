@@ -16513,7 +16513,10 @@ mod holiday_route_wiring {
         let conn = sleepy_core::db::open_memory().unwrap();
         let mut prefs = AppPrefs::new(JsonFilePrefs::in_memory());
         prefs.set_high_refresh(initial);
-        ShellApp::with_repo(Repo::new(conn, prefs, || 1_700_000_000_000), None)
+        ShellApp::with_repo(
+            sleepy_app::host::repo::Repo::new(conn, prefs, || 1_700_000_000_000),
+            None,
+        )
     }
 
     /// GeneralSettingsScreen.kt:95 `remember { AppPrefs.isHighRefresh(context) }`:
