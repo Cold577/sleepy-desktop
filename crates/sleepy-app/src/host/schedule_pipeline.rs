@@ -22,12 +22,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{Datelike, NaiveDateTime};
 use sleepy_core::date_utils::{current_week, date_of_week, semester_status, SemesterStatus};
-use sleepy_core::holiday_manager::{fast_compute_grey_days, parse_entries};
+use sleepy_core::holiday_manager::fast_compute_grey_days;
 use sleepy_core::model::{Course, PeriodTable, TimeTable};
-use sleepy_core::prefs::holiday::{HolidayEntry, HolidayTransferEntry};
+use sleepy_core::prefs::holiday::HolidayTransferEntry;
 use sleepy_core::prefs::store::{AppPrefs, PrefsStore};
 use sleepy_core::time_table::sanitize_time_json_for_display;
 
+use crate::host::holiday_cache::cached_year_entries;
 use crate::host::repo::{resolve_selected_table_id, Repo};
 use crate::render::pages::ScheduleCardStyle;
 use crate::screens::mine::model::MineCourse;
@@ -552,34 +553,6 @@ impl SchedulePipeline {
             &year_entries,
         )
     }
-}
-
-/// getCachedYearEntries 磁盘缓存读取(只读, 零网络): holiday_entries_<year>
-/// 须 holiday_entries_<year>_loaded=true 才生效; JSON 数组包 {"dates":[]}
-/// 后走 parse_entries(基线 diskCache 同款包装)。
-fn cached_year_entries<S: PrefsStore>(
-    prefs: &AppPrefs<S>,
-    years: impl Iterator<Item = i32>,
-) -> BTreeMap<i32, Vec<HolidayEntry>> {
-    let mut out = BTreeMap::new();
-    for year in years {
-        if out.contains_key(&year) {
-            continue;
-        }
-        let loaded_key = format!("holiday_entries_{year}_loaded");
-        if !prefs.store().get_bool(&loaded_key, false) {
-            continue;
-        }
-        let Some(json) = prefs
-            .store()
-            .get_string_opt(&format!("holiday_entries_{year}"))
-        else {
-            continue;
-        };
-        let wrapped = format!("{{\"dates\":{json}}}");
-        out.insert(year, parse_entries(&wrapped));
-    }
-    out
 }
 
 /// MineScreen.kt:149-151 distinctBy{courseName.ifBlank{"#$groupId"}} 的输入映射:

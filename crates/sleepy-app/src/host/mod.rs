@@ -7,6 +7,7 @@ pub mod dock_inset;
 pub mod float_gestures;
 pub mod float_runtime;
 pub mod float_shell;
+pub mod holiday_cache;
 pub mod holiday_network;
 pub mod instance_wiring;
 pub mod jw_fetch;
