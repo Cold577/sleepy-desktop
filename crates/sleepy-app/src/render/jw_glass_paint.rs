@@ -208,9 +208,9 @@ pub const FLOATING_TEXT_SHADOW_BLUR_DP: f32 = 3.0;
 pub fn floating_text_shadow(text_color: Color32) -> (Color32, Vec2) {
     let luminance = color32_luminance(text_color);
     let shadow_color = if luminance > 0.5 {
-        Color32::from_black_alpha((0.45 * 255.0).round() as u8)
+        Color32::from_black_alpha((0.45_f32 * 255.0).round() as u8)
     } else {
-        Color32::from_white_alpha((0.65 * 255.0).round() as u8)
+        Color32::from_white_alpha((0.65_f32 * 255.0).round() as u8)
     };
     (shadow_color, Vec2::new(0.0, FLOATING_TEXT_SHADOW_OFFSET_DP))
 }
@@ -234,7 +234,7 @@ fn shadowed_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color3
     }
     format.color = color;
     let (shadow_color, offset) = floating_text_shadow(color);
-    let galley = ui.fonts(|f| {
+    let galley = ui.fonts_mut(|f| {
         f.layout_job(egui::text::LayoutJob::single_section(
             text.to_owned(),
             format.clone(),
@@ -245,7 +245,7 @@ fn shadowed_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color3
     let painter = ui.painter();
     let mut shadow_format = format;
     shadow_format.color = shadow_color;
-    let shadow_galley = ui.fonts(|f| {
+    let shadow_galley = ui.fonts_mut(|f| {
         f.layout_job(egui::text::LayoutJob::single_section(
             text.to_owned(),
             shadow_format,
@@ -346,7 +346,7 @@ pub fn paint_jw_glass_capture_bar(
     // (与本文件其余"字重 Medium"文案一致的近似, 并非精确对位 510)。
     const BUTTON_FONT_SIZE_DP: f32 = 17.0;
     let button_font = egui::FontId::new(BUTTON_FONT_SIZE_DP * density, medium_family());
-    let button_galley = ui.fonts(|f| {
+    let button_galley = ui.fonts_mut(|f| {
         f.layout_job(egui::text::LayoutJob::single_section(
             button_text.clone(),
             egui::TextFormat {
@@ -492,7 +492,7 @@ pub fn paint_jw_glass_capture_bar(
     if enabled {
         let response = ui.interact(
             capture_button,
-            ui.id().with("jw_glass_capture_bar_button"),
+            ui.scope_id().with("jw_glass_capture_bar_button"),
             egui::Sense::click(),
         );
         if response.clicked() {
@@ -530,14 +530,14 @@ fn prominent_button_fill(scheme: &WakeUpColorScheme, enabled: bool) -> Color32 {
     let is_dark = bt709_luminance(scheme.surface) < 0.5;
     if !enabled {
         return if is_dark {
-            Color32::from_rgba_unmultiplied(0x1C, 0x1C, 0x1E, (0.54 * 255.0).round() as u8)
+            Color32::from_rgba_unmultiplied(0x1C, 0x1C, 0x1E, (0.54_f32 * 255.0).round() as u8)
         } else {
-            Color32::from_rgba_unmultiplied(0xF8, 0xF8, 0xFA, (0.64 * 255.0).round() as u8)
+            Color32::from_rgba_unmultiplied(0xF8, 0xF8, 0xFA, (0.64_f32 * 255.0).round() as u8)
         };
     }
     let alpha = if is_dark { 0.76 } else { 0.84 };
     let p = scheme.primary;
-    Color32::from_rgba_unmultiplied(p.r(), p.g(), p.b(), (alpha * 255.0).round() as u8)
+    Color32::from_rgba_unmultiplied(p.r(), p.g(), p.b(), (alpha * 255.0_f32).round() as u8)
 }
 
 /// `GlasmioProminentActionButton`启用态内容色(图标与文案同色):
@@ -691,7 +691,7 @@ mod tests {
         let (color, offset) = floating_text_shadow(Color32::WHITE);
         assert_eq!(
             color,
-            Color32::from_black_alpha((0.45 * 255.0).round() as u8)
+            Color32::from_black_alpha((0.45_f32 * 255.0).round() as u8)
         );
         assert_eq!(offset, Vec2::new(0.0, 0.5));
     }
@@ -701,7 +701,7 @@ mod tests {
         let (color, offset) = floating_text_shadow(Color32::BLACK);
         assert_eq!(
             color,
-            Color32::from_white_alpha((0.65 * 255.0).round() as u8)
+            Color32::from_white_alpha((0.65_f32 * 255.0).round() as u8)
         );
         assert_eq!(offset, Vec2::new(0.0, 0.5));
     }
@@ -820,7 +820,7 @@ mod tests {
             (s.r(), s.g(), s.b())
         });
         // 浅色主题 alpha 0.84(GlassTokens.kt `defaultGlassColors()`)。
-        assert_eq!(fill.a(), (0.84 * 255.0).round() as u8);
+        assert_eq!(fill.a(), (0.84_f32 * 255.0).round() as u8);
     }
 
     #[test]
