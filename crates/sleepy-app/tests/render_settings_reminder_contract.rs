@@ -29,21 +29,49 @@ fn gates() -> ReminderGatesSnapshot {
     }
 }
 
-fn frame(ctx: &Context, scheme: &WakeUpColorScheme, attention: bool) -> Vec<ClippedShape> {
+fn frame_with_date_rules(
+    ctx: &Context,
+    scheme: &WakeUpColorScheme,
+    attention: bool,
+    date_rules_enabled: bool,
+) -> Vec<ClippedShape> {
     let pane = Rect::from_min_size(pos2(0.0, 0.0), vec2(PANE_W, 900.0));
     let input = RawInput {
         screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 1200.0))),
         ..Default::default()
     };
     let mut master = true;
+    let mut date_rules = date_rules_enabled;
+    let mut public_holiday = true;
+    let mut transfer_holiday = true;
+    let mut makeup_workday = true;
+    let mut ordinary_weekend = true;
+    let mut g = gates();
+    g.date_rules_enabled = date_rules_enabled;
     let mut output = ctx.run_ui(input, |ui| {
         ui.scope_builder(egui::UiBuilder::new().max_rect(pane), |ui| {
             ui.set_clip_rect(pane);
-            show_reminder_page(ui, scheme, CLASSIC, &gates(), attention, &mut master);
+            show_reminder_page(
+                ui,
+                scheme,
+                CLASSIC,
+                &g,
+                attention,
+                &mut master,
+                &mut date_rules,
+                &mut public_holiday,
+                &mut transfer_holiday,
+                &mut makeup_workday,
+                &mut ordinary_weekend,
+            );
         });
     });
     output.textures_delta.clear();
     output.shapes
+}
+
+fn frame(ctx: &Context, scheme: &WakeUpColorScheme, attention: bool) -> Vec<ClippedShape> {
+    frame_with_date_rules(ctx, scheme, attention, false)
 }
 
 fn new_ctx() -> Context {
@@ -162,4 +190,74 @@ fn attention_button_is_absent_when_permissions_are_fine() {
     let ctx = new_ctx();
     let shapes = frame(&ctx, &scheme, false);
     assert!(rects_with_fill(&shapes, scheme.secondary_container).is_empty());
+}
+
+// C07a 第 1 步: 按日期设置提醒卡(ReminderScreen.kt:1087-1190)关闭态只画标题/副标题/
+// inactive 文案, 子开关与 advanced 按钮都不上屏。
+#[test]
+fn date_rules_off_shows_inactive_text_only() {
+    let scheme = light_scheme();
+    let ctx = new_ctx();
+    let shapes = frame_with_date_rules(&ctx, &scheme, false, false);
+
+    let all = texts(&shapes);
+    assert!(
+        all.iter()
+            .any(|(t, _)| t == "当前未生效。关闭时所有日期照常提醒，子选项会保留。"),
+        "关闭态应有 inactive 文案"
+    );
+    for missing in [
+        "法定节假日提醒",
+        "调休放假日提醒",
+        "补班日提醒",
+        "普通周末提醒",
+        "打开节假日调休设置",
+    ] {
+        assert!(
+            all.iter().all(|(t, _)| t != missing),
+            "关闭态不应上屏 {missing}"
+        );
+    }
+    assert!(
+        rects_with_fill(&shapes, scheme.secondary_container).is_empty(),
+        "关闭态不应有 advanced 按钮底色"
+    );
+}
+
+// 开启态: 分隔线之后的 advanced 副标题 + 四子开关 + 整宽 advanced 按钮全部上屏,
+// inactive 文案不应再出现。
+#[test]
+fn date_rules_on_shows_four_toggles_and_advanced_button() {
+    let scheme = light_scheme();
+    let ctx = new_ctx();
+    let shapes = frame_with_date_rules(&ctx, &scheme, false, true);
+
+    let all = texts(&shapes);
+    assert!(
+        all.iter()
+            .all(|(t, _)| t != "当前未生效。关闭时所有日期照常提醒，子选项会保留。"),
+        "开启态不应再有 inactive 文案"
+    );
+    for expected in [
+        "法定节假日提醒",
+        "调休放假日提醒",
+        "补班日提醒",
+        "普通周末提醒",
+        "打开节假日调休设置",
+    ] {
+        assert!(
+            all.iter().any(|(t, _)| t == expected),
+            "开启态应上屏 {expected}"
+        );
+    }
+    let tonal = rects_with_fill(&shapes, scheme.secondary_container);
+    assert_eq!(tonal.len(), 1, "开启态应恰有一个 advanced 按钮底色");
+    assert!(
+        (tonal[0].rect.width() - PANE_W).abs() < 1.0,
+        "advanced 按钮应整宽"
+    );
+    assert!(
+        (tonal[0].rect.height() - BUTTON_H).abs() < 0.6,
+        "advanced 按钮高度应为 40"
+    );
 }

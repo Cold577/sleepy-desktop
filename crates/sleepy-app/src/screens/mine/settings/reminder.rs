@@ -43,6 +43,10 @@ pub enum ReminderPageRowKind {
     },
     Card,
     Navigate,
+    /// 按日期设置提醒卡(:1087-1190), 恒在, 携带实时总开关态供宿主决定子行。
+    DateRulesCard {
+        date_rules_enabled: bool,
+    },
 }
 
 /// 页行 (顶层 LazyColumn item 序)。
@@ -93,7 +97,9 @@ pub fn reminder_page_rows(gates: &ReminderGatesSnapshot, attention: bool) -> Vec
     }
     rows.push(ReminderPageRow {
         key: "reminder_date_rules",
-        kind: ReminderPageRowKind::Card,
+        kind: ReminderPageRowKind::DateRulesCard {
+            date_rules_enabled: gates.date_rules_enabled,
+        },
     });
     if gates.master_enabled {
         rows.push(ReminderPageRow {

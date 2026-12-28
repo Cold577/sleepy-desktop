@@ -1193,6 +1193,110 @@ fn reminder_master_card(
         });
 }
 
+/// 按日期设置提醒卡内分隔线(ReminderScreen.kt SubDivider :1500-1506): classic 用
+/// outline@hairline 整宽横线, glasmio 直接不画(:1502 早退)。
+fn reminder_sub_divider(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, style: SettingsStyle) {
+    if style.is_glasmio() {
+        return;
+    }
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    let rgba = scheme.outline.to_srgba_unmultiplied();
+    ui.painter().rect_filled(
+        rect,
+        0.0,
+        Color32::from_rgba_unmultiplied(
+            rgba[0],
+            rgba[1],
+            rgba[2],
+            (alpha::HAIRLINE * 255.0).round() as u8,
+        ),
+    );
+}
+
+/// 按日期设置提醒卡(ReminderScreen.kt:1087-1190): 容器同 reminder_master_card;
+/// 标题(headingStyle≈TitleSmall 加粗)+副标题(bodySmall onSurfaceVariant)+总开关;
+/// 关→reminder_date_rules_inactive 文案; 开→分隔线+advanced 副标题+四子开关(各自
+/// 真实设置读写)+整宽 advanced 按钮(SleepyGlassActionButton 桌面对应
+/// tonal_action_button)。返回 advanced 按钮是否被点击, 供宿主导航到节假日页。
+fn reminder_date_rules_card(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    title: &str,
+    enabled: &mut bool,
+    public_holiday: &mut bool,
+    transfer_holiday: &mut bool,
+    makeup_workday: &mut bool,
+    ordinary_weekend: &mut bool,
+) -> bool {
+    use crate::screens::mine::settings::reminder::date_rules_card_rows;
+    let outer_w = ui.available_width();
+    let mut advanced_clicked = false;
+    egui::Frame::new()
+        .fill(scheme.surface_container)
+        .corner_radius(egui::CornerRadius::same(REMINDER_CARD_RADIUS_DP))
+        .inner_margin(egui::Margin::same(REMINDER_CARD_PADDING_DP))
+        .show(ui, |ui| {
+            ui.set_width(outer_w - 2.0 * f32::from(REMINDER_CARD_PADDING_DP));
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(
+                        (ui.available_width() - SWITCH_TRACK_W_DP - CONTROL_GAP_DP).max(0.0),
+                        0.0,
+                    ),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
+                        styled_bold_label(ui, title, TypeToken::TitleSmall, scheme.on_surface);
+                        styled_label(
+                            ui,
+                            "reminder_date_rules_subtitle",
+                            TypeToken::BodySmall,
+                            scheme.on_surface_variant,
+                        );
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    material_switch(ui, scheme, enabled);
+                });
+            });
+            for row in date_rules_card_rows(*enabled).into_iter().skip(1) {
+                match row.key {
+                    "reminder_date_rules_inactive" => {
+                        ui.add_space(4.0);
+                        styled_label(ui, row.key, TypeToken::BodySmall, scheme.on_surface_variant);
+                    }
+                    "reminder_date_rules_advanced_subtitle" => {
+                        reminder_sub_divider(ui, scheme, style);
+                        ui.add_space(4.0);
+                        styled_label(ui, row.key, TypeToken::BodySmall, scheme.on_surface_variant);
+                    }
+                    "reminder_date_rules_public_holiday" => {
+                        settings_toggle_row(ui, scheme, style, row.key, None, public_holiday);
+                    }
+                    "reminder_date_rules_transfer_holiday" => {
+                        settings_toggle_row(ui, scheme, style, row.key, None, transfer_holiday);
+                    }
+                    "reminder_date_rules_makeup_workday" => {
+                        settings_toggle_row(ui, scheme, style, row.key, None, makeup_workday);
+                    }
+                    "reminder_date_rules_ordinary_weekend" => {
+                        settings_toggle_row(ui, scheme, style, row.key, None, ordinary_weekend);
+                    }
+                    "reminder_date_rules_advanced_button" => {
+                        ui.add_space(4.0);
+                        if tonal_action_button(ui, scheme, row.key) {
+                            advanced_clicked = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+    advanced_clicked
+}
+
 /// 提醒页行序消费(reminder_page_rows 单点): 卡片标题按 key 画, 开关状态回传宿主。
 pub fn show_reminder_page(
     ui: &mut egui::Ui,
@@ -1201,6 +1305,11 @@ pub fn show_reminder_page(
     gates: &crate::screens::mine::settings::reminder::ReminderGatesSnapshot,
     attention: bool,
     master: &mut bool,
+    date_rules_enabled: &mut bool,
+    date_rules_public_holiday: &mut bool,
+    date_rules_transfer_holiday: &mut bool,
+    date_rules_makeup_workday: &mut bool,
+    date_rules_ordinary_weekend: &mut bool,
 ) -> Option<&'static str> {
     use crate::screens::mine::settings::reminder::{reminder_page_rows, ReminderPageRowKind};
     let mut clicked_key = None;
@@ -1229,6 +1338,22 @@ pub fn show_reminder_page(
                 ) {
                     clicked_key = Some(row.key);
                 }
+            }
+            ReminderPageRowKind::DateRulesCard { .. } => {
+                if reminder_date_rules_card(
+                    ui,
+                    scheme,
+                    style,
+                    "reminder_date_rules_title",
+                    date_rules_enabled,
+                    date_rules_public_holiday,
+                    date_rules_transfer_holiday,
+                    date_rules_makeup_workday,
+                    date_rules_ordinary_weekend,
+                ) {
+                    clicked_key = Some("reminder_date_rules_advanced_button");
+                }
+                ui.add_space(REMINDER_CARD_GAP_DP);
             }
             ReminderPageRowKind::Card | ReminderPageRowKind::Navigate => {
                 if show_settings_row(ui, scheme, style, row.key, None, true, false, false, false) {
