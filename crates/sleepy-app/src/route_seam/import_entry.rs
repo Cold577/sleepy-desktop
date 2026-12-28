@@ -38,7 +38,8 @@ pub(crate) fn paint_import_entry(
         let text = &mut app.import_text;
         // P2-4 (a): 教务 Activity 路错误归 Activity 级弹窗, 入口页不内联。
         let inline_error = !app.import_from_jw_activity;
-        action = show_import_entry(ui, scheme, state, text, adding, inline_error);
+        let ui_style = app.repo.prefs().get_ui_style();
+        action = show_import_entry(ui, scheme, state, text, adding, inline_error, ui_style);
     }
     // host-runtime 义务 1: ParseText → isLoading → buildImportPreview →
     // acceptPreview(基线 ImportSheet.kt:456-468)。同步折算: reqwest

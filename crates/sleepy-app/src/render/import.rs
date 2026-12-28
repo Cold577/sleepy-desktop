@@ -15,14 +15,16 @@
 //!   单点(updatedAt DESC); 该模型仅供以后单条草稿恢复使用, 本文件不再绘制列表。
 //! - AI 提示词入口只复制 ai_prompt::AI_PROMPT_TEXT(资源单点), 不重排文案。
 
-use egui::Color32;
+use egui::{Color32, Shape};
 
+use crate::render::icons::Icon;
 use crate::screens::import::diag_progress::DiagDumpProgress;
 use crate::screens::import::entry::{EntryKind, ImportEntryState};
 use crate::screens::import::preview_ui::{
     preview_info_rows, preview_metrics, preview_subtitle, preview_title, PreviewAction,
     PreviewDialogState, PreviewSection, LAYOUT,
 };
+use crate::theme::fonts::medium_family;
 use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
 use crate::theme::type_scale::{text_format, TypeToken};
@@ -376,7 +378,432 @@ pub enum EntryPaintAction {
     ParseText,
 }
 
-/// 导入入口页(AddTableScreen 消费面): 行序/启用态走 ImportEntryState::rows 单点。
+/// 入口行视觉常量(ImportMethodRow/ImportMethodIcon, ImportSheet.kt:1003-1064)。
+const ENTRY_ROW_ICON_BOX: f32 = 40.0;
+const ENTRY_ROW_ICON_SIZE: f32 = 20.0;
+const ENTRY_ROW_PAD_V: f32 = 14.0;
+const ENTRY_ROW_PAD_H: f32 = 4.0;
+const ENTRY_ROW_TEXT_GAP: f32 = 14.0;
+const ENTRY_ROW_HEIGHT: f32 = ENTRY_ROW_ICON_BOX + ENTRY_ROW_PAD_V * 2.0;
+const ENTRY_CHEVRON_SIZE: f32 = 24.0;
+/// AccordionHeader 折叠头(:1012-1021): contentPadding h4/v8, 最小高 48。
+const ACCORDION_PAD_H: f32 = 4.0;
+const ACCORDION_PAD_V: f32 = 8.0;
+const ACCORDION_MIN_HEIGHT: f32 = 48.0;
+/// 展开区(:429-431): padding start 56/top 4/bottom 8/end 4, spacedBy 8。
+const EXPAND_PAD_LEFT: i8 = 56;
+const EXPAND_PAD_RIGHT: i8 = 4;
+const EXPAND_PAD_TOP: i8 = 4;
+const EXPAND_PAD_BOTTOM: i8 = 8;
+const EXPAND_ITEM_GAP: f32 = 8.0;
+/// 多行输入框(:439-449): 高 160, 填充式外观同 filled_text_field.rs 单行框。
+const PASTE_FIELD_HEIGHT: f32 = 160.0;
+const PASTE_FIELD_PAD_H: f32 = 16.0;
+const PASTE_FIELD_PAD_V: f32 = 8.0;
+/// 解析/预览按钮(:452-472): 整宽、regularHeight 48、shape large。
+const PASTE_BUTTON_HEIGHT: f32 = 48.0;
+/// 玻璃整组卡(:388-396): surfaceContainer 底、圆角 26、padding h12/v4。
+const GLASS_GROUP_CORNER: f32 = 26.0;
+const GLASS_GROUP_PAD_H: i8 = 12;
+const GLASS_GROUP_PAD_V: i8 = 4;
+/// 页面外壳(:339-347): 左右 20、上下 8, 内容进竖向滚动区。
+const PAGE_PAD_H: i8 = 20;
+const PAGE_PAD_V: i8 = 8;
+
+/// 入口行图标(:1013/1023/1032/1041/1050/1059): 经典 Outlined / 玻璃 Rounded;
+/// PasteText 走自绘单一矢量 IC_DESCRIPTION(基线无 Outlined/Rounded 双实体)。
+fn entry_row_icon(kind: EntryKind, glass: bool) -> &'static Icon {
+    use crate::render::icons::*;
+    match kind {
+        EntryKind::ExistingTables => {
+            if glass {
+                &CONTENT_COPY_ROUNDED
+            } else {
+                &CONTENT_COPY_OUTLINED
+            }
+        }
+        EntryKind::JwDirect => {
+            if glass {
+                &QR_CODE_2_ROUNDED
+            } else {
+                &QR_CODE_2_OUTLINED
+            }
+        }
+        EntryKind::PasteText => &IC_DESCRIPTION,
+        EntryKind::AiPrompt => {
+            if glass {
+                &AUTO_AWESOME_ROUNDED
+            } else {
+                &AUTO_AWESOME_OUTLINED
+            }
+        }
+        EntryKind::Manual => {
+            if glass {
+                &ADD_ROUNDED
+            } else {
+                &ADD_OUTLINED
+            }
+        }
+        EntryKind::File => {
+            if glass {
+                &FILE_UPLOAD_ROUNDED
+            } else {
+                &FILE_UPLOAD_OUTLINED
+            }
+        }
+    }
+}
+
+/// 图标 → Mesh, 绕自身中心旋转 `angle` 弧度后上屏(折叠箭头动画消费)。
+fn paint_rotated_icon(
+    painter: &egui::Painter,
+    icon: &Icon,
+    rect: egui::Rect,
+    tint: Color32,
+    angle: f32,
+) {
+    // icon_mesh 固定 pixels_per_point=1.0 折算(无 painter 上下文入口), 旋转消费
+    // 对高分屏清晰度的影响记档归 CI, 不在此处另取真实 pixels_per_point。
+    let mut mesh = crate::render::icons::icon_mesh(icon, rect, tint);
+    if angle != 0.0 {
+        mesh.rotate(egui::epaint::emath::Rot2::from_angle(angle), rect.center());
+    }
+    painter.add(Shape::mesh(std::sync::Arc::new(mesh)));
+}
+
+/// ImportMethodIcon(:1064-1083): 40dp 容器, 经典 medium 圆角 + primaryContainer
+/// 底, 玻璃无底; 图标 20dp, 经典 onPrimaryContainer / 玻璃 primary。
+fn paint_entry_icon_box(
+    painter: &egui::Painter,
+    scheme: &WakeUpColorScheme,
+    glass: bool,
+    icon: &Icon,
+    center: egui::Pos2,
+) {
+    let icon_rect =
+        egui::Rect::from_center_size(center, egui::vec2(ENTRY_ROW_ICON_BOX, ENTRY_ROW_ICON_BOX));
+    if !glass {
+        painter.rect_filled(
+            icon_rect,
+            corner_radius(ShapeToken::Medium),
+            scheme.primary_container,
+        );
+    }
+    let icon_inner = egui::Rect::from_center_size(
+        icon_rect.center(),
+        egui::vec2(ENTRY_ROW_ICON_SIZE, ENTRY_ROW_ICON_SIZE),
+    );
+    let tint = if glass {
+        scheme.primary
+    } else {
+        scheme.on_primary_container
+    };
+    crate::render::icons::paint_icon(painter, icon, icon_inner, tint);
+}
+
+/// ImportMethodRow 整行点击分支(:1030-1062): 整宽可点, padding v14/h4,
+/// 图标 + 文字(bodyLarge Medium + 可选 bodySmall 副标题), 玻璃非折叠行尾
+/// 画 chevronRight(onSurfaceVariant alpha .65)。禁用行不可点、颜色不变。
+fn paint_entry_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    glass: bool,
+    icon: &Icon,
+    label: &str,
+    subtitle: Option<&str>,
+    enabled: bool,
+) -> bool {
+    let width = ui.available_width();
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, ENTRY_ROW_HEIGHT), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let icon_center = egui::pos2(
+        rect.left() + ENTRY_ROW_PAD_H + ENTRY_ROW_ICON_BOX / 2.0,
+        rect.center().y,
+    );
+    paint_entry_icon_box(ui.painter(), scheme, glass, icon, icon_center);
+    let text_left = icon_center.x + ENTRY_ROW_ICON_BOX / 2.0 + ENTRY_ROW_TEXT_GAP;
+    let title_font = egui::FontId::new(16.0, medium_family());
+    if let Some(subtitle) = subtitle {
+        let block_top = rect.center().y - 20.0;
+        ui.painter().text(
+            egui::pos2(text_left, block_top + 12.0),
+            egui::Align2::LEFT_CENTER,
+            label,
+            title_font,
+            scheme.on_surface,
+        );
+        ui.painter().text(
+            egui::pos2(text_left, block_top + 32.0),
+            egui::Align2::LEFT_CENTER,
+            subtitle,
+            text_format(TypeToken::BodySmall).font_id,
+            scheme.on_surface_variant,
+        );
+    } else {
+        ui.painter().text(
+            egui::pos2(text_left, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            title_font,
+            scheme.on_surface,
+        );
+    }
+    if glass {
+        let chevron_rect = egui::Rect::from_center_size(
+            egui::pos2(
+                rect.right() - ENTRY_ROW_PAD_H - ENTRY_CHEVRON_SIZE / 2.0,
+                rect.center().y,
+            ),
+            egui::vec2(ENTRY_CHEVRON_SIZE, ENTRY_CHEVRON_SIZE),
+        );
+        crate::render::icons::paint_icon(
+            ui.painter(),
+            &crate::render::icons::CHEVRON_RIGHT_ROUNDED,
+            chevron_rect,
+            scheme.on_surface_variant.gamma_multiply(0.65),
+        );
+    }
+    enabled && response.clicked()
+}
+
+/// PasteText 折叠头(AccordionHeader 分支, :1009-1029): 最小高 48, padding
+/// h4/v8, 行尾展开箭头 24, 展开时旋转 180 度(带动画, 两主题通用)。
+fn paint_paste_header(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    glass: bool,
+    icon: &Icon,
+    label: &str,
+    expanded: bool,
+    enabled: bool,
+) -> bool {
+    let width = ui.available_width();
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, ACCORDION_MIN_HEIGHT), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let icon_center = egui::pos2(
+        rect.left() + ACCORDION_PAD_H + ENTRY_ROW_ICON_BOX / 2.0,
+        rect.center().y,
+    );
+    paint_entry_icon_box(ui.painter(), scheme, glass, icon, icon_center);
+    let text_left = icon_center.x + ENTRY_ROW_ICON_BOX / 2.0 + ENTRY_ROW_TEXT_GAP;
+    ui.painter().text(
+        egui::pos2(text_left, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::new(16.0, medium_family()),
+        scheme.on_surface,
+    );
+    let t = ui.ctx().animate_bool_responsive(response.id, expanded);
+    let angle = t * std::f32::consts::PI;
+    let chevron_icon = if glass {
+        &crate::render::icons::CHEVRON_RIGHT_ROUNDED
+    } else {
+        &crate::render::icons::CHEVRON_RIGHT_OUTLINED
+    };
+    let chevron_rect = egui::Rect::from_center_size(
+        egui::pos2(
+            rect.right() - ACCORDION_PAD_H - ENTRY_CHEVRON_SIZE / 2.0,
+            rect.center().y,
+        ),
+        egui::vec2(ENTRY_CHEVRON_SIZE, ENTRY_CHEVRON_SIZE),
+    );
+    paint_rotated_icon(
+        ui.painter(),
+        chevron_icon,
+        chevron_rect,
+        scheme.on_surface_variant,
+        angle,
+    );
+    enabled && response.clicked()
+}
+
+/// 多行粘贴框(:439-449): 高 160、整宽、底 surfaceContainerHighest、圆角
+/// medium、文字 onSurface、无描边(同 filled_text_field.rs 单行框折算);
+/// 占位 import_paste_hint onSurfaceVariant; 解析中禁用; 内容超高框内滚动。
+fn paint_paste_field(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    value: &mut String,
+    disabled: bool,
+) {
+    let width = ui.available_width();
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(width, PASTE_FIELD_HEIGHT), egui::Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        corner_radius(ShapeToken::Medium),
+        scheme.surface_container_highest,
+    );
+    let inner = egui::Rect::from_min_max(
+        egui::pos2(
+            rect.left() + PASTE_FIELD_PAD_H,
+            rect.top() + PASTE_FIELD_PAD_V,
+        ),
+        egui::pos2(
+            rect.right() - PASTE_FIELD_PAD_H,
+            rect.bottom() - PASTE_FIELD_PAD_V,
+        ),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("import_paste_field_scroll")
+            .max_height(inner.height())
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let field_id = ui.make_persistent_id("import_paste_field");
+                let text_edit = egui::TextEdit::multiline(value)
+                    .id(field_id)
+                    .frame(egui::Frame::NONE)
+                    .font(text_format(TypeToken::BodyLarge).font_id)
+                    .text_color(scheme.on_surface)
+                    .hint_text(crate::render::strings::resolve_string("import_paste_hint"))
+                    .interactive(!disabled)
+                    .desired_width(inner.width())
+                    .desired_rows(6);
+                ui.add(text_edit);
+            });
+    });
+}
+
+/// 解析/预览按钮(:452-472): 整宽、regularHeight 48、shape large、primary
+/// 底 onPrimary 字 labelLarge; 文案解析中 import_parsing, 否则 import_preview。
+fn paint_paste_button(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    label: &str,
+    enabled: bool,
+) -> bool {
+    let width = ui.available_width();
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, PASTE_BUTTON_HEIGHT), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    ui.painter()
+        .rect_filled(rect, corner_radius(ShapeToken::Large), scheme.primary);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        text_format(TypeToken::LabelLarge).font_id,
+        scheme.on_primary,
+    );
+    enabled && response.clicked()
+}
+
+/// 展开区(:429-449): padding 左56/上4/下8/右4, 子项间距 8(字段 → 按钮)。
+fn paint_paste_expansion(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    state: &ImportEntryState,
+    input_text: &mut String,
+    action: &mut Option<EntryPaintAction>,
+) {
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: EXPAND_PAD_LEFT,
+            right: EXPAND_PAD_RIGHT,
+            top: EXPAND_PAD_TOP,
+            bottom: EXPAND_PAD_BOTTOM,
+        })
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = EXPAND_ITEM_GAP;
+            let disabled = state.is_loading();
+            paint_paste_field(ui, scheme, input_text, disabled);
+            let label_key = if state.is_loading() {
+                "import_parsing"
+            } else {
+                "import_preview"
+            };
+            let label = crate::render::strings::resolve_string(label_key);
+            let enabled = state.parse_enabled_for(input_text);
+            if paint_paste_button(ui, scheme, &label, enabled) {
+                *action = Some(EntryPaintAction::ParseText);
+            }
+        });
+}
+
+/// 入口行组(:384-520 / grouped :855-948): 行序/启用态走 ImportEntryState::rows
+/// 单点; 加课且无目标表时, 提示行紧跟 ExistingTables 行之后(:407-409)。
+fn paint_entry_rows(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    state: &mut ImportEntryState,
+    input_text: &mut String,
+    adding_courses: bool,
+    glass: bool,
+) -> Option<EntryPaintAction> {
+    let mut action = None;
+    for row in state.rows() {
+        let icon = entry_row_icon(row.kind, glass);
+        match row.kind {
+            EntryKind::PasteText => {
+                let label = crate::render::strings::resolve_string("import_paste");
+                let expanded = state.text_expanded();
+                if paint_paste_header(ui, scheme, glass, icon, &label, expanded, row.enabled) {
+                    action = Some(EntryPaintAction::TogglePaste);
+                }
+                if expanded {
+                    paint_paste_expansion(ui, scheme, state, input_text, &mut action);
+                }
+            }
+            _ => {
+                let label_key = match row.kind {
+                    EntryKind::ExistingTables => "import_existing",
+                    EntryKind::JwDirect => "import_jw",
+                    EntryKind::AiPrompt => "import_ai",
+                    EntryKind::Manual => {
+                        crate::screens::import::entry::manual_entry_label(adding_courses)
+                    }
+                    EntryKind::File => "import_file",
+                    EntryKind::PasteText => unreachable!("PasteText 已在上支消费"),
+                };
+                let label = crate::render::strings::resolve_string(label_key);
+                let subtitle = if row.kind == EntryKind::AiPrompt {
+                    Some(crate::render::strings::resolve_string("import_ai_subtitle"))
+                } else {
+                    None
+                };
+                if paint_entry_row(
+                    ui,
+                    scheme,
+                    glass,
+                    icon,
+                    &label,
+                    subtitle.as_deref(),
+                    row.enabled,
+                ) {
+                    action = Some(EntryPaintAction::Row(row.kind));
+                }
+                if row.kind == EntryKind::ExistingTables && state.shows_missing_target_hint() {
+                    styled_label(
+                        ui,
+                        &crate::render::strings::resolve_string("manage_no_table_hint"),
+                        TypeToken::BodySmall,
+                        scheme.on_surface_variant,
+                    );
+                }
+            }
+        }
+    }
+    action
+}
+
+/// 导入入口页(AddTableScreen 消费面): 内容进竖向滚动区, 左右边距合计 20、
+/// 上下各 8(:339-347, 外壳本层零叠加, main.rs 子页外壳现无横向边距);
+/// 玻璃主题整组入口加一张卡(surfaceContainer/圆角26/padding h12v4, :388-396)。
 /// inline_error: ImportSheet 路 true(错误入口页内联红字, 既有折算);
 /// JwImportActivity 路 false(P2-4 a: 错误归 Activity 级 AlertDialog,
 /// show_jw_error_dialog, 入口页不画)。
@@ -387,56 +814,46 @@ pub fn show_import_entry(
     input_text: &mut String,
     adding_courses: bool,
     inline_error: bool,
+    ui_style: sleepy_core::prefs::store::UiStyle,
 ) -> Option<EntryPaintAction> {
+    let glass = ui_style == sleepy_core::prefs::store::UiStyle::LiquidGlass;
     let mut action = None;
-    if state.shows_missing_target_hint() {
-        styled_label(
-            ui,
-            &crate::render::strings::resolve_string("import_missing_target"),
-            TypeToken::BodySmall,
-            scheme.error,
-        );
-    }
-    for row in state.rows() {
-        let label = match row.kind {
-            EntryKind::ExistingTables => "import_existing",
-            EntryKind::JwDirect => "import_jw",
-            EntryKind::PasteText => "import_paste",
-            EntryKind::AiPrompt => "import_ai",
-            EntryKind::Manual => crate::screens::import::entry::manual_entry_label(adding_courses),
-            EntryKind::File => "import_file",
-        };
-        if ui
-            .add_enabled(
-                row.enabled,
-                egui::Button::new(crate::render::strings::resolve_string(label)),
-            )
-            .clicked()
-        {
-            action = Some(if row.kind == EntryKind::PasteText {
-                EntryPaintAction::TogglePaste
-            } else {
-                EntryPaintAction::Row(row.kind)
-            });
-        }
-        if row.kind == EntryKind::PasteText && state.text_expanded() {
-            ui.add(egui::TextEdit::multiline(input_text));
-            if ui
-                .add_enabled(
-                    state.parse_enabled_for(input_text),
-                    egui::Button::new(crate::render::strings::resolve_string("import_parse")),
-                )
-                .clicked()
-            {
-                action = Some(EntryPaintAction::ParseText);
-            }
-        }
-    }
-    if inline_error {
-        if let Some(error) = state.error_message() {
-            styled_label(ui, error, TypeToken::BodySmall, scheme.error);
-        }
-    }
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(PAGE_PAD_H, PAGE_PAD_V))
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("import_entry_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if glass {
+                        egui::Frame::new()
+                            .fill(scheme.surface_container)
+                            .corner_radius(GLASS_GROUP_CORNER)
+                            .inner_margin(egui::Margin::symmetric(
+                                GLASS_GROUP_PAD_H,
+                                GLASS_GROUP_PAD_V,
+                            ))
+                            .show(ui, |ui| {
+                                action = paint_entry_rows(
+                                    ui,
+                                    scheme,
+                                    state,
+                                    input_text,
+                                    adding_courses,
+                                    glass,
+                                );
+                            });
+                    } else {
+                        action =
+                            paint_entry_rows(ui, scheme, state, input_text, adding_courses, glass);
+                    }
+                    if inline_error {
+                        if let Some(error) = state.error_message() {
+                            styled_label(ui, error, TypeToken::BodySmall, scheme.error);
+                        }
+                    }
+                });
+        });
     action
 }
 

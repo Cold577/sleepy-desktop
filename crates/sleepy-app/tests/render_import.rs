@@ -465,11 +465,324 @@ fn import_entry_inline_error_follows_route_flag() {
             });
             state.report_raw_error("坏数据");
             let mut text = String::new();
-            show_import_entry(ui, &scheme, &mut state, &mut text, false, inline);
+            show_import_entry(
+                ui,
+                &scheme,
+                &mut state,
+                &mut text,
+                false,
+                inline,
+                sleepy_core::prefs::store::UiStyle::Classic,
+            );
         });
         let painted = painted_texts(&shapes)
             .iter()
             .any(|t| t.0 == "坏数据" && t.1 == scheme.error);
         assert_eq!(painted, inline, "inline_error={inline}");
     }
+}
+
+// render-1 修复轮(入口页重绘): 六行图标 + 文字全量上屏(ImportMethodRow/
+// ImportMethodIcon, ImportSheet.kt:1003-1083)。
+#[test]
+fn import_entry_rows_paint_all_icons_and_labels() {
+    use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
+    let scheme = light_scheme();
+    let shapes = probe(900.0, |ui| {
+        let mut state = ImportEntryState::new(EntryContext {
+            adding_courses: true,
+            target_table_id: 1,
+            has_target_table: true,
+        });
+        let mut text = String::new();
+        sleepy_app::render::import::show_import_entry(
+            ui,
+            &scheme,
+            &mut state,
+            &mut text,
+            true,
+            true,
+            sleepy_core::prefs::store::UiStyle::Classic,
+        );
+    });
+    let texts = painted_texts(&shapes);
+    let labels: Vec<&str> = texts.iter().map(|t| t.0.as_str()).collect();
+    for want in [
+        "从现有课表",
+        "教务直连",
+        "粘贴课表文本",
+        "AI 截图转换",
+        "手动添加课程",
+        "从文件导入",
+    ] {
+        assert!(labels.contains(&want), "缺行文字 {want}: {labels:?}");
+    }
+    let rects = painted_rects(&shapes);
+    let icon_boxes = rects
+        .iter()
+        .filter(|r| r.fill == scheme.primary_container && (r.rect.width() - 40.0).abs() < 0.5)
+        .count();
+    assert_eq!(icon_boxes, 6, "经典主题六行图标底全量上屏");
+}
+
+// 整行可点(:1030-1041 clickable 覆盖整行): 点行尾空白(标签右侧、图标左侧
+// 的留白区)也应命中同一行, 回传该行动作。
+#[test]
+fn import_entry_row_trailing_whitespace_click_triggers_action() {
+    use sleepy_app::render::import::EntryPaintAction;
+    use sleepy_app::screens::import::entry::{EntryContext, EntryKind, ImportEntryState};
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let scheme = light_scheme();
+    let base = || RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 1200.0),
+        )),
+        ..Default::default()
+    };
+    let mut state = ImportEntryState::new(EntryContext {
+        adding_courses: false,
+        target_table_id: 0,
+        has_target_table: false,
+    });
+    let mut text = String::new();
+    // 两帧空画预热(字体/布局稳定, 对位 jw_error_dialog_buttons_map_to_actions 先例)。
+    let mut jw_pos = None;
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(base(), |ui| {
+            sleepy_app::render::import::show_import_entry(
+                ui,
+                &scheme,
+                &mut state,
+                &mut text,
+                false,
+                true,
+                sleepy_core::prefs::store::UiStyle::Classic,
+            );
+        });
+        out.textures_delta.clear();
+        let mut flat = Vec::new();
+        for clipped in &out.shapes {
+            flatten(&clipped.shape, &mut flat);
+        }
+        jw_pos = painted_texts(&flat)
+            .into_iter()
+            .find(|t| t.0 == "教务直连")
+            .map(|t| t.3);
+    }
+    let label_pos = jw_pos.expect("教务直连行已上屏");
+    // 行尾空白: 标签右侧远端(非文字字形覆盖区), 仍落在整行命中矩形内。
+    let click_pos = egui::pos2(850.0, label_pos.y);
+    let mut press = base();
+    press.events = vec![
+        egui::Event::PointerMoved(click_pos),
+        egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+    ];
+    let mut out = ctx.run_ui(press, |ui| {
+        sleepy_app::render::import::show_import_entry(
+            ui,
+            &scheme,
+            &mut state,
+            &mut text,
+            false,
+            true,
+            sleepy_core::prefs::store::UiStyle::Classic,
+        );
+    });
+    out.textures_delta.clear();
+    let mut release = base();
+    release.events = vec![egui::Event::PointerButton {
+        pos: click_pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    }];
+    let mut got = None;
+    let mut out = ctx.run_ui(release, |ui| {
+        if let Some(action) = sleepy_app::render::import::show_import_entry(
+            ui,
+            &scheme,
+            &mut state,
+            &mut text,
+            false,
+            true,
+            sleepy_core::prefs::store::UiStyle::Classic,
+        ) {
+            got = Some(action);
+        }
+    });
+    out.textures_delta.clear();
+    assert_eq!(
+        got,
+        Some(EntryPaintAction::Row(EntryKind::JwDirect)),
+        "行尾空白点击应命中整行"
+    );
+}
+
+// 禁用行不可点(加课且无目标表 → can_import 为 false, 全部行禁用): 点行中心
+// 不触发任何动作, 颜色/文案不变(安卓禁用态不变淡, 本层零第二份褪色折算)。
+#[test]
+fn import_entry_disabled_row_click_is_noop() {
+    use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let scheme = light_scheme();
+    let base = || RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 1200.0),
+        )),
+        ..Default::default()
+    };
+    let mut state = ImportEntryState::new(EntryContext {
+        adding_courses: true,
+        target_table_id: 0,
+        has_target_table: false,
+    });
+    let mut text = String::new();
+    let mut jw_pos = None;
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(base(), |ui| {
+            sleepy_app::render::import::show_import_entry(
+                ui,
+                &scheme,
+                &mut state,
+                &mut text,
+                true,
+                true,
+                sleepy_core::prefs::store::UiStyle::Classic,
+            );
+        });
+        out.textures_delta.clear();
+        let mut flat = Vec::new();
+        for clipped in &out.shapes {
+            flatten(&clipped.shape, &mut flat);
+        }
+        jw_pos = painted_texts(&flat)
+            .into_iter()
+            .find(|t| t.0 == "教务直连")
+            .map(|t| t.3);
+    }
+    let click_pos = jw_pos.expect("教务直连行已上屏") + egui::vec2(4.0, 4.0);
+    let mut press = base();
+    press.events = vec![
+        egui::Event::PointerMoved(click_pos),
+        egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+    ];
+    let mut out = ctx.run_ui(press, |ui| {
+        sleepy_app::render::import::show_import_entry(
+            ui,
+            &scheme,
+            &mut state,
+            &mut text,
+            true,
+            true,
+            sleepy_core::prefs::store::UiStyle::Classic,
+        );
+    });
+    out.textures_delta.clear();
+    let mut release = base();
+    release.events = vec![egui::Event::PointerButton {
+        pos: click_pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    }];
+    let mut got = None;
+    let mut out = ctx.run_ui(release, |ui| {
+        if let Some(action) = sleepy_app::render::import::show_import_entry(
+            ui,
+            &scheme,
+            &mut state,
+            &mut text,
+            true,
+            true,
+            sleepy_core::prefs::store::UiStyle::Classic,
+        ) {
+            got = Some(action);
+        }
+    });
+    out.textures_delta.clear();
+    assert_eq!(got, None, "禁用行点击不应触发动作");
+}
+
+// 解析/预览按钮文案随 isLoading 切换(:452-472): 解析中 import_parsing,
+// 否则 import_preview(键 import_parse 已不再使用)。
+#[test]
+fn import_entry_parse_button_label_switches_with_loading() {
+    use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
+    let scheme = light_scheme();
+    for (loading, want) in [(false, "预览导入"), (true, "解析中…")] {
+        let shapes = probe(900.0, |ui| {
+            let mut state = ImportEntryState::new(EntryContext {
+                adding_courses: false,
+                target_table_id: 1,
+                has_target_table: true,
+            });
+            state.toggle_paste();
+            state.set_input_text("周一 1-2 高等数学".to_owned());
+            state.set_loading(loading);
+            let mut text = String::from("周一 1-2 高等数学");
+            sleepy_app::render::import::show_import_entry(
+                ui,
+                &scheme,
+                &mut state,
+                &mut text,
+                false,
+                true,
+                sleepy_core::prefs::store::UiStyle::Classic,
+            );
+        });
+        let texts = painted_texts(&shapes);
+        assert!(
+            texts.iter().any(|t| t.0 == want),
+            "loading={loading} 应画 {want}: {texts:?}"
+        );
+    }
+}
+
+// 多行输入框高 160(:439-449), 整宽, 底 surfaceContainerHighest。
+#[test]
+fn import_entry_paste_field_height_is_160() {
+    use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
+    let scheme = light_scheme();
+    let shapes = probe(900.0, |ui| {
+        let mut state = ImportEntryState::new(EntryContext {
+            adding_courses: false,
+            target_table_id: 1,
+            has_target_table: true,
+        });
+        state.toggle_paste();
+        let mut text = String::new();
+        sleepy_app::render::import::show_import_entry(
+            ui,
+            &scheme,
+            &mut state,
+            &mut text,
+            false,
+            true,
+            sleepy_core::prefs::store::UiStyle::Classic,
+        );
+    });
+    let rects = painted_rects(&shapes);
+    let field = rects
+        .iter()
+        .find(|r| r.fill == scheme.surface_container_highest)
+        .expect("粘贴框底色 surfaceContainerHighest 已上屏");
+    assert!(
+        (field.rect.height() - 160.0).abs() < 0.5,
+        "粘贴框高应为 160: {}",
+        field.rect.height()
+    );
 }
