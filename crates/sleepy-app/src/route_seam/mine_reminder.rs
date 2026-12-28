@@ -11,9 +11,12 @@ use sleepy_app::screens::mine::settings::reminder::{
     build_before_class_preview_text, find_next_class, DateRuleChoices, ReminderCourseInput,
     ReminderDayPreview, ReminderGatesSnapshot, ReminderSchedulePreview,
 };
+use sleepy_app::screens::mine::settings::reminder::{
+    build_daily_preview_text, DailyReminderChoices,
+};
 use sleepy_app::theme::palette::WakeUpColorScheme;
 
-fn course_preview(app: &mut ShellApp) -> Option<String> {
+fn schedule_preview(app: &mut ShellApp) -> Option<ReminderSchedulePreview> {
     let now = app.data_now();
     let today = now.date();
     let tomorrow = today.succ_opt()?;
@@ -54,12 +57,11 @@ fn course_preview(app: &mut ShellApp) -> Option<String> {
         })
         .collect::<Vec<_>>()
     };
-    let preview = ReminderSchedulePreview {
+    Some(ReminderSchedulePreview {
         today: ReminderDayPreview::from_courses(today, courses_on(today), &nodes),
         tomorrow: ReminderDayPreview::from_courses(tomorrow, courses_on(tomorrow), &nodes),
         next_class: find_next_class(today, now.time(), table.max_week, courses_on, &nodes),
-    };
-    Some(build_before_class_preview_text(&preview))
+    })
 }
 
 fn test_notification() -> DesktopNotification {
@@ -99,8 +101,10 @@ fn paint_with_sink(
     let mut before = match saved {
         Some((last, state)) if frame.saturating_sub(last) <= 1 => state,
         _ => {
-            let preview =
-                course_preview(app).unwrap_or_else(|| "reminder_before_class_preview".into());
+            let preview = schedule_preview(app)
+                .as_ref()
+                .map(build_before_class_preview_text)
+                .unwrap_or_else(|| "reminder_before_class_preview".into());
             BeforeClassState::new(
                 app.repo.prefs().get_before_class_minutes(),
                 app.repo.prefs().get_before_class_fluid_primary(),
@@ -108,6 +112,31 @@ fn paint_with_sink(
             )
         }
     };
+    let daily_id = ui.scope_id().with("daily_preview_state");
+    let daily_saved = ui
+        .ctx()
+        .data(|data| data.get_temp::<(u64, String, String)>(daily_id));
+    let (today_preview, tomorrow_preview) = match daily_saved {
+        Some((last, today, tomorrow)) if frame.saturating_sub(last) <= 1 => (today, tomorrow),
+        _ => {
+            let preview = schedule_preview(app);
+            let today = preview
+                .as_ref()
+                .map(|p| build_daily_preview_text(&p.today, "今日"))
+                .unwrap_or_else(|| "reminder_daily_today_preview".into());
+            let tomorrow = preview
+                .as_ref()
+                .map(|p| build_daily_preview_text(&p.tomorrow, "明日"))
+                .unwrap_or_else(|| "reminder_tomorrow_preview".into());
+            (today, tomorrow)
+        }
+    };
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            daily_id,
+            (frame, today_preview.clone(), tomorrow_preview.clone()),
+        )
+    });
     let prefs = app.repo.prefs();
     let enabled = prefs.is_holiday_reminder_rules_enabled();
     let date_defaults = DateRuleChoices {
@@ -117,6 +146,13 @@ fn paint_with_sink(
         ordinary_weekend: prefs.is_holiday_reminder_ordinary_weekend_enabled(),
     };
     let mut choices = date_defaults;
+    let daily_defaults = DailyReminderChoices {
+        today_enabled: prefs.is_today_reminder_enabled(),
+        tomorrow_enabled: prefs.is_tomorrow_reminder_enabled(),
+        today_time: prefs.get_daily_reminder_time(),
+        tomorrow_time: prefs.get_tomorrow_reminder_time(),
+    };
+    let mut daily_choices = daily_defaults.clone();
     let original = ReminderGates::read(prefs);
     let primary = prefs.get_before_class_fluid_primary();
     before.primary.clone_from(&primary);
@@ -136,6 +172,9 @@ fn paint_with_sink(
         false,
         &mut choices,
         &mut before,
+        &mut daily_choices,
+        &today_preview,
+        &tomorrow_preview,
     );
     let prefs = app.repo.prefs_mut();
     if gates.master_enabled != original.master_enabled {
@@ -143,6 +182,21 @@ fn paint_with_sink(
     }
     if gates.before_class_enabled != original.before_class_enabled {
         prefs.set_before_class_enabled(gates.before_class_enabled);
+    }
+    if gates.daily_enabled != original.daily_group_enabled {
+        prefs.set_daily_reminder_enabled(gates.daily_enabled);
+    }
+    if daily_choices.today_enabled != daily_defaults.today_enabled {
+        prefs.set_today_reminder_enabled(daily_choices.today_enabled);
+    }
+    if daily_choices.tomorrow_enabled != daily_defaults.tomorrow_enabled {
+        prefs.set_tomorrow_reminder_enabled(daily_choices.tomorrow_enabled);
+    }
+    if daily_choices.today_time != daily_defaults.today_time {
+        prefs.set_daily_reminder_time(&daily_choices.today_time);
+    }
+    if daily_choices.tomorrow_time != daily_defaults.tomorrow_time {
+        prefs.set_tomorrow_reminder_time(&daily_choices.tomorrow_time);
     }
     if let Some(mode) = before.mode_change.take() {
         prefs.set_before_class_mode(mode);
@@ -489,7 +543,7 @@ mod tests {
         }
         app.repo.prefs_mut().set_reminder_enabled(true);
         app.repo.prefs_mut().set_before_class_enabled(true);
-        let preview = course_preview(&mut app).unwrap();
+        let preview = build_before_class_preview_text(&schedule_preview(&mut app).unwrap());
         let ctx = new_ctx();
         let scheme = sleepy_app::theme::palette::light_scheme();
         let style = app.settings_style(UiStyle::Classic);
@@ -637,5 +691,100 @@ mod tests {
             app.subpages,
             "advanced 按钮应导航到节假日页"
         );
+    }
+
+    // 每日提醒: 总开关开时今日/明日子开关各自独立写穿, 不互相影响。
+    #[test]
+    fn daily_sub_toggles_write_only_themselves() {
+        let mut app = reminder_app();
+        app.repo.prefs_mut().set_reminder_enabled(true);
+        app.repo.prefs_mut().set_daily_reminder_enabled(true);
+        assert!(app.repo.prefs().is_today_reminder_enabled());
+        assert!(!app.repo.prefs().is_tomorrow_reminder_enabled());
+        let ctx = new_ctx();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let draw =
+            |app: &mut ShellApp, input| paint_reminder_page(app, &ctx, &scheme, style, input);
+
+        let frame = draw(&mut app, base_input());
+        let tracks = switches(&frame.shapes);
+        assert_eq!(
+            tracks.len(),
+            6,
+            "master + 课前头 + 每日头 + 今日 + 明日 + 日期规则头"
+        );
+        let today_label = text_pos(
+            &frame.shapes,
+            &resolve_string("reminder_daily_today_toggle_title"),
+        );
+        let tomorrow_label = text_pos(
+            &frame.shapes,
+            &resolve_string("reminder_tomorrow_toggle_title"),
+        );
+        let today_toggle = tracks[3];
+        let tomorrow_toggle = tracks[4];
+        assert!(
+            (today_toggle.y - today_label.y).abs() < 2.0,
+            "今日摘要开关应与标题同行"
+        );
+        assert!(
+            (tomorrow_toggle.y - tomorrow_label.y).abs() < 2.0,
+            "明日预告开关应与标题同行"
+        );
+        draw(&mut app, click_at(today_toggle));
+        assert!(!app.repo.prefs().is_today_reminder_enabled());
+        assert!(!app.repo.prefs().is_tomorrow_reminder_enabled());
+        draw(&mut app, click_at(tomorrow_toggle));
+        assert!(!app.repo.prefs().is_today_reminder_enabled());
+        assert!(app.repo.prefs().is_tomorrow_reminder_enabled());
+        draw(&mut app, click_at(today_toggle));
+        assert!(app.repo.prefs().is_today_reminder_enabled());
+        assert!(app.repo.prefs().is_tomorrow_reminder_enabled());
+    }
+
+    // 每日提醒: 时间选择器点开, 表盘选时, 确认后新时间落入对应偏好。
+    #[test]
+    fn daily_time_picker_confirm_writes_selected_time() {
+        use sleepy_app::render::time_picker::{DIAL_DIAMETER_DP, HANDLE_RADIUS_DP};
+        let mut app = reminder_app();
+        app.repo.prefs_mut().set_reminder_enabled(true);
+        app.repo.prefs_mut().set_daily_reminder_enabled(true);
+        assert_eq!(app.repo.prefs().get_daily_reminder_time(), "07:00");
+        let ctx = new_ctx();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let draw =
+            |app: &mut ShellApp, input| paint_reminder_page(app, &ctx, &scheme, style, input);
+
+        let frame = draw(&mut app, base_input());
+        let field_label = text_pos(&frame.shapes, &resolve_string("reminder_daily_time_label"));
+        let opened = draw(&mut app, click_at(field_label));
+        assert!(has_text(&opened, &resolve_string("select_time")));
+
+        let dial_center = opened
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Circle(circle)
+                    if (circle.radius - DIAL_DIAMETER_DP / 2.0).abs() < 0.6
+                        && circle.fill == scheme.surface_container_highest =>
+                {
+                    Some(circle.center)
+                }
+                _ => None,
+            })
+            .expect("表盘圆底色");
+        // hour=10, outer 圈(时), 复用 handle_pos 同一套角度公式(:529 测试已验证)。
+        let angle = (10.0 / 12.0) * std::f32::consts::TAU;
+        let tap = egui::pos2(
+            dial_center.x + HANDLE_RADIUS_DP * angle.sin(),
+            dial_center.y - HANDLE_RADIUS_DP * angle.cos(),
+        );
+        let ticked = draw(&mut app, click_at(tap));
+        let ok_pos = text_pos(&ticked.shapes, &resolve_string("ok"));
+        draw(&mut app, click_at(ok_pos));
+        assert_eq!(app.repo.prefs().get_daily_reminder_time(), "10:00");
+        assert_eq!(app.repo.prefs().get_tomorrow_reminder_time(), "22:00");
     }
 }

@@ -45,6 +45,7 @@ pub enum ReminderPageRowKind {
     Navigate,
     BeforeClassCard,
     DateRulesCard,
+    DailyCard,
 }
 
 /// 页行 (顶层 LazyColumn item 序)。
@@ -73,6 +74,16 @@ pub struct DateRuleChoices {
     pub ordinary_weekend: bool,
 }
 
+/// 每日提醒卡子开关与时间 (ReminderScreen.kt:1038-1073)。总开关关时也保留子值,
+/// 不随总开关清零 (:1035 dailyEnabled 为 false 时卡内子行不渲染, 子状态照常持有)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DailyReminderChoices {
+    pub today_enabled: bool,
+    pub tomorrow_enabled: bool,
+    pub today_time: String,
+    pub tomorrow_time: String,
+}
+
 /// 顶层行序: master → attention(条件) → TableReminderCard → master 门控双卡
 /// → dateRules(恒在) → master 门控 classDnd → reliability(恒在)。
 pub fn reminder_page_rows(gates: &ReminderGatesSnapshot, attention: bool) -> Vec<ReminderPageRow> {
@@ -99,7 +110,7 @@ pub fn reminder_page_rows(gates: &ReminderGatesSnapshot, attention: bool) -> Vec
         });
         rows.push(ReminderPageRow {
             key: "reminder_daily",
-            kind: ReminderPageRowKind::Card,
+            kind: ReminderPageRowKind::DailyCard,
         });
     }
     rows.push(ReminderPageRow {

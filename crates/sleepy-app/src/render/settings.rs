@@ -31,7 +31,9 @@ use crate::screens::mine::settings::layout::{
     disabled_alpha, group_corner_dp, preference_row_height, preference_row_vertical_padding,
     section_top_pad, SettingsStyle, SECTION_GAP_DP,
 };
-use crate::screens::mine::settings::reminder::{DateRuleChoices, ReminderGatesSnapshot};
+use crate::screens::mine::settings::reminder::{
+    DailyReminderChoices, DateRuleChoices, ReminderGatesSnapshot,
+};
 use crate::theme::mode::alpha;
 use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
@@ -1362,6 +1364,151 @@ fn reminder_date_rules_card(
     advanced_clicked
 }
 
+/// ReminderScreen.kt 1003–1084。总开关(Icons.Outlined.AccessTime)决定下方内容;
+/// 子开关各自门控自己的时间行, 不受对方影响(:1035-1072 today/tomorrow 并列独立)。
+fn reminder_daily_card(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    enabled: &mut bool,
+    choices: &mut DailyReminderChoices,
+    today_preview: &str,
+    tomorrow_preview: &str,
+) {
+    use crate::screens::mine::settings::reminder::daily_card_rows;
+    let outer_w = ui.available_width();
+    egui::Frame::new()
+        .fill(scheme.surface_container)
+        .corner_radius(egui::CornerRadius::same(REMINDER_CARD_RADIUS_DP))
+        .inner_margin(egui::Margin::same(REMINDER_CARD_PADDING_DP))
+        .show(ui, |ui| {
+            ui.set_width(outer_w - 2.0 * f32::from(REMINDER_CARD_PADDING_DP));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
+                let (icon, _) = ui.allocate_exact_size(
+                    egui::Vec2::splat(REMINDER_ICON_BOX_DP),
+                    egui::Sense::hover(),
+                );
+                let width = (ui.available_width() - SWITCH_TRACK_W_DP - CONTROL_GAP_DP).max(0.0);
+                let text = ui.allocate_ui_with_layout(
+                    egui::vec2(width, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(width);
+                        ui.set_min_height(list_row_min_height(style, true) - 8.0);
+                        ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
+                        styled_bold_label(
+                            ui,
+                            "reminder_daily",
+                            TypeToken::TitleSmall,
+                            scheme.on_surface,
+                        );
+                        styled_label(
+                            ui,
+                            "reminder_daily_sub",
+                            TypeToken::BodySmall,
+                            scheme.on_surface_variant,
+                        );
+                    },
+                );
+                let center = egui::pos2(icon.center().x, text.response.rect.center().y);
+                ui.painter().rect_filled(
+                    egui::Rect::from_center_size(center, icon.size()),
+                    REMINDER_ICON_BOX_RADIUS_DP,
+                    scheme.primary_container,
+                );
+                paint_icon(
+                    ui.painter(),
+                    &crate::render::icons::ACCESS_TIME_OUTLINED,
+                    egui::Rect::from_center_size(center, egui::Vec2::splat(REMINDER_ICON_DP)),
+                    scheme.on_primary_container,
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(SWITCH_TRACK_W_DP, text.response.rect.height()),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        material_switch(ui, scheme, enabled);
+                    },
+                );
+            });
+            ui.add_space(4.0);
+            for row in daily_card_rows(*enabled).into_iter().skip(1) {
+                match row.key {
+                    "reminder_daily_today_toggle" => {
+                        reminder_sub_divider(ui, scheme, style);
+                        ui.add_space(8.0);
+                        settings_toggle_row(
+                            ui,
+                            scheme,
+                            style,
+                            "reminder_daily_today_toggle",
+                            Some("reminder_daily_today_toggle_sub"),
+                            &mut choices.today_enabled,
+                        );
+                        ui.add_space(8.0);
+                    }
+                    "reminder_daily_today_time" => {
+                        crate::render::time_picker_field::time_field_with_dialog(
+                            ui,
+                            scheme,
+                            egui::Id::new("daily_today_time"),
+                            &mut choices.today_time,
+                            &crate::render::strings::resolve_string("reminder_daily_today_time"),
+                            ui.available_width(),
+                            false,
+                        );
+                        ui.add_space(4.0);
+                    }
+                    "reminder_daily_today_preview" => {
+                        styled_label(
+                            ui,
+                            today_preview,
+                            TypeToken::BodySmall,
+                            scheme.on_surface_variant,
+                        );
+                        ui.add_space(8.0);
+                    }
+                    "reminder_tomorrow_toggle" => {
+                        reminder_sub_divider(ui, scheme, style);
+                        ui.add_space(8.0);
+                        settings_toggle_row(
+                            ui,
+                            scheme,
+                            style,
+                            "reminder_tomorrow_toggle",
+                            Some("reminder_tomorrow_toggle_sub"),
+                            &mut choices.tomorrow_enabled,
+                        );
+                        ui.add_space(8.0);
+                    }
+                    "reminder_tomorrow_time" => {
+                        crate::render::time_picker_field::time_field_with_dialog(
+                            ui,
+                            scheme,
+                            egui::Id::new("daily_tomorrow_time"),
+                            &mut choices.tomorrow_time,
+                            &crate::render::strings::resolve_string("reminder_tomorrow_time"),
+                            ui.available_width(),
+                            false,
+                        );
+                        ui.add_space(4.0);
+                    }
+                    "reminder_tomorrow_preview" => {
+                        styled_label(
+                            ui,
+                            tomorrow_preview,
+                            TypeToken::BodySmall,
+                            scheme.on_surface_variant,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        });
+}
+
 mod before_class;
 pub use before_class::BeforeClassState;
 
@@ -1374,6 +1521,9 @@ pub fn show_reminder_page(
     attention: bool,
     choices: &mut DateRuleChoices,
     before: &mut BeforeClassState,
+    daily_choices: &mut DailyReminderChoices,
+    today_preview: &str,
+    tomorrow_preview: &str,
 ) -> Option<&'static str> {
     use crate::screens::mine::settings::reminder::{reminder_page_rows, ReminderPageRowKind};
     let mut clicked_key = None;
@@ -1419,6 +1569,18 @@ pub fn show_reminder_page(
                 ) {
                     clicked_key = Some("reminder_date_rules_advanced_button");
                 }
+                ui.add_space(REMINDER_CARD_GAP_DP);
+            }
+            ReminderPageRowKind::DailyCard => {
+                reminder_daily_card(
+                    ui,
+                    scheme,
+                    style,
+                    &mut gates.daily_enabled,
+                    daily_choices,
+                    today_preview,
+                    tomorrow_preview,
+                );
                 ui.add_space(REMINDER_CARD_GAP_DP);
             }
             ReminderPageRowKind::Card | ReminderPageRowKind::Navigate => {
