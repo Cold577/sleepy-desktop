@@ -155,15 +155,26 @@ pub fn filled_text_field(
         let input_right = rect.right() - HORIZONTAL_PADDING - trailing_width - suffix_width;
         let input_left = rect.left() + HORIZONTAL_PADDING;
 
-        // 第一帧用上一帧的聚焦态来定布局(与此前描边版本一致的近似:
-        // 聚焦判定在 TextEdit 放置后才能拿到 Response,这里先按“非空值”
-        // 预判浮动布局,再在拿到 Response 后用真实聚焦态复核调整文字色,
-        // 视觉布局不因聚焦态的单帧滞后而明显跳变,因为 value 非空时两种
-        // 判定下都已处于浮动布局。
-        let provisional_floating = !value_empty;
+        // 先定出本输入框的稳定 id:有 id_salt 用持久 id,没有则走 egui
+        // TextEdit 内部同款的 next_auto_id + skip_ahead_auto_ids(1) 回退,
+        // 保证同一 Ui 下多个未传 id_salt 的调用点不会分到同一个 id。
+        let field_id = match options.id_salt {
+            Some(salt) => ui.make_persistent_id(salt),
+            None => {
+                let id = ui.next_auto_id();
+                ui.skip_ahead_auto_ids(1);
+                id
+            }
+        };
+
+        // 布局前用上一帧持久化的聚焦态(而非仅看 value 是否为空)来定版面:
+        // 焦点或非空任一成立就走浮动布局,与下方标签绘制共用同一个判断,
+        // 避免"标签已浮到顶部、输入区仍按居中布局"的错位。
+        let focused_before_layout = options.enabled && ui.ctx().memory(|m| m.has_focus(field_id));
+        let is_floating = focused_before_layout || !value_empty;
 
         let input_rect = if has_label {
-            if provisional_floating {
+            if is_floating {
                 let input_top = rect.top() + LABEL_FLOAT_TOP_PADDING + LABEL_SMALL_LINE_HEIGHT;
                 Rect::from_min_max(
                     Pos2::new(input_left, input_top),
@@ -189,18 +200,28 @@ pub fn filled_text_field(
         };
 
         let mut text_edit = egui::TextEdit::singleline(value)
-            .frame(false)
+            .id(field_id)
+            .frame(egui::Frame::NONE)
             .font(text_format(TypeToken::BodyLarge).font_id)
             .text_color(scheme.on_surface)
             .interactive(options.enabled);
         if options.password {
             text_edit = text_edit.password(true);
         }
-        if let Some(salt) = options.id_salt {
-            text_edit = text_edit.id_salt(salt);
-        }
 
-        let text_response = ui.put(input_rect, text_edit);
+        // 光标颜色只在本组件局部样式里设置(聚焦 primary、出错 error),
+        // 用 ui.scope 包一层,不影响全局 visuals。
+        let cursor_color = if options.error {
+            scheme.error
+        } else {
+            scheme.primary
+        };
+        let text_response = ui
+            .scope(|ui| {
+                ui.visuals_mut().text_cursor.stroke.color = cursor_color;
+                ui.put(input_rect, text_edit)
+            })
+            .inner;
 
         // 点击框内任何空白处(含上下内边距区)都应获得焦点。
         if options.enabled && outer_response.clicked() && !text_response.has_focus() {
@@ -208,7 +229,9 @@ pub fn filled_text_field(
         }
 
         let focused = options.enabled && text_response.has_focus();
-        let is_floating = focused || !value.is_empty();
+        // 版面浮动与否(is_floating)已在布局阶段用 focused_before_layout 定死,
+        // 标签绘制复用同一个值,不再按本帧实际聚焦态重算,避免标签与输入区
+        // 各用一套聚焦判断导致错位。
 
         let painter = ui.painter();
 
@@ -247,7 +270,7 @@ pub fn filled_text_field(
             );
             let icon_response = ui.interact(
                 touch_rect,
-                ui.id().with(options.id_salt).with("trailing_icon"),
+                ui.scope_id().with(field_id).with("trailing_icon"),
                 Sense::click(),
             );
             if let Some(desc) = trailing.description {
@@ -468,5 +491,115 @@ mod tests {
         // 本组件不再有 DISABLED_ALPHA 之类的降透明度逻辑。
         let s = scheme();
         assert_eq!(descriptor_color(&s, false, false), s.on_surface_variant);
+    }
+
+    /// 空框聚焦后,输入区顶边应落在标签底边之下(浮动布局),不应继续按
+    /// 未聚焦的居中布局摆放,否则光标会和已经浮到顶部的标签错位。
+    #[test]
+    fn empty_field_focused_input_top_is_below_label_bottom() {
+        let s = scheme();
+        let mut value = String::new();
+        let ctx = egui::Context::default();
+
+        let make_input = |events: Vec<egui::Event>| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(480.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+
+        let mut field_top = 0.0_f32;
+        // 第一帧:请求焦点,让焦点态写入 ui 持久 memory。
+        let mut output = ctx.run_ui(make_input(vec![]), |ui| {
+            field_top = ui.next_widget_position().y;
+            let response = filled_text_field(
+                ui,
+                &s,
+                &mut value,
+                FilledTextFieldOptions {
+                    label: Some("名称"),
+                    id_salt: Some("empty_focus_test"),
+                    ..Default::default()
+                },
+            );
+            response.text.request_focus();
+        });
+        output.textures_delta.clear();
+
+        // 第二帧:memory 里已持久化焦点态,value 仍为空,断言输入区按浮动
+        // 布局摆放(顶边低于"标签底边",即 LABEL_FLOAT_TOP_PADDING +
+        // LABEL_SMALL_LINE_HEIGHT),而不是退回未聚焦的居中布局。
+        let mut input_top = 0.0_f32;
+        let mut output2 = ctx.run_ui(make_input(vec![]), |ui| {
+            let response = filled_text_field(
+                ui,
+                &s,
+                &mut value,
+                FilledTextFieldOptions {
+                    label: Some("名称"),
+                    id_salt: Some("empty_focus_test"),
+                    ..Default::default()
+                },
+            );
+            input_top = response.text.rect.top();
+        });
+        output2.textures_delta.clear();
+
+        assert!(value.is_empty(), "本用例不应有文本写入,仅验证聚焦态布局");
+        let label_bottom = field_top + LABEL_FLOAT_TOP_PADDING + LABEL_SMALL_LINE_HEIGHT;
+        assert!(
+            input_top + 1e-3 >= label_bottom,
+            "聚焦且为空时输入区顶边({input_top})应不高于标签底边({label_bottom}),即必须走浮动布局而非居中布局"
+        );
+    }
+
+    /// 同屏两个都没有传 id_salt 的输入框,焦点应互不影响:给第一个输入框
+    /// 请求焦点后,第二个输入框不应"连带"获得焦点。
+    #[test]
+    fn two_fields_without_id_salt_do_not_share_focus() {
+        let s = scheme();
+        let mut value_a = String::new();
+        let mut value_b = String::new();
+        let ctx = egui::Context::default();
+
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(480.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let response_a = filled_text_field(
+                ui,
+                &s,
+                &mut value_a,
+                FilledTextFieldOptions {
+                    label: Some("字段 A"),
+                    ..Default::default()
+                },
+            );
+            let response_b = filled_text_field(
+                ui,
+                &s,
+                &mut value_b,
+                FilledTextFieldOptions {
+                    label: Some("字段 B"),
+                    ..Default::default()
+                },
+            );
+
+            assert_ne!(
+                response_a.text.id, response_b.text.id,
+                "未传 id_salt 的两个输入框必须分到不同的 id"
+            );
+
+            response_a.text.request_focus();
+            assert!(response_a.text.has_focus(), "A 应获得焦点");
+            assert!(!response_b.text.has_focus(), "B 不应连带获得焦点");
+        });
+        output.textures_delta.clear();
     }
 }
