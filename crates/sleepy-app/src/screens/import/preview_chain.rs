@@ -204,7 +204,10 @@ pub fn build_import_preview_from_capture(capture: ParsedCapture) -> PreviewOutco
         group_ids_authoritative: true,
         period_table: None,
         import_source_json: String::new(),
-        combo_schedule_json: resolve_combo_schedule_json(&capture.raw_source, ty.unwrap_or("")),
+        combo_schedule_json: resolve_combo_schedule_json(
+            &capture.raw_source,
+            capture.protocol_type.as_str(),
+        ),
         jw_school_source_json,
     })
 }
