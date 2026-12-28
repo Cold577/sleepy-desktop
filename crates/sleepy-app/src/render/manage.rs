@@ -812,30 +812,52 @@ fn smart_number_field(
 ) {
     let old_buffer = editor.number_buffer(key, value);
     let mut buffer = old_buffer.clone();
-    ui.horizontal(|ui| {
-        if !label.is_empty() {
+    // SmartPeriodEditor.kt:592-640 NumberField: label 非空且容器窄于 160dp 时走紧凑
+    // 布局(标签在上、单位在右), 否则走标准 TextField(标签浮动、unit 当 suffix)。
+    let compact = !label.is_empty() && ui.available_width() < 160.0;
+    let text_response = if compact {
+        ui.vertical(|ui| {
             styled_label(ui, label, TypeToken::LabelSmall, scheme.on_surface_variant);
-        }
-        let response = ui.add(egui::TextEdit::singleline(&mut buffer).desired_width(64.0));
-        if !unit.is_empty() {
-            styled_label(ui, unit, TypeToken::LabelSmall, scheme.on_surface_variant);
-        }
-        if response.changed() {
-            let text = number_field_input(&old_buffer, &buffer, value, |n| {
-                let candidate = make_candidate(n);
-                if smart_editor_update_config(&candidate, &mut editor.rejected_change) {
-                    *new_config = Some(candidate);
-                    true
-                } else {
-                    if let Some(err) = editor.rejected_change {
-                        editor.smart_toast = Some(s(smart_error_key(err)));
-                    }
-                    false
+            crate::render::filled_text_field::filled_text_field(
+                ui,
+                scheme,
+                &mut buffer,
+                crate::render::filled_text_field::FilledTextFieldOptions {
+                    suffix: if unit.is_empty() { None } else { Some(unit) },
+                    id_salt: Some(key),
+                    ..Default::default()
+                },
+            )
+        })
+        .inner
+    } else {
+        crate::render::filled_text_field::filled_text_field(
+            ui,
+            scheme,
+            &mut buffer,
+            crate::render::filled_text_field::FilledTextFieldOptions {
+                label: if label.is_empty() { None } else { Some(label) },
+                suffix: if unit.is_empty() { None } else { Some(unit) },
+                id_salt: Some(key),
+                ..Default::default()
+            },
+        )
+    };
+    if text_response.text.changed() {
+        let text = number_field_input(&old_buffer, &buffer, value, |n| {
+            let candidate = make_candidate(n);
+            if smart_editor_update_config(&candidate, &mut editor.rejected_change) {
+                *new_config = Some(candidate);
+                true
+            } else {
+                if let Some(err) = editor.rejected_change {
+                    editor.smart_toast = Some(s(smart_error_key(err)));
                 }
-            });
-            editor.set_number_buffer(key, value, text);
-        }
-    });
+                false
+            }
+        });
+        editor.set_number_buffer(key, value, text);
+    }
 }
 
 /// SmartPeriodEditor 自动模式消费面(SmartPeriodEditor.kt:74-309)。
@@ -1363,35 +1385,43 @@ pub fn show_time_slot_editor(
                         1,
                     ));
                     let mut start = row.row.start.clone();
-                    ui.vertical(|ui| {
-                        styled_label(
-                            ui,
-                            &s("start_label"),
-                            TypeToken::LabelSmall,
-                            scheme.on_surface_variant,
-                        );
-                        if ui
-                            .add(egui::TextEdit::singleline(&mut start).desired_width(64.0))
-                            .changed()
-                        {
-                            change = Some(RowChange::Time(row.row.node, Some(start.clone()), None));
-                        }
-                    });
+                    let start_label = s("start_label");
+                    let start_salt = format!("row_start_{}", row.row.node);
+                    if crate::render::filled_text_field::filled_text_field(
+                        ui,
+                        scheme,
+                        &mut start,
+                        crate::render::filled_text_field::FilledTextFieldOptions {
+                            label: Some(&start_label),
+                            width: Some(96.0),
+                            id_salt: Some(&start_salt),
+                            ..Default::default()
+                        },
+                    )
+                    .text
+                    .changed()
+                    {
+                        change = Some(RowChange::Time(row.row.node, Some(start.clone()), None));
+                    }
                     let mut end = row.row.end.clone();
-                    ui.vertical(|ui| {
-                        styled_label(
-                            ui,
-                            &s("end_label"),
-                            TypeToken::LabelSmall,
-                            scheme.on_surface_variant,
-                        );
-                        if ui
-                            .add(egui::TextEdit::singleline(&mut end).desired_width(64.0))
-                            .changed()
-                        {
-                            change = Some(RowChange::Time(row.row.node, None, Some(end.clone())));
-                        }
-                    });
+                    let end_label = s("end_label");
+                    let end_salt = format!("row_end_{}", row.row.node);
+                    if crate::render::filled_text_field::filled_text_field(
+                        ui,
+                        scheme,
+                        &mut end,
+                        crate::render::filled_text_field::FilledTextFieldOptions {
+                            label: Some(&end_label),
+                            width: Some(96.0),
+                            id_salt: Some(&end_salt),
+                            ..Default::default()
+                        },
+                    )
+                    .text
+                    .changed()
+                    {
+                        change = Some(RowChange::Time(row.row.node, None, Some(end.clone())));
+                    }
                     if can_delete {
                         // contentDescription=delete_period(:719) 平台面记档:
                         // 图标实体 REMOVE_CIRCLE_OUTLINE_OUTLINED 承载语义身份。
@@ -1580,16 +1610,40 @@ pub fn show_edit_table_form_with_editor(
         .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 12.0;
-            ui.label(crate::render::strings::resolve_string("edit_table_name"));
-            ui.add(egui::TextEdit::singleline(&mut form.name));
-            ui.label(crate::render::strings::resolve_string(
-                "edit_table_start_date",
-            ));
-            ui.add(egui::TextEdit::singleline(&mut form.start_date));
-            ui.label(crate::render::strings::resolve_string(
-                "edit_table_max_week",
-            ));
-            ui.add(egui::TextEdit::singleline(&mut form.max_week_text));
+            let name_label = crate::render::strings::resolve_string("edit_table_name");
+            crate::render::filled_text_field::filled_text_field(
+                ui,
+                scheme,
+                &mut form.name,
+                crate::render::filled_text_field::FilledTextFieldOptions {
+                    label: Some(&name_label),
+                    id_salt: Some("edit_table_name"),
+                    ..Default::default()
+                },
+            );
+            let start_date_label = crate::render::strings::resolve_string("edit_table_start_date");
+            crate::render::filled_text_field::filled_text_field(
+                ui,
+                scheme,
+                &mut form.start_date,
+                crate::render::filled_text_field::FilledTextFieldOptions {
+                    label: Some(&start_date_label),
+                    id_salt: Some("edit_table_start_date"),
+                    ..Default::default()
+                },
+            );
+            let max_week_label = crate::render::strings::resolve_string("edit_table_max_week");
+            form.max_week_text.retain(|ch| ch.is_ascii_digit());
+            crate::render::filled_text_field::filled_text_field(
+                ui,
+                scheme,
+                &mut form.max_week_text,
+                crate::render::filled_text_field::FilledTextFieldOptions {
+                    label: Some(&max_week_label),
+                    id_salt: Some("edit_table_max_week"),
+                    ..Default::default()
+                },
+            );
             ui.separator();
             ui.label(crate::render::strings::resolve_string("time_slot_rows"));
             if let Some(editor_action) =

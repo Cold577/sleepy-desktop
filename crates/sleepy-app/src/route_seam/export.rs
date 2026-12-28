@@ -690,13 +690,16 @@ fn paint_pending_export(
                         TypeToken::BodySmall,
                         scheme.on_surface_variant,
                     );
-                    ui.horizontal(|ui| {
-                        ui.label("保存路径");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut state.pending_path)
-                                .desired_width(360.0),
-                        );
-                    });
+                    sleepy_app::render::filled_text_field::filled_text_field(
+                        ui,
+                        scheme,
+                        &mut state.pending_path,
+                        sleepy_app::render::filled_text_field::FilledTextFieldOptions {
+                            label: Some("保存路径"),
+                            width: Some(360.0),
+                            ..Default::default()
+                        },
+                    );
                     if state.pending_path.trim().is_empty() {
                         state.pending_path = default_save_path(file_name);
                     }

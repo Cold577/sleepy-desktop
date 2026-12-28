@@ -987,7 +987,30 @@ pub fn show_general_page(
                 });
             }
             "settings_undo_field" => {
-                ui.add(egui::TextEdit::singleline(undo_depth_text));
+                // GeneralSettingsScreen.kt:134-150: 只收数字且长度<=6, 非法/空判错态。
+                undo_depth_text.retain(|ch| ch.is_ascii_digit());
+                if undo_depth_text.len() > 6 {
+                    undo_depth_text.truncate(6);
+                }
+                let depth_label =
+                    crate::render::strings::resolve_string("settings_undo_depth_label");
+                let depth_hint = crate::render::strings::resolve_string("settings_undo_count_hint");
+                let depth_error = undo_depth_text
+                    .parse::<i64>()
+                    .map(|v| v <= 0)
+                    .unwrap_or(true);
+                crate::render::filled_text_field::filled_text_field(
+                    ui,
+                    scheme,
+                    undo_depth_text,
+                    crate::render::filled_text_field::FilledTextFieldOptions {
+                        label: Some(&depth_label),
+                        supporting_text: Some(&depth_hint),
+                        error: depth_error,
+                        id_salt: Some("settings_undo_field"),
+                        ..Default::default()
+                    },
+                );
             }
             _ => {
                 // 撤回分组标题行(settings_undo_mode/settings_undo_depth)无点击行为,
@@ -1892,12 +1915,14 @@ pub fn show_about_page(
             info_card(ui, scheme, style, |ui| {
                 ui.horizontal(|ui| {
                     // 基线 Row: Column(weight 1f) + Switch, 不设 spacedBy(AboutScreen.kt:413-443), Switch
-                    // 是行里最后一项, 右缘就是行右缘。桌面分两段, 写法同 show_settings_list_row: 文字列按
-                    // 行宽减去给开关让出的 40dp 定宽折行(vertical 的 max_rect 恒占满可用宽, 只
+                    // 是行里最后一项, 右缘就是行右缘, 这一行也不设额外 item_spacing。桌面分两段,
+                    // 写法同 show_settings_list_row: 文字列按行宽减去给开关让出的
+                    // SWITCH_TRACK_W_DP(52) 定宽折行(vertical 的 max_rect 恒占满可用宽, 只
                     // set_max_width 不会让出右端, checkbox 会分到 0 宽不上屏); 开关放进其后的
                     // right_to_left 子区, 子区占满行内剩余宽, 开关右缘贴行右缘。
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     let row_w = ui.available_width();
-                    let switch_reserve = 40.0;
+                    let switch_reserve = SWITCH_TRACK_W_DP;
                     let text_w = (row_w - switch_reserve).max(0.0);
                     // 标题 style 是 SettingsLayout.headingStyle(AboutScreen.kt:420): glasmio labelLarge
                     // Medium, 否则 titleSmall SemiBold(SettingsLayout.kt:79-86)。桌面字族没有 SemiBold,

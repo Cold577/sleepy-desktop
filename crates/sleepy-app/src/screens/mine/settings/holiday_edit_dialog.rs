@@ -177,10 +177,20 @@ pub fn paint_holiday_edit_dialog(
                     open_popup = Some(ActiveField::End);
                 }
 
-                ui.add(
-                    egui::TextEdit::singleline(&mut buffers.name)
-                        .hint_text(string("holiday_name_label")),
-                );
+                {
+                    let name_label = string("holiday_name_label");
+                    crate::render::filled_text_field::filled_text_field(
+                        ui,
+                        scheme,
+                        &mut buffers.name,
+                        crate::render::filled_text_field::FilledTextFieldOptions {
+                            label: Some(&name_label),
+                            width: Some(width),
+                            id_salt: Some("holiday_name"),
+                            ..Default::default()
+                        },
+                    );
+                }
 
                 ui.vertical(|ui| {
                     let holiday_label = string("holiday_type_holiday");

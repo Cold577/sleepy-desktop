@@ -1722,16 +1722,19 @@ impl ShellApp {
                                 TypeToken::TitleMedium,
                                 scheme.on_surface,
                             );
-                            ui.label(resolve_string("edit_table_name"));
-                            ui.add(egui::TextEdit::singleline(&mut dialog.name));
-                            if taken {
-                                styled_label(
-                                    ui,
-                                    &resolve_string("period_table_name_taken"),
-                                    TypeToken::BodySmall,
-                                    scheme.error,
-                                );
-                            }
+                            let outlined_label = resolve_string("edit_table_name");
+                            let taken_text = resolve_string("period_table_name_taken");
+                            sleepy_app::render::filled_text_field::filled_text_field(
+                                ui,
+                                scheme,
+                                &mut dialog.name,
+                                sleepy_app::render::filled_text_field::FilledTextFieldOptions {
+                                    label: Some(&outlined_label),
+                                    error: taken,
+                                    supporting_text: if taken { Some(&taken_text) } else { None },
+                                    ..Default::default()
+                                },
+                            );
                             ui.horizontal(|ui| {
                                 // confirmEnabled = name 非空白 && !nameTaken(:43)。
                                 let enabled =
@@ -2061,83 +2064,113 @@ impl ShellApp {
                             // 修复轮 P3-1: 内容列 heightIn(max=520.dp)+verticalScroll
                             // (:214), 标题/按钮行在滚动域外(AlertDialog 槽位)。
                             // :214 heightIn(max=520.dp) 对位: 上限 520dp;
-                            // Area 内 available 无界, 不另做视口折算(弹窗
-                            // 平台窗自适配面归窗口层)。
+                            // Area 首帧 available 被 Spacing::default_area_size
+                            // 限到 400(egui 0.38.0 containers/area.rs:524-529),
+                            // ScrollArea::max_height 只做 at_most 上限裁剪
+                            // (scroll_area.rs:845 outer_size =
+                            // available_outer.size().at_most(max_size)), 不会把
+                            // 400 撑到 520, 导致内容被裁。min_scrolled_height
+                            // 会在 inner_size[d].max(min_scrolled_size[d])
+                            // (scroll_area.rs:850-856) 处强制抬高到上限; 高度
+                            // 本身是否滚动交给 auto_shrink[1]=true 按内容收缩
+                            // (scroll_area.rs:1291 一带)。上限取安卓值与屏幕
+                            // 可用高度中较小者, 避免小窗口按钮出屏: 用户可缩小
+                            // 窗口, 窗口变矮后若仍强撑到 520, 下方 取消/确认
+                            // 按钮行会被挤出窗口点不到, 故改用
+                            // scroll_limit::scroll_area_height_limit 折算,
+                            // 预留高度 = Frame inner_margin 上下 20+20=40
+                            // + 标题 TitleMedium 行高 24(type_scale.rs:48)
+                            // + 标题与滚动区、滚动区与按钮行两条
+                            // item_spacing.y=12 的间距共 24
+                            // + 底部 取消/测试并保存 按钮行高度, 按钮未自定义
+                            // interact_size, 取 egui 0.38.0 默认
+                            // Spacing::interact_size.y=20(style/spacing.rs:122),
+                            // 合计 40+24+24+20=108。
+                            let scroll_limit = sleepy_app::render::scroll_limit::scroll_area_height_limit(
+                                520.0,
+                                ui.ctx().content_rect().height(),
+                                108.0,
+                            );
                             egui::ScrollArea::vertical()
                                 .id_salt("webdav_settings_content")
-                                .max_height(520.0)
-                                .auto_shrink([false, false])
+                                .max_height(scroll_limit)
+                                .min_scrolled_height(scroll_limit)
+                                .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     ui.spacing_mut().item_spacing.y = 12.0;
                                     // :216-224 serverUrl 单行。
-                                    styled_label(
+                                    let outlined_label = resolve_string("webdav_server_url");
+                                    sleepy_app::render::filled_text_field::filled_text_field(
                                         ui,
-                                        &resolve_string("webdav_server_url"),
-                                        TypeToken::BodySmall,
-                                        scheme.on_surface_variant,
-                                    );
-                                    ui.add_enabled(
-                                        !busy,
-                                        egui::TextEdit::singleline(&mut host.dialog.server_url),
+                                        scheme,
+                                        &mut host.dialog.server_url,
+                                        sleepy_app::render::filled_text_field::FilledTextFieldOptions {
+                                            label: Some(&outlined_label),
+                                            enabled: !busy,
+                                            ..Default::default()
+                                        },
                                     );
                                     // :226-235 directory + supportingText。
-                                    styled_label(
+                                    let outlined_label = resolve_string("webdav_directory");
+                                    let directory_hint = resolve_string("webdav_directory_hint");
+                                    sleepy_app::render::filled_text_field::filled_text_field(
                                         ui,
-                                        &resolve_string("webdav_directory"),
-                                        TypeToken::BodySmall,
-                                        scheme.on_surface_variant,
-                                    );
-                                    ui.add_enabled(
-                                        !busy,
-                                        egui::TextEdit::singleline(&mut host.dialog.directory),
-                                    );
-                                    styled_label(
-                                        ui,
-                                        &resolve_string("webdav_directory_hint"),
-                                        TypeToken::BodySmall,
-                                        scheme.on_surface_variant,
+                                        scheme,
+                                        &mut host.dialog.directory,
+                                        sleepy_app::render::filled_text_field::FilledTextFieldOptions {
+                                            label: Some(&outlined_label),
+                                            enabled: !busy,
+                                            supporting_text: Some(&directory_hint),
+                                            ..Default::default()
+                                        },
                                     );
                                     // :236-245 username。
-                                    styled_label(
+                                    let outlined_label = resolve_string("webdav_username");
+                                    sleepy_app::render::filled_text_field::filled_text_field(
                                         ui,
-                                        &resolve_string("webdav_username"),
-                                        TypeToken::BodySmall,
-                                        scheme.on_surface_variant,
+                                        scheme,
+                                        &mut host.dialog.username,
+                                        sleepy_app::render::filled_text_field::FilledTextFieldOptions {
+                                            label: Some(&outlined_label),
+                                            enabled: !busy,
+                                            ..Default::default()
+                                        },
                                     );
-                                    ui.add_enabled(
-                                        !busy,
-                                        egui::TextEdit::singleline(&mut host.dialog.username),
-                                    );
-                                    // :246-285 password + supportingText + 可见切换。
-                                    styled_label(
+                                    // :246-285 password + supportingText + 可见切换(trailingIcon
+                                    // 内置于组件,对照 Icons.Outlined.Visibility/VisibilityOff,
+                                    // contentDescription webdav_password_show/hide)。
+                                    let outlined_label = resolve_string("webdav_password");
+                                    let toggle_label = if host.dialog.password_visible {
+                                        resolve_string("webdav_password_hide")
+                                    } else {
+                                        resolve_string("webdav_password_show")
+                                    };
+                                    let visibility_icon = if host.dialog.password_visible {
+                                        &sleepy_app::render::icons::VISIBILITY_OFF_OUTLINED
+                                    } else {
+                                        &sleepy_app::render::icons::VISIBILITY_OUTLINED
+                                    };
+                                    let password_field = sleepy_app::render::filled_text_field::filled_text_field(
                                         ui,
-                                        &resolve_string("webdav_password"),
-                                        TypeToken::BodySmall,
-                                        scheme.on_surface_variant,
+                                        scheme,
+                                        &mut host.dialog.password,
+                                        sleepy_app::render::filled_text_field::FilledTextFieldOptions {
+                                            label: Some(&outlined_label),
+                                            enabled: !busy,
+                                            password: !host.dialog.password_visible,
+                                            supporting_text: Some(&hint),
+                                            trailing_icon: Some(
+                                                sleepy_app::render::filled_text_field::TrailingIcon {
+                                                    icon: visibility_icon,
+                                                    description: Some(&toggle_label),
+                                                },
+                                            ),
+                                            ..Default::default()
+                                        },
                                     );
-                                    ui.horizontal(|ui| {
-                                        ui.add_enabled(
-                                            !busy,
-                                            egui::TextEdit::singleline(&mut host.dialog.password)
-                                                .password(!host.dialog.password_visible),
-                                        );
-                                        // :264-284 trailingIcon: 可见性切换(contentDescription
-                                        // webdav_password_show/hide, 桌面按钮文本承载)。
-                                        let toggle_label = if host.dialog.password_visible {
-                                            resolve_string("webdav_password_hide")
-                                        } else {
-                                            resolve_string("webdav_password_show")
-                                        };
-                                        if ui.button(toggle_label).clicked() {
-                                            picked = Picked::ToggleVisibility;
-                                        }
-                                    });
-                                    styled_label(
-                                        ui,
-                                        &hint,
-                                        TypeToken::BodySmall,
-                                        scheme.on_surface_variant,
-                                    );
+                                    if password_field.trailing_icon_clicked {
+                                        picked = Picked::ToggleVisibility;
+                                    }
                                     // :286-295 隐私/建目录告示。
                                     styled_label(
                                         ui,
@@ -2392,10 +2425,22 @@ impl ShellApp {
                             // 修复轮 P3-1: 远端列表 heightIn(max=400.dp)
                             // (:383 LazyColumn), 空态文案在滚动域外。
                             if !view.rows.is_empty() {
+                                // 预留高度口径同 webdav_settings_dialog:
+                                // Frame inner_margin 上下 40 + 标题
+                                // TitleMedium 行高 24 + 标题/列表、列表/取消
+                                // 按钮两条 item_spacing.y=12 共 24 + 取消按钮
+                                // 默认 interact_size.y=20, 合计 108。
+                                let scroll_limit =
+                                    sleepy_app::render::scroll_limit::scroll_area_height_limit(
+                                        400.0,
+                                        ui.ctx().content_rect().height(),
+                                        108.0,
+                                    );
                                 egui::ScrollArea::vertical()
                                     .id_salt("webdav_remote_list")
-                                    .max_height(400.0)
-                                    .auto_shrink([false, false])
+                                    .max_height(scroll_limit)
+                                    .min_scrolled_height(scroll_limit)
+                                    .auto_shrink([false, true])
                                     .show(ui, |ui| {
                                         for row in &view.rows {
                                             // 修复轮 P3-2: 单 TextButton 内
@@ -2896,7 +2941,7 @@ impl ShellApp {
             return;
         }
         if let Some(request) = &mut self.calendar_save {
-            if let Some(save) = request.show(ui.ctx()) {
+            if let Some(save) = request.show(ui.ctx(), scheme) {
                 self.finish_calendar_save(save);
             }
             return;
@@ -4811,16 +4856,19 @@ impl ShellApp {
                                 TypeToken::BodyMedium,
                                 scheme.on_surface_variant,
                             );
-                            ui.label(resolve_string("period_table_name_label"));
-                            ui.add(egui::TextEdit::singleline(&mut self.pure_period_name));
-                            if taken {
-                                styled_label(
-                                    ui,
-                                    &resolve_string("period_table_name_taken"),
-                                    TypeToken::BodySmall,
-                                    scheme.error,
-                                );
-                            }
+                            let outlined_label = resolve_string("period_table_name_label");
+                            let taken_text = resolve_string("period_table_name_taken");
+                            sleepy_app::render::filled_text_field::filled_text_field(
+                                ui,
+                                scheme,
+                                &mut self.pure_period_name,
+                                sleepy_app::render::filled_text_field::FilledTextFieldOptions {
+                                    label: Some(&outlined_label),
+                                    error: taken,
+                                    supporting_text: if taken { Some(&taken_text) } else { None },
+                                    ..Default::default()
+                                },
+                            );
                             ui.horizontal(|ui| {
                                 if ui
                                     .add_enabled(
@@ -4925,15 +4973,45 @@ impl ShellApp {
                                 TypeToken::BodyMedium,
                                 scheme.on_surface_variant,
                             );
-                            ui.label(resolve_string("import_table_name"));
-                            ui.add(egui::TextEdit::singleline(&mut self.confirmed_table_name));
-                            ui.label(resolve_string("import_week_start"));
-                            ui.add(egui::TextEdit::singleline(&mut self.confirmed_start_date));
+                            let outlined_label = resolve_string("import_table_name");
+                            sleepy_app::render::filled_text_field::filled_text_field(
+                                ui,
+                                scheme,
+                                &mut self.confirmed_table_name,
+                                sleepy_app::render::filled_text_field::FilledTextFieldOptions {
+                                    label: Some(&outlined_label),
+                                    ..Default::default()
+                                },
+                            );
+                            let outlined_label = resolve_string("import_week_start");
+                            sleepy_app::render::filled_text_field::filled_text_field(
+                                ui,
+                                scheme,
+                                &mut self.confirmed_start_date,
+                                sleepy_app::render::filled_text_field::FilledTextFieldOptions {
+                                    label: Some(&outlined_label),
+                                    ..Default::default()
+                                },
+                            );
                             if let Some(err) = &self.confirm_error {
                                 styled_label(ui, err, TypeToken::BodySmall, scheme.error);
                             }
+                            // 预留高度口径同 webdav_settings_dialog(标题在
+                            // 滚动区上方更远处, 但 item_spacing.y=12 的间距
+                            // 值不因中间插了表名/日期等输入而改变): Frame
+                            // inner_margin 上下 40 + 标题 TitleMedium 行高
+                            // 24 + 两条 item_spacing.y=12 共 24 + 底部
+                            // 确认/取消 按钮行默认 interact_size.y=20,
+                            // 合计 108。
+                            let scroll_limit = sleepy_app::render::scroll_limit::scroll_area_height_limit(
+                                320.0,
+                                ui.ctx().content_rect().height(),
+                                108.0,
+                            );
                             egui::ScrollArea::vertical()
-                                .max_height(320.0)
+                                .max_height(scroll_limit)
+                                .min_scrolled_height(scroll_limit)
+                                .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     ui.label(resolve_string("time_slot_rows"));
                                     for (index, row) in self.confirm_rows.iter_mut().enumerate() {
@@ -4945,8 +5023,28 @@ impl ShellApp {
                                                     1,
                                                 ),
                                             );
-                                            ui.add(egui::TextEdit::singleline(&mut row.start));
-                                            ui.add(egui::TextEdit::singleline(&mut row.end));
+                                            let start_label = resolve_string("start_label");
+                                            sleepy_app::render::filled_text_field::filled_text_field(
+                                                ui,
+                                                scheme,
+                                                &mut row.start,
+                                                sleepy_app::render::filled_text_field::FilledTextFieldOptions {
+                                                    label: Some(&start_label),
+                                                    width: Some(96.0),
+                                                    ..Default::default()
+                                                },
+                                            );
+                                            let end_label = resolve_string("end_label");
+                                            sleepy_app::render::filled_text_field::filled_text_field(
+                                                ui,
+                                                scheme,
+                                                &mut row.end,
+                                                sleepy_app::render::filled_text_field::FilledTextFieldOptions {
+                                                    label: Some(&end_label),
+                                                    width: Some(96.0),
+                                                    ..Default::default()
+                                                },
+                                            );
                                         });
                                     }
                                     // 第三 Tab 作息表选项(:1817-1823): null=未绑定。
@@ -5343,8 +5441,24 @@ impl ShellApp {
                                     },
                                 );
                             });
+                            // 预留高度: Frame inner_margin 上下 40 + 顶部
+                            // 返回/标题+副标题/确认+全选 一行高度, 该行是
+                            // 标题 TitleMedium(24)+默认 item_spacing.y(4)+
+                            // 副标题 LabelSmall 行高(16)叠的竖排
+                            // (24+4+16=44)与按钮默认 interact_size.y(20)
+                            // 取较大者 44 + 该行与滚动区之间
+                            // item_spacing.y=12 一条, 合计 40+44+12=96;
+                            // 滚动区是该弹窗最后一个元素, 之后无按钮行。
+                            let scroll_limit =
+                                sleepy_app::render::scroll_limit::scroll_area_height_limit(
+                                    420.0,
+                                    ui.ctx().content_rect().height(),
+                                    96.0,
+                                );
                             egui::ScrollArea::vertical()
-                                .max_height(420.0)
+                                .max_height(scroll_limit)
+                                .min_scrolled_height(scroll_limit)
+                                .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     for group in &self.selection_groups {
                                         let mut checked =
@@ -8093,6 +8207,102 @@ mod host_backup_wiring {
         out.textures_delta.clear();
     }
 
+    /// 对尾部图标按钮(filled_text_field 的 trailing_icon, 无文字锚)做真实
+    /// 鼠标点击:表意标签已无单独文字(图标按钮替换,:268-269), 用同一字段
+    /// 的 `label` 文字(如 "密码(可选)")定位所在行, 再用字段背景色块
+    /// (surface_container_highest, filled_text_field.rs:142
+    /// `painter.rect_filled`)求出该字段矩形, 图标触区宽 48
+    /// (filled_text_field.rs:43 TRAILING_TOUCH_TARGET, 位于框右端,
+    /// filled_text_field.rs:267-269 touch_rect), 中心即为图标点击坐标。
+    /// AccessKit 节点树默认未开(egui 0.38.0 context.rs:458
+    /// `is_accesskit_enabled` 缺省 false, 需显式 `enable_accesskit()`),
+    /// 单测未启用该集成, 故不走无障碍树查找, 改用几何推算定位。
+    /// 返回抬起帧的 `FullOutput`, 调用方可读其 `platform_output.events` 里的
+    /// `OutputEvent::Clicked(WidgetInfo{label,..})` 核对节点名称
+    /// (`Response::output_event` 在 egui 0.38.0 response.rs:1001-1009 里
+    /// 无条件 `ctx.output_mut(|o| o.events.push(event))`, 不依赖
+    /// AccessKit 是否启用)。
+    fn click_backup_trailing_icon(
+        c: &egui::Context,
+        app: &mut ShellApp,
+        field_label_text: &str,
+    ) -> egui::FullOutput {
+        const TRAILING_TOUCH_TARGET: f32 = 48.0;
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let first = paint_backup_route(c, app);
+        let label_pos = first
+            .shapes
+            .iter()
+            .filter_map(|cl| match &cl.shape {
+                egui::Shape::Text(t) if t.galley.job.text == field_label_text => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .next()
+            .unwrap_or_else(|| panic!("找不到字段标签文本 {field_label_text}"));
+        let field_rect = first
+            .shapes
+            .iter()
+            .filter_map(|cl| match &cl.shape {
+                egui::Shape::Rect(r)
+                    if r.fill == scheme.surface_container_highest
+                        && (r.rect.height()
+                            - sleepy_app::render::filled_text_field::MIN_HEIGHT)
+                            .abs()
+                            < 0.5
+                        && r.rect.y_range().contains(label_pos.y) =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .next()
+            .unwrap_or_else(|| panic!("找不到字段 {field_label_text} 所在的输入框矩形"));
+        let pos = egui::Pos2::new(
+            field_rect.right() - TRAILING_TOUCH_TARGET / 2.0,
+            field_rect.center().y,
+        );
+        let style = app.settings_style(UiStyle::Classic);
+        let base = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(600.0, 1400.0),
+            )),
+            ..Default::default()
+        };
+        let press = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            ..base.clone()
+        };
+        let mut mid = c.run_ui(press, |ui| {
+            app.paint_mine_route(ui, MineRoute::Backup, &scheme, style);
+        });
+        mid.textures_delta.clear();
+        let release = egui::RawInput {
+            events: vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            ..base
+        };
+        let mut out = c.run_ui(release, |ui| {
+            app.paint_mine_route(ui, MineRoute::Backup, &scheme, style);
+        });
+        out.textures_delta.clear();
+        out
+    }
+
     fn backup_texts(out: &egui::FullOutput) -> Vec<String> {
         out.shapes
             .iter()
@@ -8420,21 +8630,98 @@ mod host_backup_wiring {
         install_webdav_mock(&mut app, vec![]);
         let c = egui::Context::default();
         install_fonts(&c);
+        // Area 弹窗打开时有 fade-in(alpha 动画, egui 0.38.0
+        // containers/area.rs:703-711 multiply_opacity), 前几帧矩形填充色
+        // 被乘了透明度, 不等于 surface_container_highest,
+        // click_backup_trailing_icon 按填充色匹配会找不到矩形。写法同
+        // topbar_frame(main.rs:10423-10427): 取稳态样式, animation_time
+        // 设 0, 对 Light/Dark 都设, 禁用动画取稳态色值。
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let mut style = sleepy_app::render::theme::scheme_to_style(&scheme, false);
+        style.animation_time = 0.0;
+        c.set_style_of(egui::Theme::Light, style.clone());
+        c.set_style_of(egui::Theme::Dark, style);
         click_backup_text(&c, &mut app, "WebDAV 备份", 0);
         assert!(!app.webdav.as_ref().unwrap().dialog.password_visible);
-        click_backup_text(&c, &mut app, "显示密码", 0);
+        // Area 首帧是量尺寸帧、不可见(同 android_webdav_settings_dialog_
+        // content_scroll_capped_520 的两帧热身写法), 弹窗刚打开后先空画
+        // 一帧取稳态, 再做真实点击定位。
+        let mut warm = paint_backup_route(&c, &mut app);
+        warm.textures_delta.clear();
+        // 密码可见切换现在是尾部图标按钮(filled_text_field trailing_icon),
+        // 不再有可点文字, 改用 click_backup_trailing_icon 按字段标签
+        // "密码(可选)"定位该行输入框, 对图标触区做真实鼠标点击。
+        let out = click_backup_trailing_icon(&c, &mut app, "密码（可选）");
         assert!(
             app.webdav.as_ref().unwrap().dialog.password_visible,
             ":271 取反"
         );
-        let out = paint_backup_route(&c, &mut app);
-        let texts = backup_texts(&out);
         assert!(
-            texts.iter().any(|t| t == "隐藏密码"),
-            ":268-269 可见态换隐藏文案"
+            out.platform_output.events.iter().any(|e| matches!(
+                e,
+                egui::output::OutputEvent::Clicked(info)
+                    if info.label.as_deref() == Some("显示密码")
+            )),
+            ":268-269 点击帧上报的是点击当时(隐藏态)的按钮名称, 状态在点击后才翻转, events={:?}",
+            out.platform_output.events
         );
-        click_backup_text(&c, &mut app, "隐藏密码", 0);
+        let out = click_backup_trailing_icon(&c, &mut app, "密码（可选）");
         assert!(!app.webdav.as_ref().unwrap().dialog.password_visible);
+        assert!(
+            out.platform_output.events.iter().any(|e| matches!(
+                e,
+                egui::output::OutputEvent::Clicked(info)
+                    if info.label.as_deref() == Some("隐藏密码")
+            )),
+            "点击帧上报的是点击当时(可见态)的按钮名称, 状态在点击后才翻转, events={:?}",
+            out.platform_output.events
+        );
+    }
+
+    /// 本轮修复: 窗口被用户缩小到 420×480 时, scroll_limit 把滚动区上限随
+    /// 窗口收缩, 底部"测试连接并保存"按钮仍须留在窗口范围内可点
+    /// (旧实现把 min_scrolled_height 钉死在 520, 矮窗口下会把按钮挤出屏外,
+    /// 对位安卓 heightIn(max=…) 随可用高度变小的行为)。
+    #[test]
+    fn android_webdav_settings_dialog_confirm_button_stays_within_short_window() {
+        let mut app = backup_app();
+        install_webdav_mock(&mut app, vec![]);
+        let c = egui::Context::default();
+        install_fonts(&c);
+        click_backup_text(&c, &mut app, "WebDAV 备份", 0);
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let window_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(420.0, 480.0));
+        let input = egui::RawInput {
+            screen_rect: Some(window_rect),
+            ..Default::default()
+        };
+        // Area 首帧 sizing pass, 两帧热身取稳态(同
+        // android_webdav_settings_dialog_content_scroll_capped_520)。
+        let mut out = c.run_ui(input.clone(), |ui| {
+            app.paint_mine_route(ui, MineRoute::Backup, &scheme, style);
+        });
+        out.textures_delta.clear();
+        let mut out = c.run_ui(input, |ui| {
+            app.paint_mine_route(ui, MineRoute::Backup, &scheme, style);
+        });
+        out.textures_delta.clear();
+        let confirm_text = resolve_string("webdav_test_and_save");
+        let confirm_pos = out
+            .shapes
+            .iter()
+            .filter_map(|cl| match &cl.shape {
+                egui::Shape::Text(t) if t.galley.job.text == confirm_text => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .next()
+            .unwrap_or_else(|| panic!("找不到确认按钮文案 {confirm_text}"));
+        assert!(
+            window_rect.contains(confirm_pos),
+            "矮窗口(420×480)下确认按钮应留在窗口内, 实际位置 {confirm_pos:?}, 窗口 {window_rect:?}"
+        );
     }
 
     /// 修复轮 P3-1: 设置弹窗内容列 heightIn(max=520.dp)+verticalScroll
@@ -12240,7 +12527,10 @@ mod app_closeout_delete_entry {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
-                egui::vec2(600.0, 1400.0),
+                // 填充式输入框 MIN_HEIGHT=56 比旧版更高, 编辑页测试屏高从
+                // 1400 改为 2600, 容纳"删除课表"按钮不被裁到屏外
+                // (:521-526); 真实界面本身可滚动到, 这里只改测试视口。
+                egui::vec2(600.0, 2600.0),
             )),
             ..Default::default()
         };
@@ -12271,7 +12561,7 @@ mod app_closeout_delete_entry {
         let base = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
-                egui::vec2(600.0, 1400.0),
+                egui::vec2(600.0, 2600.0),
             )),
             ..Default::default()
         };
