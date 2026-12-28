@@ -430,7 +430,9 @@ fn gallery_card(
         {
             let fitted = fit_image_rect(image_rect, handle.aspect_ratio());
             let tint = egui::Color32::WHITE.gamma_multiply(alpha);
-            egui::Image::new((handle.id(), handle.size_vec2()))
+            // TextureHandle::size_vec2 已弃用(epaint-0.38.0 src/texture_handle.rs:108,
+            // 改名 resolution_vec2, 返回类型仍是 Vec2, 纯改名)。
+            egui::Image::new((handle.id(), handle.resolution_vec2()))
                 .tint(tint)
                 .paint_at(ui, fitted);
         } else {

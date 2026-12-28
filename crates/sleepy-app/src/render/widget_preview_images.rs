@@ -51,7 +51,10 @@ fn preview_png_bytes(preview_image_res: &str) -> Option<&'static [u8]> {
 /// 未知名字(不在 PREVIEW_BYTES 表中)或解码失败均返回 None。
 pub fn decode_preview_image(preview_image_res: &str) -> Option<ColorImage> {
     let bytes = preview_png_bytes(preview_image_res)?;
-    let mut decoder = png::Decoder::new(bytes);
+    // png 0.18 的 Decoder::new 要求 R: BufRead + Seek, &[u8] 不满足
+    // (png-0.18.1/src/decoder/mod.rs:124 impl<R: BufRead + Seek> Decoder<R>);
+    // 套一层 Cursor 补齐 Seek。
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(
         png::Transformations::EXPAND | png::Transformations::ALPHA | png::Transformations::STRIP_16,
     );
@@ -84,7 +87,10 @@ const PREVIEW_TEXTURE_OPTIONS: TextureOptions = TextureOptions {
 /// 按 preview_image_res 取缓存纹理句柄; 首次用到才解码+上传一次, 句柄缓存
 /// 在 egui 临时数据里(ctx.data_mut/get_temp), 后续帧直接命中缓存, 不重新解码。
 pub fn preview_texture(ctx: &egui::Context, preview_image_res: &str) -> Option<TextureHandle> {
-    let id = egui::Id::new(("sleepy_widget_preview_texture", preview_image_res));
+    // egui::Id::new 已弃用(egui-0.38.0 src/id.rs:101-104, 原样委托 Id::unique,
+    // 仍是确定性哈希, 不是每次随机), 改用 Id::unique 保持同一 key 命中同一
+    // 缓存项不变。
+    let id = egui::Id::unique(("sleepy_widget_preview_texture", preview_image_res));
     if let Some(handle) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
         return Some(handle);
     }
