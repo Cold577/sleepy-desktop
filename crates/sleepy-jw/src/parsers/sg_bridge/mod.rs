@@ -8,6 +8,7 @@
 //! 类型边界(裁决 2026-12-13): 本模块消费 crate::orgjson::AndroidValue,
 //! 不消费 serde_json::Value; 跨型转换只经显式函数, 禁静默混用。
 
+pub mod embedded_assets;
 pub mod eval;
 pub mod interaction;
 pub(crate) mod java_dtoa;
