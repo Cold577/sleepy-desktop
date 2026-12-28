@@ -71,8 +71,6 @@ use sleepy_jw::registry::ParserOutput;
 /// 影响 `manifest_cache` 的键身份, 不影响内嵌内容本身。
 pub(crate) const SG_ASSET_DATA_DIR: &str = "desktop";
 
-/// 生产时钟: 系统时间毫秒 (测试一律传假时钟, 本函数只服务 `open` 生产路径)。
-
 /// fix/jw-login-webview 纯函数: egui 点坐标矩形(随当前 `pixels_per_point`
 /// 缩放)换算成 wry 子窗口要用的物理像素 `Rect`。宽或高换算后不足 1 物理
 /// 像素时返回 `None`, 调用方据此跳过这次下发, 不传负数或零尺寸的 bounds
@@ -90,6 +88,8 @@ pub fn egui_rect_to_webview_bounds(rect: egui::Rect, pixels_per_point: f32) -> O
         size: wry::dpi::PhysicalSize::new(width_px as u32, height_px as u32).into(),
     })
 }
+
+/// 生产时钟: 系统时间毫秒 (测试一律传假时钟, 本函数只服务 `open` 生产路径)。
 pub fn system_now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
