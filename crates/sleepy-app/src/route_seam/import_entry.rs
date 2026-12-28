@@ -1,6 +1,6 @@
 //! B00 路由接缝预埋: `paint_import_entry` 原样搬迁到本文件, 行为零变化。
 use crate::ShellApp;
-use sleepy_app::render::import::{show_draft_box, show_import_entry};
+use sleepy_app::render::import::show_import_entry;
 use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
 use sleepy_app::theme::palette::WakeUpColorScheme;
 
@@ -77,7 +77,6 @@ pub(crate) fn paint_import_entry(
     {
         app.push_subpage(crate::Subpage::SchoolSelect);
     }
-    show_draft_box(ui, scheme, &app.draft_box, |_| String::new());
     // u11r: 预览三路弹窗 + 勾选界面(基线 :598-764 分支序)。
     app.paint_import_dialogs(ui, scheme);
     // P2-4 (a): Activity 级错误弹窗(JwImportActivity.kt:1476-1557), 组合序

@@ -12,13 +12,12 @@
 //!   tertiaryContainer/surfaceContainer)按色板角色折算; 前景显式 token 优先,
 //!   否则 container 配对(onXxxContainer, surfaceContainer 配 onSurface)。
 //! - 入口行序/启用态走 ImportEntryState::rows 单点; 草稿箱行序走 DraftBox::rows
-//!   单点(updatedAt DESC), 基线无列表 Composable, 按 DAO 模型渲染(建模已锁)。
+//!   单点(updatedAt DESC); 该模型仅供以后单条草稿恢复使用, 本文件不再绘制列表。
 //! - AI 提示词入口只复制 ai_prompt::AI_PROMPT_TEXT(资源单点), 不重排文案。
 
 use egui::Color32;
 
 use crate::screens::import::diag_progress::DiagDumpProgress;
-use crate::screens::import::draft_box::DraftBox;
 use crate::screens::import::entry::{EntryKind, ImportEntryState};
 use crate::screens::import::preview_ui::{
     preview_info_rows, preview_metrics, preview_subtitle, preview_title, PreviewAction,
@@ -618,65 +617,4 @@ pub(crate) fn dialog_action_buttons(
         });
     }
     clicked
-}
-
-/// 草稿箱帧动作。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DraftPaintAction {
-    Restore(String),
-    Delete(String),
-}
-
-/// 草稿箱(基线无列表 Composable, 按 DAO 模型渲染, 建模已锁):
-/// 行序 = DraftBox::rows(updatedAt DESC), 空态文案 = empty_message 单点。
-pub fn show_draft_box(
-    ui: &mut egui::Ui,
-    scheme: &WakeUpColorScheme,
-    drafts: &DraftBox,
-    stamp_of: impl Fn(i64) -> String,
-) -> Option<DraftPaintAction> {
-    let mut action = None;
-    styled_label(
-        ui,
-        crate::screens::import::draft_box::DRAFT_BOX_TITLE,
-        TypeToken::TitleMedium,
-        scheme.on_surface,
-    );
-    if let Some(empty) = drafts.empty_message() {
-        styled_label(ui, empty, TypeToken::BodyMedium, scheme.on_surface_variant);
-        return None;
-    }
-    for row in drafts.rows() {
-        egui::Frame::new()
-            .fill(scheme.surface_container)
-            .inner_margin(egui::Margin::same(14))
-            .show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    styled_label(
-                        ui,
-                        &row.source_type,
-                        TypeToken::BodyMedium,
-                        scheme.on_surface,
-                    );
-                    styled_label(
-                        ui,
-                        &crate::screens::import::draft_box::saved_at_text(&stamp_of(
-                            row.updated_at,
-                        )),
-                        TypeToken::BodySmall,
-                        scheme.on_surface_variant,
-                    );
-                    ui.horizontal(|ui| {
-                        if ui.button(row.restore_label).clicked() {
-                            action = Some(DraftPaintAction::Restore(row.id.clone()));
-                        }
-                        if ui.button(row.delete_label).clicked() {
-                            action = Some(DraftPaintAction::Delete(row.id.clone()));
-                        }
-                    });
-                });
-            });
-    }
-    action
 }
