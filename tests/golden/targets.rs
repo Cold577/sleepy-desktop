@@ -1524,6 +1524,11 @@ fn paint_settings_page_frame(
                         daily_enabled: true,
                         date_rules_enabled: true,
                     };
+                let mut before = sleepy_app::render::settings::BeforeClassState::new(
+                    10,
+                    "room".into(),
+                    "reminder_before_class_preview".into(),
+                );
                 let mut choices = sleepy_app::screens::mine::settings::reminder::DateRuleChoices {
                     public_holiday: true,
                     transfer_holiday: true,
@@ -1537,6 +1542,7 @@ fn paint_settings_page_frame(
                     &mut gates,
                     false,
                     &mut choices,
+                    &mut before,
                 );
             }
             SettingsRoute::Widget => {

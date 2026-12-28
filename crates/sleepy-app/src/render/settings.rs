@@ -845,6 +845,95 @@ pub fn material_switch(
     response
 }
 
+fn settings_dropdown(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    overlay: &str,
+    session: &mut crate::render::choice_menu::ChoiceSession,
+    title_text: &str,
+    label: &str,
+    options: &[crate::render::choice_menu::ChoiceOption],
+    current: &str,
+) -> Option<String> {
+    use crate::render::choice_menu::{self, ChoiceViewport};
+    let screen = ui.ctx().viewport_rect();
+    let viewport = ChoiceViewport::new(screen.width(), screen.height());
+    let was_open = session.is_open();
+    // 字段本身恒常画在原行序位置(两态都用), 展开态下方各行跟着
+    // 照常绘制, 不再停帧吞没下方内容。
+    let (field_rect, field_response) = if style.is_glasmio() {
+        choice_menu::paint_glass_field(ui, scheme, title_text, label, true, was_open)
+    } else {
+        choice_menu::paint_material_field(ui, scheme, title_text, label, true, was_open)
+    };
+    let mut picked = None;
+    if was_open {
+        let overlay_id = ui.scope_id().with(overlay);
+        let item_ids: Vec<egui::Id> = options
+            .iter()
+            .map(|option| overlay_id.with(("item", option.id.as_str())))
+            .collect();
+        egui::Area::new(overlay_id)
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::Pos2::ZERO)
+            .movable(false)
+            .show(ui.ctx(), |area_ui| {
+                // 全屏透明接收层先画(同层后画的部件判线优先), 借
+                // Foreground 层序盖住下方 Middle 层的全部行; 浮层外部
+                // (含字段本身)的点击都会先落到这层上, 只关菜单、不
+                // 下穿到被盖住的下方行。
+                let catcher = area_ui.interact(
+                    screen,
+                    overlay_id.with("outside_catcher"),
+                    egui::Sense::click(),
+                );
+                let item_rects: Vec<egui::Rect> = if style.is_glasmio() {
+                    let menu_height = choice_menu::glass_menu_estimated_height(options.len())
+                        .min(choice_menu::glass_menu_max_height(viewport));
+                    let menu_rect = choice_menu::glass_menu_rect(field_rect, menu_height, viewport);
+                    choice_menu::paint_glass_menu_with_alpha(
+                        area_ui, scheme, menu_rect, options, current, None, 1.0,
+                    )
+                } else {
+                    let width = choice_menu::material_menu_width(field_rect.width());
+                    let height = choice_menu::material_menu_estimated_height(options.len());
+                    let placement = choice_menu::place_material_menu(
+                        field_rect,
+                        egui::vec2(width, height),
+                        viewport,
+                    );
+                    choice_menu::paint_material_menu(
+                        area_ui,
+                        scheme,
+                        placement.rect,
+                        options,
+                        current,
+                        true,
+                    )
+                };
+                for ((rect, option), item_id) in
+                    item_rects.iter().zip(options.iter()).zip(item_ids.iter())
+                {
+                    let resp = area_ui.interact(*rect, *item_id, egui::Sense::click());
+                    if resp.clicked() {
+                        if let Some(chosen) = session.pick(&option.id, true, options) {
+                            session.finish();
+                            picked = Some(chosen);
+                        }
+                    }
+                }
+                if picked.is_none() && catcher.clicked() {
+                    session.close(None);
+                    session.finish();
+                }
+            });
+    } else if field_response.clicked() {
+        session.open(true, options.len());
+    }
+    picked
+}
+
 /// 通用设置页(GeneralSettingsScreen 消费面): 行序走 general_page_rows 单点。
 /// 撤回三段的选择回传由宿主按 key 路由, 本层只画行与开关。
 /// 语言行(I18N-07/M-156): 接 B05 下拉选择器组件(render::choice_menu), 经典/玻璃
@@ -865,7 +954,7 @@ pub fn show_general_page(
     high_refresh: &mut bool,
     undo_depth_text: &mut String,
 ) -> Option<&'static str> {
-    use crate::render::choice_menu::{self, ChoiceOption, ChoiceViewport};
+    use crate::render::choice_menu::ChoiceOption;
     use crate::screens::mine::settings::general::{
         language_label, normalize_language_code, LANGUAGE_OPTIONS,
     };
@@ -887,95 +976,21 @@ pub fn show_general_page(
                 // resolve_string 单点解析(与 show_settings_row 内部 formatted_label
                 // 的解析口径一致), 语言展示名本身已是人读文本不必再解析。
                 let title_text = crate::render::strings::resolve_string(row.key);
-                let screen = ui.ctx().viewport_rect();
-                let viewport = ChoiceViewport::new(screen.width(), screen.height());
-                let was_open = language_menu.is_open();
-                // 字段本身恒常画在原行序位置(两态都用), 展开态下方各行跟着
-                // 照常绘制, 不再停帧吞没下方内容。
-                let (field_rect, field_response) = if style.is_glasmio() {
-                    choice_menu::paint_glass_field(ui, scheme, &title_text, label, true, was_open)
-                } else {
-                    choice_menu::paint_material_field(
-                        ui,
-                        scheme,
-                        &title_text,
-                        label,
-                        true,
-                        was_open,
-                    )
-                };
-                let mut picked_this_frame = false;
-                if was_open {
-                    let overlay_id = ui.scope_id().with("general_language_menu_overlay");
-                    let item_ids: Vec<egui::Id> = options
-                        .iter()
-                        .map(|option| overlay_id.with(("item", option.id.as_str())))
-                        .collect();
-                    egui::Area::new(overlay_id)
-                        .order(egui::Order::Foreground)
-                        .fixed_pos(egui::Pos2::ZERO)
-                        .movable(false)
-                        .show(ui.ctx(), |area_ui| {
-                            // 全屏透明接收层先画(同层后画的部件判线优先), 借
-                            // Foreground 层序盖住下方 Middle 层的全部行; 浮层外部
-                            // (含字段本身)的点击都会先落到这层上, 只关菜单、不
-                            // 下穿到被盖住的下方行。
-                            let catcher = area_ui.interact(
-                                screen,
-                                overlay_id.with("outside_catcher"),
-                                egui::Sense::click(),
-                            );
-                            let item_rects: Vec<egui::Rect> = if style.is_glasmio() {
-                                let menu_height =
-                                    choice_menu::glass_menu_estimated_height(options.len())
-                                        .min(choice_menu::glass_menu_max_height(viewport));
-                                let menu_rect =
-                                    choice_menu::glass_menu_rect(field_rect, menu_height, viewport);
-                                choice_menu::paint_glass_menu_with_alpha(
-                                    area_ui, scheme, menu_rect, &options, current, None, 1.0,
-                                )
-                            } else {
-                                let width = choice_menu::material_menu_width(field_rect.width());
-                                let height =
-                                    choice_menu::material_menu_estimated_height(options.len());
-                                let placement = choice_menu::place_material_menu(
-                                    field_rect,
-                                    egui::vec2(width, height),
-                                    viewport,
-                                );
-                                choice_menu::paint_material_menu(
-                                    area_ui,
-                                    scheme,
-                                    placement.rect,
-                                    &options,
-                                    current,
-                                    true,
-                                )
-                            };
-                            for ((rect, option), item_id) in
-                                item_rects.iter().zip(options.iter()).zip(item_ids.iter())
-                            {
-                                let resp = area_ui.interact(*rect, *item_id, egui::Sense::click());
-                                if resp.clicked() {
-                                    if let Some(chosen) =
-                                        language_menu.pick(&option.id, true, &options)
-                                    {
-                                        language_menu.finish();
-                                        picked_this_frame = true;
-                                        let resolved = normalize_language_code(&chosen);
-                                        if resolved != current {
-                                            selected_language = Some(resolved);
-                                        }
-                                    }
-                                }
-                            }
-                            if !picked_this_frame && catcher.clicked() {
-                                language_menu.close(None);
-                                language_menu.finish();
-                            }
-                        });
-                } else if field_response.clicked() {
-                    language_menu.open(true, options.len());
+                if let Some(chosen) = settings_dropdown(
+                    ui,
+                    scheme,
+                    style,
+                    "general_language_menu_overlay",
+                    language_menu,
+                    &title_text,
+                    label,
+                    &options,
+                    current,
+                ) {
+                    let resolved = normalize_language_code(&chosen);
+                    if resolved != current {
+                        selected_language = Some(resolved);
+                    }
                 }
             }
             "settings_high_refresh" => {
@@ -1347,6 +1362,9 @@ fn reminder_date_rules_card(
     advanced_clicked
 }
 
+mod before_class;
+pub use before_class::BeforeClassState;
+
 /// 提醒页行序消费(reminder_page_rows 单点): 卡片标题按 key 画, 开关状态回传宿主。
 pub fn show_reminder_page(
     ui: &mut egui::Ui,
@@ -1355,6 +1373,7 @@ pub fn show_reminder_page(
     gates: &mut ReminderGatesSnapshot,
     attention: bool,
     choices: &mut DateRuleChoices,
+    before: &mut BeforeClassState,
 ) -> Option<&'static str> {
     use crate::screens::mine::settings::reminder::{reminder_page_rows, ReminderPageRowKind};
     let mut clicked_key = None;
@@ -1383,6 +1402,12 @@ pub fn show_reminder_page(
                 ) {
                     clicked_key = Some(row.key);
                 }
+            }
+            ReminderPageRowKind::BeforeClassCard => {
+                if before_class::show(ui, scheme, style, gates, before) {
+                    clicked_key = Some("reminder_fluid_test_button");
+                }
+                ui.add_space(REMINDER_CARD_GAP_DP);
             }
             ReminderPageRowKind::DateRulesCard => {
                 if reminder_date_rules_card(

@@ -1,10 +1,78 @@
-//! 提醒页读写日期规则，打开节假日设置。
+//! 提醒页读写设置、装载课表预览并处理页面动作。
 use crate::{ShellApp, Subpage};
-use sleepy_app::render::settings::show_reminder_page;
+use sleepy_app::desktop::notify::{DesktopNotification, NotificationSink};
+use sleepy_app::desktop::platform::notify::NotifyRustSink;
+use sleepy_app::desktop::reminder::{ReminderGates, CHANNEL_BEFORE_CLASS};
+use sleepy_app::render::settings::{show_reminder_page, BeforeClassState};
+use sleepy_app::render::strings::resolve_string;
 use sleepy_app::screens::mine::model::MineRoute;
 use sleepy_app::screens::mine::settings::layout::SettingsStyle;
-use sleepy_app::screens::mine::settings::reminder::{DateRuleChoices, ReminderGatesSnapshot};
+use sleepy_app::screens::mine::settings::reminder::{
+    build_before_class_preview_text, find_next_class, DateRuleChoices, ReminderCourseInput,
+    ReminderDayPreview, ReminderGatesSnapshot, ReminderSchedulePreview,
+};
 use sleepy_app::theme::palette::WakeUpColorScheme;
+
+fn course_preview(app: &mut ShellApp) -> Option<String> {
+    let now = app.data_now();
+    let today = now.date();
+    let tomorrow = today.succ_opt()?;
+    let tables = app.repo.get_all_tables();
+    let mut courses = app.repo.get_all_courses();
+    let selected = sleepy_app::widgets::instance_data::select_current_table(
+        &tables,
+        &courses,
+        app.repo.prefs().get_current_table_id(),
+    )?;
+    let period = selected
+        .period_table_id
+        .and_then(|id| app.repo.get_period(id));
+    let table = selected.hydrated_with(period.as_ref(), today);
+    courses.retain(|course| course.table_id == table.id);
+    courses.sort_by_key(|course| (course.day, course.start_node, course.start_week));
+    if courses.is_empty() {
+        return None;
+    }
+    let transfers = app.repo.prefs_mut().get_holiday_transfers(table.id);
+    let nodes = sleepy_core::time_table::parse_nodes(&table.time_json);
+    let courses_on = |date| {
+        sleepy_core::prefs::holiday::courses_for_date(
+            date,
+            &table.start_date,
+            table.max_week,
+            &courses,
+            &transfers,
+        )
+        .into_iter()
+        .map(|course| ReminderCourseInput {
+            course_name: course.course_name,
+            teacher: course.teacher,
+            room: course.room,
+            start_node: course.start_node,
+            own_time: course.own_time,
+            start_time: course.start_time,
+        })
+        .collect::<Vec<_>>()
+    };
+    let preview = ReminderSchedulePreview {
+        today: ReminderDayPreview::from_courses(today, courses_on(today), &nodes),
+        tomorrow: ReminderDayPreview::from_courses(tomorrow, courses_on(tomorrow), &nodes),
+        next_class: find_next_class(today, now.time(), table.max_week, courses_on, &nodes),
+    };
+    Some(build_before_class_preview_text(&preview))
+}
+
+fn test_notification() -> DesktopNotification {
+    let body = resolve_string("reminder_fluid_test_room");
+    DesktopNotification {
+        id: 0,
+        channel: CHANNEL_BEFORE_CLASS,
+        title: resolve_string("reminder_fluid_test_course"),
+        expanded: body.clone(),
+        body,
+        ongoing: false,
+    }
+}
 
 pub(crate) fn paint(
     app: &mut ShellApp,
@@ -12,38 +80,98 @@ pub(crate) fn paint(
     scheme: &WakeUpColorScheme,
     settings_style: SettingsStyle,
 ) {
+    paint_with_sink(app, ui, scheme, settings_style, &mut NotifyRustSink::new());
+}
+
+fn paint_with_sink(
+    app: &mut ShellApp,
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    settings_style: SettingsStyle,
+    sink: &mut impl NotificationSink,
+) {
+    // 与页面的 remember 生命周期一致。离开页面再进入时重新读取课表和输入值。
+    let id = ui.scope_id().with("before_class_state");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let saved = ui
+        .ctx()
+        .data(|data| data.get_temp::<(u64, BeforeClassState)>(id));
+    let mut before = match saved {
+        Some((last, state)) if frame.saturating_sub(last) <= 1 => state,
+        _ => {
+            let preview =
+                course_preview(app).unwrap_or_else(|| "reminder_before_class_preview".into());
+            BeforeClassState::new(
+                app.repo.prefs().get_before_class_minutes(),
+                app.repo.prefs().get_before_class_fluid_primary(),
+                preview,
+            )
+        }
+    };
     let prefs = app.repo.prefs();
     let enabled = prefs.is_holiday_reminder_rules_enabled();
-    let before = DateRuleChoices {
+    let date_defaults = DateRuleChoices {
         public_holiday: prefs.is_holiday_reminder_public_holiday_enabled(),
         transfer_holiday: prefs.is_holiday_reminder_transfer_holiday_enabled(),
         makeup_workday: prefs.is_holiday_reminder_makeup_workday_enabled(),
         ordinary_weekend: prefs.is_holiday_reminder_ordinary_weekend_enabled(),
     };
-    let mut choices = before;
+    let mut choices = date_defaults;
+    let original = ReminderGates::read(prefs);
+    let primary = prefs.get_before_class_fluid_primary();
+    before.primary.clone_from(&primary);
+    let fluid = prefs.is_before_class_fluid_enabled();
     let mut gates = ReminderGatesSnapshot {
-        master_enabled: app.reminder_master,
-        before_class_enabled: false,
-        fluid_enabled: false,
-        daily_enabled: false,
+        master_enabled: original.master_enabled,
+        before_class_enabled: original.before_class_enabled,
+        fluid_enabled: fluid,
+        daily_enabled: original.daily_group_enabled,
         date_rules_enabled: enabled,
     };
-    let clicked = show_reminder_page(ui, scheme, settings_style, &mut gates, false, &mut choices);
-    app.reminder_master = gates.master_enabled;
+    let clicked = show_reminder_page(
+        ui,
+        scheme,
+        settings_style,
+        &mut gates,
+        false,
+        &mut choices,
+        &mut before,
+    );
     let prefs = app.repo.prefs_mut();
+    if gates.master_enabled != original.master_enabled {
+        prefs.set_reminder_enabled(gates.master_enabled);
+    }
+    if gates.before_class_enabled != original.before_class_enabled {
+        prefs.set_before_class_enabled(gates.before_class_enabled);
+    }
+    if let Some(mode) = before.mode_change.take() {
+        prefs.set_before_class_mode(mode);
+    }
+    if before.primary != primary {
+        prefs.set_before_class_fluid_primary(&before.primary);
+    }
+    if let Some(minutes) = before.take_due_minutes(ui.ctx()) {
+        prefs.set_before_class_minutes(minutes);
+    }
+    if clicked == Some("reminder_fluid_test_button") {
+        before.test_failed = sink.show(&test_notification()).is_err();
+        ui.ctx().request_repaint();
+    }
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(id, (frame, before)));
     if gates.date_rules_enabled != enabled {
         prefs.set_holiday_reminder_rules_enabled(gates.date_rules_enabled);
     }
-    if choices.public_holiday != before.public_holiday {
+    if choices.public_holiday != date_defaults.public_holiday {
         prefs.set_holiday_reminder_public_holiday_enabled(choices.public_holiday);
     }
-    if choices.transfer_holiday != before.transfer_holiday {
+    if choices.transfer_holiday != date_defaults.transfer_holiday {
         prefs.set_holiday_reminder_transfer_holiday_enabled(choices.transfer_holiday);
     }
-    if choices.makeup_workday != before.makeup_workday {
+    if choices.makeup_workday != date_defaults.makeup_workday {
         prefs.set_holiday_reminder_makeup_workday_enabled(choices.makeup_workday);
     }
-    if choices.ordinary_weekend != before.ordinary_weekend {
+    if choices.ordinary_weekend != date_defaults.ordinary_weekend {
         prefs.set_holiday_reminder_ordinary_weekend_enabled(choices.ordinary_weekend);
     }
     if clicked == Some("reminder_date_rules_advanced_button") {
@@ -84,6 +212,16 @@ mod tests {
         ctx
     }
 
+    #[derive(Default)]
+    struct TestSink(Vec<DesktopNotification>);
+
+    impl NotificationSink for TestSink {
+        fn show(&mut self, notification: &DesktopNotification) -> Result<(), String> {
+            self.0.push(notification.clone());
+            Ok(())
+        }
+    }
+
     fn paint_reminder_page(
         app: &mut ShellApp,
         ctx: &egui::Context,
@@ -91,11 +229,22 @@ mod tests {
         style: sleepy_app::screens::mine::settings::layout::SettingsStyle,
         input: egui::RawInput,
     ) -> egui::FullOutput {
+        paint_with_notifications(app, ctx, scheme, style, input, &mut TestSink::default())
+    }
+
+    fn paint_with_notifications(
+        app: &mut ShellApp,
+        ctx: &egui::Context,
+        scheme: &WakeUpColorScheme,
+        style: SettingsStyle,
+        input: egui::RawInput,
+        sink: &mut TestSink,
+    ) -> egui::FullOutput {
         let pane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(PANE_W, 1200.0));
         let mut out = ctx.run_ui(input, |ui| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(pane), |ui| {
                 ui.set_clip_rect(pane);
-                paint(app, ui, scheme, style);
+                paint_with_sink(app, ui, scheme, style, sink);
             });
         });
         out.textures_delta.clear();
@@ -148,6 +297,208 @@ mod tests {
             ],
             ..base_input()
         }
+    }
+
+    fn has_text(frame: &egui::FullOutput, expected: &str) -> bool {
+        frame.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == expected))
+    }
+
+    #[test]
+    fn master_and_before_class_switches_persist_and_gate_content() {
+        let mut app = reminder_app();
+        let ctx = new_ctx();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let mut draw = |input| paint_reminder_page(&mut app, &ctx, &scheme, style, input);
+        let off = draw(base_input());
+        assert!(!has_text(&off, "每节课前提醒"));
+        draw(click_at(switches(&off.shapes)[0]));
+        let collapsed = draw(base_input());
+        assert!(has_text(&collapsed, "每节课前提醒"));
+        assert!(!has_text(&collapsed, "提前"));
+        assert!(app.repo.prefs().is_reminder_enabled());
+        let toggle = switches(&collapsed.shapes)[1];
+        paint_reminder_page(&mut app, &ctx, &scheme, style, click_at(toggle));
+        assert!(app.repo.prefs().is_before_class_enabled());
+        let expanded = paint_reminder_page(&mut app, &ctx, &scheme, style, base_input());
+        assert!(has_text(&expanded, "提前"));
+        assert!(has_text(
+            &expanded,
+            &resolve_string("reminder_before_class_preview")
+        ));
+        assert!(!has_text(&expanded, "胶囊主显示内容"));
+        paint_reminder_page(&mut app, &ctx, &scheme, style, click_at(toggle));
+        assert!(!app.repo.prefs().is_before_class_enabled());
+        paint_reminder_page(
+            &mut app,
+            &ctx,
+            &scheme,
+            style,
+            click_at(switches(&off.shapes)[0]),
+        );
+        assert!(!app.repo.prefs().is_reminder_enabled());
+    }
+
+    fn replace_minutes(time: f64, text: &str) -> egui::RawInput {
+        let mut input = base_input();
+        input.time = Some(time);
+        for pressed in [true, false] {
+            input.events.push(egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            });
+        }
+        input.events.push(egui::Event::Paste(text.to_owned()));
+        input
+    }
+
+    #[test]
+    fn minutes_filter_and_debounce_write_only_the_latest_valid_edit() {
+        let mut app = reminder_app();
+        app.repo.prefs_mut().set_reminder_enabled(true);
+        app.repo.prefs_mut().set_before_class_enabled(true);
+        let ctx = new_ctx();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let draw =
+            |app: &mut ShellApp, input| paint_reminder_page(app, &ctx, &scheme, style, input);
+        let frame = draw(&mut app, base_input());
+        draw(&mut app, click_at(text_pos(&frame.shapes, "10")));
+        draw(&mut app, replace_minutes(1.0, "35"));
+        draw(&mut app, replace_minutes(1.3, "4x2"));
+        let at = |time| egui::RawInput {
+            time: Some(time),
+            ..base_input()
+        };
+        let pending = draw(&mut app, at(1.79));
+        assert!(has_text(&pending, "42"));
+        assert_eq!(app.repo.prefs().get_before_class_minutes(), 10);
+        draw(&mut app, at(1.81));
+        assert_eq!(app.repo.prefs().get_before_class_minutes(), 42);
+        draw(&mut app, replace_minutes(2.0, "1000"));
+        let rejected = draw(&mut app, at(2.6));
+        assert!(has_text(&rejected, "42"));
+        assert_eq!(app.repo.prefs().get_before_class_minutes(), 42);
+        draw(&mut app, replace_minutes(3.0, "0"));
+        draw(&mut app, at(3.51));
+        assert_eq!(app.repo.prefs().get_before_class_minutes(), 1);
+        draw(&mut app, replace_minutes(4.0, "25"));
+        draw(&mut app, replace_minutes(4.2, "abc"));
+        draw(&mut app, at(4.8));
+        assert_eq!(app.repo.prefs().get_before_class_minutes(), 1);
+    }
+
+    #[test]
+    fn mode_and_each_primary_choice_persist_and_test_posts_one_ordinary_notification() {
+        let mut app = reminder_app();
+        app.repo.prefs_mut().set_reminder_enabled(true);
+        app.repo.prefs_mut().set_before_class_enabled(true);
+        let ctx = new_ctx();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let draw =
+            |app: &mut ShellApp, input| paint_reminder_page(app, &ctx, &scheme, style, input);
+        let frame = draw(&mut app, base_input());
+        // 分段选择器按字绘制标签。
+        draw(&mut app, click_at(text_pos(&frame.shapes, "流")));
+        assert_eq!(app.repo.prefs().get_before_class_mode(), "fluid");
+        assert!(!app.repo.prefs().is_before_class_banner_enabled());
+        let mut current = "上课地点";
+        for (id, label) in [
+            ("name", "课程名称"),
+            ("time", "上课时间"),
+            ("room", "上课地点"),
+            ("countdown", "倒计时"),
+        ] {
+            let frame = draw(&mut app, base_input());
+            assert!(has_text(&frame, "实验"));
+            draw(&mut app, click_at(text_pos(&frame.shapes, current)));
+            draw(&mut app, base_input());
+            let menu = draw(&mut app, base_input());
+            draw(&mut app, click_at(text_pos(&menu.shapes, label)));
+            assert_eq!(app.repo.prefs().get_before_class_fluid_primary(), id);
+            assert!(app.repo.prefs().is_before_class_fluid_enabled());
+            current = label;
+        }
+        let frame = draw(&mut app, base_input());
+        let mut sink = TestSink::default();
+        paint_with_notifications(
+            &mut app,
+            &ctx,
+            &scheme,
+            style,
+            click_at(text_pos(&frame.shapes, "流体云测试")),
+            &mut sink,
+        );
+        assert_eq!(sink.0.len(), 1);
+        assert_eq!(sink.0[0].title, "测试课程");
+        assert_eq!(sink.0[0].body, "测试地点");
+        assert!(!sink.0[0].ongoing);
+        draw(&mut app, click_at(text_pos(&frame.shapes, "横")));
+        assert!(app.repo.prefs().is_before_class_banner_enabled());
+        assert!(!app.repo.prefs().is_before_class_fluid_enabled());
+        assert_eq!(
+            app.repo.prefs().get_before_class_fluid_primary(),
+            "countdown"
+        );
+        let banner = draw(&mut app, base_input());
+        assert!(!has_text(&banner, "流体云测试"));
+        assert!(!has_text(&banner, "胶囊主显示内容"));
+    }
+
+    #[test]
+    fn preview_reads_the_next_course_from_the_selected_table() {
+        use sleepy_core::migration::database::{CourseDao, SqliteDaos};
+        use sleepy_core::model::{Course, TimeTable};
+        let mut app = reminder_app();
+        let monday = chrono::NaiveDate::from_ymd_opt(2026, 9, 7).unwrap();
+        app.test_now = monday.and_hms_opt(9, 0, 0);
+        let table_id = app
+            .repo
+            .insert_table(TimeTable {
+                name: "测试课表".into(),
+                start_date: monday.to_string(),
+                max_week: 16,
+                nodes_per_day: 12,
+                time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+                ..TimeTable::default()
+            })
+            .unwrap();
+        app.repo.prefs_mut().set_current_table_id(table_id);
+        for (name, time) in [("已开始", "08:00"), ("数据结构", "10:15")] {
+            CourseDao::insert(
+                &mut SqliteDaos::new(app.repo.connection()),
+                Course {
+                    table_id,
+                    course_name: name.into(),
+                    room: "A202".into(),
+                    day: 1,
+                    start_node: 1,
+                    step: 1,
+                    start_week: 1,
+                    end_week: 16,
+                    own_time: true,
+                    start_time: time.into(),
+                    end_time: "11:00".into(),
+                    ..Course::default()
+                },
+            );
+        }
+        app.repo.prefs_mut().set_reminder_enabled(true);
+        app.repo.prefs_mut().set_before_class_enabled(true);
+        let preview = course_preview(&mut app).unwrap();
+        let ctx = new_ctx();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let frame = paint_reminder_page(&mut app, &ctx, &scheme, style, base_input());
+        assert!(has_text(&frame, &preview));
+        assert!(
+            preview.contains("数据结构") && preview.contains("10:15") && preview.contains("A202")
+        );
+        assert!(!preview.contains("已开始"));
     }
 
     // 关: 只有标题/副标题/inactive 文案, 四子开关与 advanced 按钮都不上屏。

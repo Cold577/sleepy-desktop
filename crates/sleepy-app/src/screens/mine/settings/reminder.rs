@@ -43,6 +43,7 @@ pub enum ReminderPageRowKind {
     },
     Card,
     Navigate,
+    BeforeClassCard,
     DateRulesCard,
 }
 
@@ -94,7 +95,7 @@ pub fn reminder_page_rows(gates: &ReminderGatesSnapshot, attention: bool) -> Vec
     if gates.master_enabled {
         rows.push(ReminderPageRow {
             key: "reminder_before_class",
-            kind: ReminderPageRowKind::Card,
+            kind: ReminderPageRowKind::BeforeClassCard,
         });
         rows.push(ReminderPageRow {
             key: "reminder_daily",

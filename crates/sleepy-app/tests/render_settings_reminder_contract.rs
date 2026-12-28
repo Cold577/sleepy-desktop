@@ -42,6 +42,11 @@ fn frame_with_date_rules(
     };
     let mut gates = gates();
     gates.date_rules_enabled = date_rules_enabled;
+    let mut before = sleepy_app::render::settings::BeforeClassState::new(
+        10,
+        "room".into(),
+        "reminder_before_class_preview".into(),
+    );
     let mut choices = sleepy_app::screens::mine::settings::reminder::DateRuleChoices {
         public_holiday: true,
         transfer_holiday: true,
@@ -51,7 +56,15 @@ fn frame_with_date_rules(
     let mut output = ctx.run_ui(input, |ui| {
         ui.scope_builder(egui::UiBuilder::new().max_rect(pane), |ui| {
             ui.set_clip_rect(pane);
-            show_reminder_page(ui, scheme, CLASSIC, &mut gates, attention, &mut choices);
+            show_reminder_page(
+                ui,
+                scheme,
+                CLASSIC,
+                &mut gates,
+                attention,
+                &mut choices,
+                &mut before,
+            );
         });
     });
     output.textures_delta.clear();
