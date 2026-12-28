@@ -38,6 +38,27 @@ pub struct DesktopNotification {
 /// 通知落地接缝。Err 携带可诊断消息; 测试 Fake, 真实平台归 CI。
 pub trait NotificationSink {
     fn show(&mut self, notification: &DesktopNotification) -> Result<(), String>;
+
+    /// 免打扰期间的静音展示 (批次 7, 任务点名第 4 项)。
+    /// 核实结论: 安卓 `ClassDndScheduler.applyDnd` (:210-229) 切的是系统
+    /// `NotificationManager.setInterruptionFilter(INTERRUPTION_FILTER_PRIORITY)`,
+    /// 这是全局"仅优先打扰"降级, 不是"整条通知丢弃"; 课前提醒
+    /// (`CHANNEL_BEFORE_CLASS`/`CHANNEL_FLUID`, IMPORTANCE_HIGH) 与每日摘要
+    /// (`CHANNEL_DAILY`, IMPORTANCE_DEFAULT) 两个通知渠道都没有调用
+    /// `NotificationChannel.setBypassDnd(true)` (已在三个渠道的创建处核实,
+    /// CourseNotificationScheduler.kt:79-92), 所以两类通知在安卓免打扰期间
+    /// 待遇完全一致: 仍然进入通知栏 (ongoing 流体云/横幅/摘要都照常可见),
+    /// 只是不响铃、不弹出横幅式打扰。
+    /// 桌面没有系统级 `INTERRUPTION_FILTER` 钩子 (批次 1/5 已记录的平台差异),
+    /// 只能在"本应用自己要不要发的通知"这一层对齐同一结论: 默认实现转发
+    /// `show` (对已有测试替身/尚未升级的平台实现保持向后兼容, 等价于"做不到
+    /// 静音展示时退化为照常响", 不是比安卓多做); 真实平台落地
+    /// (`platform::notify::NotifyRustSink`) 覆写本方法, 在支持的平台上补一个
+    /// "抑制提示音"的 hint, 让通知照常弹出/进历史, 只是不出声, 对齐安卓
+    /// 这一结论。
+    fn show_muted(&mut self, notification: &DesktopNotification) -> Result<(), String> {
+        self.show(notification)
+    }
 }
 
 /// DailyNotifyReceiver/TomorrowNotifyReceiver 触发时开关重查 (:593-596/:612-615):

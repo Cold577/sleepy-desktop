@@ -20,13 +20,21 @@
 //! 落地时一并补齐), 本批不再改动该文件——计划"极小改动"项已由现状满足,
 //! 不是遗漏。
 //!
-//! DND 抑制范围: 安卓 `ClassDndScheduler` 走系统 `setInterruptionFilter`,
+//! DND 抑制范围 (批次 7 复核并改为静音展示, 任务点名第 4 项): 安卓
+//! `ClassDndScheduler` 走系统 `setInterruptionFilter(INTERRUPTION_FILTER_PRIORITY)`,
 //! 对系统级通知全局生效, 且两个 Receiver 本身并不在 `onReceive`/`handle`
-//! 里重查 DND (系统钩子在通知真正展示那一层拦截, 与业务门控是两条独立路径)。
-//! 桌面没有这个系统钩子, 按三节平台差异结论"只抑制自身通知", 本调度层对
-//! `Daily`/`BeforeClass` 两类触发统一在"业务门控/文案都通过之后"补一次
-//! `suppress_notification` 判定再决定是否真正发送——这是比安卓少一层系统级
-//! 能力 (桌面不会去抑制其它应用的通知), 不是比安卓多做, 已在此说明。
+//! 里重查 DND (系统钩子在通知真正展示那一层拦截, 与业务门控是两条独立路径);
+//! 已核实课前提醒/每日摘要两个渠道都没有 `setBypassDnd(true)`
+//! (CourseNotificationScheduler.kt:79-92), 所以安卓对这两类通知在免打扰期间
+//! 一视同仁——通知仍然展示进通知栏, 只是不响铃/不弹横幅, 不是整条丢弃
+//! (`desktop::notify::NotificationSink::show_muted` 文档记录同一结论)。
+//! 批次 1/5 曾把 `dnd_suppressed` 实现成"整条静默不发", 现核实这与安卓语义
+//! 不符 (安卓是静音展示, 不是丢弃), 本批改正: 门控/文案判定 (`decide_content`)
+//! 完全不读 `dnd_suppressed`, 只负责业务门控是否放行; `dnd_suppressed` 只决定
+//! 调 `sink.show` 还是 `sink.show_muted` 这一步落地方式。桌面没有系统级
+//! `INTERRUPTION_FILTER` 钩子 (三节平台差异结论), 用"同一条通知内容, 只是
+//! 换一种展示方式"对齐, 不是比安卓多做、也不再是比安卓少做 (原先的整条丢弃
+//! 才是比安卓多拦了一层, 已改正)。
 
 use chrono::NaiveDate;
 use sleepy_core::model::TimeTable;
@@ -40,7 +48,7 @@ use super::super::notify::{
 use super::super::reminder::AlarmExtras;
 
 /// 一次调度触发所需的输入 (对位两类 Receiver 的 intent extras / 调用参数)。
-/// 纯数据, 不持有任何平台句柄; `dispatch`/`decide_notification` 的调用方
+/// 纯数据, 不持有任何平台句柄; `dispatch`/`decide_content` 的调用方
 /// (批次 6 tick 驱动器) 负责按安卓同款时机 (每日固定时刻 / 课前闹钟到点)
 /// 构造出对应取值。
 pub enum DispatchTrigger<'a> {
@@ -71,17 +79,16 @@ pub enum DispatchTrigger<'a> {
     },
 }
 
-/// 门控聚合: 按安卓同款顺序重查开关 → 算内容 → 查桌面自身 DND, 任一步拦截
-/// 即整体静默返回 `None`。纯函数, 不做任何 I/O; DND 判定结果由调用方算好
-/// (见 `reminder_runtime::dnd_runtime::should_suppress_now`) 后传入
-/// `dnd_suppressed`, 本函数不重复持有 `Clock`/`CoursesSource`, 避免与
-/// `dnd_runtime` 产生第二条判定路径。
-pub fn decide_notification<S: PrefsStore>(
+/// 门控聚合: 按安卓同款顺序重查开关 → 算内容, 任一步拦截即返回 `None`。本函数
+/// (批次 7 改名自 `decide_notification`, 去掉 DND 判定, 只做业务门控与文案)
+/// 不读、也不接收 `dnd_suppressed`——DND 只影响落地方式 (响/不响), 不影响
+/// "该不该有这条通知"这一业务判断, 两者是正交的两件事, 不应该共用一个
+/// "任一步失败就返回 None"的短路径。纯函数, 不做任何 I/O。
+pub fn decide_content<S: PrefsStore>(
     prefs: &AppPrefs<S>,
     trigger: &DispatchTrigger<'_>,
-    dnd_suppressed: bool,
 ) -> Option<DesktopNotification> {
-    let notification = match trigger {
+    match trigger {
         DispatchTrigger::Daily {
             is_tomorrow,
             agenda,
@@ -113,28 +120,29 @@ pub fn decide_notification<S: PrefsStore>(
             *source_label,
             *fallback_date,
         ),
-    }?;
-
-    if dnd_suppressed {
-        return None;
     }
-    Some(notification)
 }
 
-/// 把 [`decide_notification`] 的结果真正送进 [`NotificationSink`]; 调用方
+/// 把 [`decide_content`] 的结果真正送进 [`NotificationSink`]; 调用方
 /// (批次 6 tick 驱动器) 每次触发调用一次本函数, 不直接调用 sink。
-/// 返回值: `Ok(false)` = 本次门控/DND 静默, 未调用 `sink.show`;
-/// `Ok(true)` = 已调用 `sink.show` 且成功; `Err(_)` = `sink.show` 报错
-/// (平台落地失败, 例如通知守护进程不可用), 原样上抛给调用方处理。
+/// 返回值: `Ok(false)` = 本次业务门控拦截, 未调用 `sink.show`/`show_muted`;
+/// `Ok(true)` = 已调用 `sink.show` (`dnd_suppressed=false`) 或
+/// `sink.show_muted` (`dnd_suppressed=true`, 批次 7 由"整条丢弃"改为"静音
+/// 展示", 见本文件头) 且成功; `Err(_)` = sink 报错 (平台落地失败, 例如通知
+/// 守护进程不可用), 原样上抛给调用方处理。
 pub fn dispatch<S: PrefsStore>(
     sink: &mut dyn NotificationSink,
     prefs: &AppPrefs<S>,
     trigger: &DispatchTrigger<'_>,
     dnd_suppressed: bool,
 ) -> Result<bool, String> {
-    match decide_notification(prefs, trigger, dnd_suppressed) {
+    match decide_content(prefs, trigger) {
         Some(notification) => {
-            sink.show(&notification)?;
+            if dnd_suppressed {
+                sink.show_muted(&notification)?;
+            } else {
+                sink.show(&notification)?;
+            }
             Ok(true)
         }
         None => Ok(false),

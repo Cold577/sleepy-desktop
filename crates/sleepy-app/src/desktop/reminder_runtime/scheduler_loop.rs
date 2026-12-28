@@ -63,7 +63,8 @@
 //!   更早的一天, 只要缓存的 `due` 本身没变 (本文件从不在两次武装之间
 //!   重新计算 due), 判断逻辑不受影响, 同样不会重发。
 //!
-//! 批五免打扰复核结论 (任务点名第 4 项): 已核实安卓 `ClassDndScheduler`
+//! 批五免打扰复核结论 (任务点名第 4 项, 批次 7 已落地修正, 见下方补记):
+//! 已核实安卓 `ClassDndScheduler`
 //! (:210-229) 的上课免打扰走的是系统
 //! `NotificationManager.setInterruptionFilter(INTERRUPTION_FILTER_PRIORITY)`,
 //! 这是"静音/降级"语义 (通知仍会进入通知栏, 只是非 priority 通道不响铃/
@@ -77,6 +78,11 @@
 //! `notify.rs`/`dnd.rs`/`dispatch.rs` 等批次 1-5 文件, 故沿用既有 suppress
 //! 行为 (连堂课时第二节课的提醒会被整体静默, 而不是静音展示), 与批次 1/5
 //! 文档一致, 不在本批重新发明或扩大改动面。
+//! 批次 7 补记: 上述"比安卓少一层能力"的结论已被修正——真正核实后发现这是
+//! "比安卓多拦了一层" (安卓是静音展示, 批次 1/5 原实现是整条丢弃), 批次 7
+//! 给 `NotificationSink` 加了 `show_muted` 默认方法并在 `dispatch.rs`/
+//! `platform::notify::NotifyRustSink` 落地, 改正为静音展示; 本文件 (批次 6)
+//! 不直接调用 `dispatch`/`sink`, 无需改动, 结论更新记在此处避免误导后来者。
 //!
 //! "首节闹钟"核查结论 (任务点名第 5 项): 安卓源码中未找到"首节闹钟"这个
 //! 术语对应的独立闹钟类型; 课前提醒本身不区分"今天第一节"与"普通一节",
@@ -455,6 +461,9 @@ mod tests {
     #[derive(Default)]
     struct NoopSink {
         shown: Vec<crate::desktop::notify::DesktopNotification>,
+        /// 批次 7: 经 `show_muted` 落地的通知单独记一份, 便于断言"连堂/DND
+        /// 期间第 2 节是静音展示, 不是整条丢弃"。
+        muted_shown: Vec<crate::desktop::notify::DesktopNotification>,
     }
 
     impl NotificationSink for NoopSink {
@@ -463,6 +472,14 @@ mod tests {
             notification: &crate::desktop::notify::DesktopNotification,
         ) -> Result<(), String> {
             self.shown.push(notification.clone());
+            Ok(())
+        }
+
+        fn show_muted(
+            &mut self,
+            notification: &crate::desktop::notify::DesktopNotification,
+        ) -> Result<(), String> {
+            self.muted_shown.push(notification.clone());
             Ok(())
         }
     }
@@ -758,9 +775,9 @@ mod tests {
         );
     }
 
-    // ==================== 7) 连堂课免打扰 ====================
+    // ==================== 7) 连堂课免打扰 (批次 7 改为静音展示, 见下方注记) ====================
     #[test]
-    fn back_to_back_classes_suppress_next_before_class_notification() {
+    fn back_to_back_classes_mute_next_before_class_notification() {
         let mut p = harness_prefs();
         p.set_before_class_enabled(true);
         // 第 2 节课前提醒窗口特意设大 (50 分钟), 让它落在第 1 节的上课区间
@@ -806,18 +823,30 @@ mod tests {
             !r.before_class_sent.is_empty() || !r.before_class_suppressed.is_empty(),
             "到点应该有一次判定 (发送或抑制)"
         );
+        // 批次 7 核实并改正: 安卓免打扰不整条丢弃通知, 只是不响铃
+        // (ClassDndScheduler.applyDnd :210-229, 两个渠道都没有 setBypassDnd,
+        // CourseNotificationScheduler.kt:79-92); `dispatch` 现在对 DND 期间
+        // 的通知改调 `sink.show_muted` 而不是整体返回 `None`, 所以
+        // `before_class_sent` (对位 `dispatch` 返回 `Ok(true)`) 包含第 2 节,
+        // `before_class_suppressed` 为空——"抑制"这个结果分支现在只对应
+        // 业务门控拦截, 不再对应 DND。
         assert!(
-            r.before_class_sent.is_empty(),
-            "连堂期间第 2 节的课前提醒应被 DND 整体静默, 不应真正弹出"
+            r.before_class_suppressed.is_empty(),
+            "DND 不再是「业务门控拦截」分支, 第 2 节不应落进 before_class_suppressed"
         );
         assert_eq!(
-            r.before_class_suppressed,
+            r.before_class_sent,
             vec![crate::desktop::reminder::RC_BEFORE_CLASS_BASE + 8]
         );
         assert_eq!(
             sink.shown.len(),
             1,
-            "只有第 1 节的提醒真正弹出, 第 2 节被静默"
+            "只有第 1 节经正常 show 落地 (不在任何上课区间内, 没有 DND)"
+        );
+        assert_eq!(
+            sink.muted_shown.len(),
+            1,
+            "第 2 节经 show_muted 静音展示, 不是整条丢弃"
         );
     }
 }
