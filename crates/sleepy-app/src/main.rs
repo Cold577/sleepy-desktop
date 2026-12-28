@@ -918,6 +918,18 @@ struct ShellApp {
     /// 失败/零门课文案——这三类结局不关闭登录窗, 弹窗关闭后按钮即恢复
     /// 可点, 允许原地重试。
     jw_login_open_error: Option<String>,
+    /// jw-login-toolbar 批新增: 登录页顶部工具条的地址编辑态(对位安卓
+    /// `editingUrl`/`urlDraft` 两个 `remember`)。离开登录页/登录窗重建
+    /// 时由 `close_jw_login_host_if_left_page`/`consume_pending_login_
+    /// open` 一并重置, 不随 `jw_login_host` 本身存续。
+    jw_login_editing_url: bool,
+    jw_login_url_draft: String,
+    /// jw-login-toolbar 批新增: "切换电脑版/手机版网页"按钮点击后排队的
+    /// 重建请求——`LoginHost::toggle_desktop_ua` 需要窗口句柄(`frame`),
+    /// 而工具条绘制点(`paint_subpage`)拿不到 `frame`, 与 `pending_login_
+    /// open`/`consume_pending_login_open` 同一惯例, 下一帧 `ui()` 里有
+    /// `frame` 的地方(`consume_pending_toggle_ua`)再真正消费。
+    jw_login_pending_toggle_ua: bool,
     /// lastDiagnosticSnapshot remember(:208); 错误路置 null(:1271)。
     last_diagnostic_snapshot: Option<sleepy_app::screens::import::diag_dump::DiagnosticSnapshot>,
     /// dumpProgress remember(:211) 非空判定折算忙旗(阶段卡片 UI 归渲染批,
@@ -1251,6 +1263,9 @@ impl ShellApp {
             pending_login_open: None,
             jw_catalog_notice: None,
             jw_login_open_error: None,
+            jw_login_editing_url: false,
+            jw_login_url_draft: String::new(),
+            jw_login_pending_toggle_ua: false,
             last_diagnostic_snapshot: None,
             diag_dump_busy: false,
             diag_dump_progress: None,
@@ -3573,6 +3588,7 @@ impl eframe::App for ShellApp {
         // WebViewLogin 同一拍, 不跨帧滞留。
         self.consume_pending_login_open(frame);
         self.close_jw_login_host_if_left_page();
+        self.consume_pending_toggle_ua(frame);
         // M-071 批次 3: 教务登录壳宿主每帧推进一次。
         if let Some(host) = self.jw_login_host.as_mut() {
             host.pump();
@@ -4298,14 +4314,15 @@ impl ShellApp {
                 Subpage::CreatePeriodTable => {
                     route_seam::create_period_table::paint(self, ui, scheme)
                 }
-                // fix/jw-login-webview: 登录窗是 wry 子窗口, 不在 egui 里
-                // 绘制内容; 本子页负责给它留出三段布局——顶部 64 点高的
-                // 空白区域(留给以后的工具条, 本批先不放任何内容)、底部
-                // 既有的抓取条、中间剩下的全部区域原样换算成物理像素
-                // 每帧下发给 `LoginHost::set_web_area`, 窗口缩放或显示
-                // 比例变化时网页区域自然跟着变。真实窗口生命周期由
-                // `jw_login_host` 字段持有, 每帧 pump 一次(见
-                // `eframe::App::ui` 里的调用)。
+                // fix/jw-login-webview + jw-login-toolbar: 登录窗是 wry
+                // 子窗口, 不在 egui 里绘制内容; 本子页负责给它留出三段
+                // 布局——顶部 64 点高的工具条(jw-login-toolbar 批起接上
+                // 返回/编辑网址/切换入口/切换UA/刷新五个动作)、底部既有
+                // 的抓取条、中间剩下的全部区域原样换算成物理像素每帧下发
+                // 给 `LoginHost::set_web_area`, 窗口缩放或显示比例变化时
+                // 网页区域自然跟着变。真实窗口生命周期由 `jw_login_host`
+                // 字段持有, 每帧 pump 一次(见 `eframe::App::ui` 里的
+                // 调用)。
                 Subpage::JwWebViewLogin => {
                     let full_rect = ui.available_rect_before_wrap();
                     let toolbar_height = 64.0_f32.min(full_rect.height());
@@ -4313,8 +4330,13 @@ impl ShellApp {
                         full_rect.min,
                         egui::vec2(full_rect.width(), toolbar_height),
                     );
-                    // 顶部工具条占位区域: 本批先保持空白。
                     ui.allocate_rect(toolbar_rect, egui::Sense::hover());
+                    self.paint_jw_login_toolbar(
+                        ui,
+                        scheme,
+                        toolbar_rect,
+                        settings_style.liquid_glass,
+                    );
                     let below_toolbar = egui::Rect::from_min_max(
                         egui::pos2(full_rect.left(), toolbar_rect.bottom()),
                         full_rect.max,
@@ -4557,6 +4579,9 @@ impl ShellApp {
             Ok(host) => {
                 self.jw_login_host = Some(host);
                 self.jw_login_open_error = None;
+                self.jw_login_editing_url = false;
+                self.jw_login_url_draft.clear();
+                self.jw_login_pending_toggle_ua = false;
             }
             Err(err) => {
                 self.jw_login_open_error = Some(
@@ -4584,6 +4609,8 @@ impl ShellApp {
             return;
         };
         host.close();
+        self.jw_login_editing_url = false;
+        self.jw_login_url_draft.clear();
         let result = host.into_result();
         if sleepy_app::jw_login::host_wiring::should_consume_result_on_leaving_page(&result) {
             self.consume_jw_login_result(result);
@@ -4741,6 +4768,117 @@ impl ShellApp {
     /// (`show_import_message`)。窗口已随 `host.into_result()` 关闭
     /// (`jw_login_host` 为 `None`)时本方法是 no-op, 不会在选校页等其他
     /// 子页画出这个入口。
+    /// jw-login-toolbar 批新增: 登录页顶部工具条绘制 + 动作消费唯一入口
+    /// (对位安卓 `JwImportGlassToolbar`/非玻璃 `TopAppBar` 五个回调
+    /// `onBack`/`onEditOrSubmit`+`onSubmit`/`onChooseAdapter`/`onToggleUa`/
+    /// `onRefresh`)。窗口已关闭(`jw_login_host` 为 `None`)时是 no-op。
+    fn paint_jw_login_toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        scheme: &WakeUpColorScheme,
+        rect: egui::Rect,
+        glass: bool,
+    ) {
+        let locale = self.repo.prefs().get_language();
+        let pixels_per_point = ui.ctx().pixels_per_point();
+        let Some(host) = self.jw_login_host.as_mut() else {
+            return;
+        };
+        let current_url = host.current_url().to_string();
+        let show_adapter = host.has_multiple_sg_adapters();
+        let desktop_ua = host.desktop_ua();
+        let mut state = sleepy_app::render::jw_login_toolbar::JwLoginToolbarState {
+            current_url: &current_url,
+            url_draft: &mut self.jw_login_url_draft,
+            editing_url: self.jw_login_editing_url,
+            show_adapter,
+            desktop_ua,
+        };
+        let action = sleepy_app::render::jw_login_toolbar::paint_jw_login_toolbar(
+            ui,
+            scheme,
+            &locale,
+            rect,
+            pixels_per_point,
+            glass,
+            &mut state,
+        );
+        use sleepy_app::render::jw_login_toolbar::JwLoginToolbarAction;
+        match action {
+            JwLoginToolbarAction::None => {}
+            // 对位 :511/:455-458: 编辑态只退出编辑, 非编辑态才取消抓取
+            // 并关闭登录页(复用既有的"离开登录页"收口路径, 与用户点
+            // 子页返回键同一处理, 不在这里重复 `host.close()`)。
+            JwLoginToolbarAction::Back => {
+                if self.jw_login_editing_url {
+                    self.jw_login_editing_url = false;
+                } else {
+                    host.cancel_capture();
+                    self.close_subpage();
+                }
+            }
+            // 对位 :526-529: 草稿初值 = 当前网页地址, 置编辑态真。
+            JwLoginToolbarAction::StartEditingUrl => {
+                self.jw_login_url_draft = current_url;
+                self.jw_login_editing_url = true;
+            }
+            // 对位 :434-451 `submitUrl`: 校验走既有纯函数
+            // `config::normalize_submitted_url`, 失败按安卓同款提示
+            // (`jw_url_invalid`)留在编辑态里重试; 成功先退出编辑态再
+            // 导航(次序与安卓一致, :449-451)。
+            JwLoginToolbarAction::SubmitUrl => {
+                use sleepy_app::jw_login::config::{normalize_submitted_url, UrlSubmission};
+                match normalize_submitted_url(&self.jw_login_url_draft) {
+                    UrlSubmission::Empty => {}
+                    UrlSubmission::Invalid => {
+                        self.show_import_message(
+                            sleepy_app::render::strings::resolve_string_locale(
+                                "jw_url_invalid",
+                                &locale,
+                            ),
+                        );
+                    }
+                    UrlSubmission::Navigate(normalized) => {
+                        self.jw_login_editing_url = false;
+                        host.submit_url(&normalized);
+                    }
+                }
+            }
+            JwLoginToolbarAction::ChooseAdapter => {
+                host.open_adapter_dialog();
+            }
+            // 需要窗口句柄(`frame`)才能重建, 这里只排队, 真正的重建在
+            // `consume_pending_toggle_ua`(下一帧 `ui()` 里有 `frame`
+            // 的地方)完成。
+            JwLoginToolbarAction::ToggleUa => {
+                self.jw_login_pending_toggle_ua = true;
+            }
+            JwLoginToolbarAction::Refresh => {
+                host.refresh();
+            }
+        }
+    }
+
+    /// `JwLoginToolbarAction::ToggleUa` 排队请求的消费点——与
+    /// `consume_pending_login_open` 同一惯例, 在 `ui()` 里紧随其后调用,
+    /// 此处才有 `frame`(窗口句柄)可用。失败(重建期间 wry 报错)落既有
+    /// `jw_login_open_error` 提示槽位, 不 panic, 登录页原地保留(网页
+    /// 可能暂时缺失, 用户可以再次点返回/重试)。
+    fn consume_pending_toggle_ua(&mut self, frame: &mut eframe::Frame) {
+        if !self.jw_login_pending_toggle_ua {
+            return;
+        }
+        self.jw_login_pending_toggle_ua = false;
+        let Some(host) = self.jw_login_host.as_mut() else {
+            return;
+        };
+        if let Err(err) = host.toggle_desktop_ua(&*frame) {
+            self.jw_login_open_error = Some(
+                sleepy_app::jw_login::open_request::open_failure_message(&err),
+            );
+        }
+    }
+
     fn paint_jw_import_capture_bar(
         &mut self,
         ui: &mut egui::Ui,
