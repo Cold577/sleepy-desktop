@@ -286,6 +286,7 @@ mod tests {
     use super::*;
     use crate::jw_login::shell::LoginShellEvent;
     use std::cell::Cell;
+    use std::collections::BTreeSet;
     use std::rc::Rc;
 
     fn fake_school() -> School {
@@ -513,5 +514,75 @@ mod tests {
         // 再 pump 一次(没有新事件), 结果不应回退或变化。
         host.pump();
         assert_eq!(*host.result(), after_first);
+    }
+
+    /// 本批点名 classic_eams 端到端: 从生产入口 `request_capture`(经
+    /// `jw_capture_dispatch` 路由, 与真实"导入此页"点击同一调用链)开始,
+    /// 模拟 WebView 桥回传真实 `courseTableForStd!courseTable.action`
+    /// 响应页(南开 b356e2349 同族骨架夹具, 夹具头注记标明数值来源及
+    /// 合成说明), 一路走到 `capture_bridge` 解析落地, 断言具体课程的
+    /// 名称、星期(day, 1=周一)、节次(start/end_node)、周次(week)。
+    #[test]
+    fn classic_eams_production_entry_reaches_parsed_course_fields() {
+        let fixture_html = std::fs::read_to_string(format!(
+            "{}/../../tests/fixtures/android/jw/fixtures/classic_eams/nankai-course-table-action.html",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("fixture nankai-course-table-action.html 必须存在");
+        // 该页本身就是"new TaskActivity(" 成功判据命中的响应体, 对位
+        // CLASSIC_EAMS_FETCH_JS §④ POST 成功分支直接把 res.text 整页原样
+        // 塞进 data 字段回传, 本测试同样原样整页塞入, 不额外加工。
+        assert!(fixture_html.contains("new TaskActivity("));
+        let school = School {
+            name: "南开大学".to_string(),
+            url: "https://eamis.nankai.edu.cn/eams/courseTableForStd.action".to_string(),
+            ty: Some("classic_eams".to_string()),
+            enable_fetch: true,
+            ..School::default()
+        };
+        let mut host = LoginHost::new_without_window(school, || 0);
+        // 生产入口: 与真实"导入此页"点击同一调用链, 路由判定
+        // classic_eams && enable_fetch → Script 分支, 落地 budget(capture_id)。
+        host.request_capture("cap-ke")
+            .expect("classic_eams script 分支不碰真实 WebView");
+        let envelope = serde_json::json!({
+            "ok": true,
+            "captureId": "cap-ke",
+            "data": fixture_html,
+            "periods": [],
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::WiseduResult(envelope));
+        host.pump();
+        let parsed = match host.into_result() {
+            LoginHostResult::Parsed(p) => *p,
+            other => panic!("应落 Parsed, 实际 {other:?}"),
+        };
+        assert_eq!(parsed.protocol_type, "classic_eams");
+        // 夹具头注记: block3 index=42, unitCount=12 → day=(42/12)+1=4(周四),
+        // node=(42%12)+1=7, 位图(index 0 占位跳过, 第 i 位为第 i 周)单周 20。
+        let zxyzc = parsed
+            .courses
+            .iter()
+            .find(|c| c.name == "形势与政策(100303G3)")
+            .expect("形势与政策(100303G3) 必须解析出");
+        assert_eq!(zxyzc.day, 4, "周四");
+        assert_eq!((zxyzc.start_node, zxyzc.end_node), (7, 7), "单节");
+        assert_eq!((zxyzc.start_week, zxyzc.end_week), (20, 20), "单周 20");
+        assert_eq!(zxyzc.room, "主楼-报告厅");
+        assert_eq!(zxyzc.teacher, "陈老师");
+        // 夹具头注记: block2 index=1*12+4=16 → day=2(周二), node=5,
+        // 位图连续周 1..=10(10 周)。
+        let gdds: Vec<_> = parsed
+            .courses
+            .iter()
+            .filter(|c| c.name == "高等代数B(100202G2)")
+            .collect();
+        assert_eq!(gdds.len(), 10, "位图 10 个 1 → 10 行, 一行一周");
+        assert!(gdds
+            .iter()
+            .all(|c| c.day == 2 && c.start_node == 5 && c.end_node == 5));
+        let weeks: BTreeSet<i32> = gdds.iter().map(|c| c.start_week).collect();
+        assert_eq!(weeks, (1..=10).collect::<BTreeSet<i32>>());
     }
 }
