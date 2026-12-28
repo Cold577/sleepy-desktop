@@ -4130,12 +4130,21 @@ impl ShellApp {
         use sleepy_app::screens::import::preview_chain::build_import_preview_from_capture;
         self.subpages.clear();
         self.host.session_mut().select(Tab::Manage);
-        self.push_import_entry(false);
+        // 更新已有课表修复: `push_import_entry`(经 `open_import_shell`)
+        // 恒把目标表清 0 并把 `import_from_jw_activity` 复位 false——这对
+        // 手动粘贴新建导入是对的, 但 `start_jw_update` 注入的目标表编号
+        // 和来源标记在这条教务直连登录路径上要原样带过壳重建, 否则
+        // "更新已有课表"落回新建(对位安卓 `JwImportActivity`
+        // `targetTableId` 大于 0 直接进预览更新, 否则进确认页新建)。
+        let jw_update_target = self.import_target_table_id;
+        let was_from_jw_activity = self.import_from_jw_activity;
+        self.begin_import_session(false, jw_update_target);
+        self.import_from_jw_activity = was_from_jw_activity;
         self.import_school = Some(capture.school.clone());
-        // jw-shsmu-rebase 批: 对位 :894-896/:969-979——落在 `push_import_entry`
-        // (经 `begin_import_session`)清空快照之后, 才按本次抓取写入, 否则
-        // 会被同一调用里的壳重建清掉。只有 shsmu 按日期排课且已绑定第一周
-        // 的抓取才有 `dated_origin`, 其余协议/未绑定恒 `None`。
+        // jw-shsmu-rebase 批: 对位 :894-896/:969-979——落在 `begin_import_session`
+        // 清空快照之后, 才按本次抓取写入, 否则会被同一调用里的壳重建清掉。
+        // 只有 shsmu 按日期排课且已绑定第一周的抓取才有 `dated_origin`,
+        // 其余协议/未绑定恒 `None`。
         self.jw_dated_rebase_state = capture.dated_origin.clone().map(|origin| {
             sleepy_app::screens::import::dated_rebase::JwDatedRebaseState {
                 origin,
@@ -7406,6 +7415,63 @@ mod host_tables_wiring {
         assert!(state.context_has_target(), "targetTableId 注入");
         // 未验证源 → None(基线 finish 对位: 不开路)。
         assert!(app.jw_update_request(_b).is_none());
+    }
+
+    /// 本轮修复回归: `start_jw_update` 注入的目标表编号/来源标记在
+    /// `ingest_jw_login_parsed` 的壳重建里不应被清掉(此前经
+    /// `push_import_entry(false)` → `open_import_shell(false)` →
+    /// `begin_import_session(false, 0)` 置零, 导致更新路教务直连登录
+    /// 成功后错当成新建课表走)。只断言登录抓取落地入口看到的目标编号
+    /// 与来源标记原样保留——`handle_new_table_confirm` 落库尾段是否真的
+    /// 按目标编号原地更新是另一条未接线的管线(`pipeline::update::
+    /// diff_imported_courses` 全仓无调用方), 不在本次核对范围, 不在此
+    /// 断言, 回复里单独说明。
+    #[test]
+    fn jw_update_login_capture_preserves_target_and_activity_flag_through_ingest() {
+        let (mut app, a, _b) = two_table_app();
+        let school = app
+            .catalog
+            .iter()
+            .find(|s| s.name == "安徽第二医学院")
+            .expect("目录含 wisedu 校")
+            .clone();
+        let mut t = app.repo.get_table(a).unwrap();
+        t.jw_school_source_json =
+            sleepy_jw::draft::JwImportDraftCodec::to_school_source_json(&school);
+        t.jw_school_source_verified = true;
+        app.repo.update_table_row_for_test(&t);
+        app.reload_data();
+        app.start_jw_update(a);
+        assert_eq!(
+            app.import_target_table_id, a,
+            "更新路打开导入壳时已持有目标"
+        );
+        assert!(app.import_from_jw_activity, "更新路标记已置位");
+
+        let capture = sleepy_app::jw_login::capture_bridge::ParsedCapture {
+            courses: vec![sleepy_jw::course::Course::new(
+                "高数", "A101", "张", 1, 1, 2, 1, 16,
+            )],
+            attempts: Vec::new(),
+            school,
+            start_date: "2026-09-07".to_owned(),
+            snackbars: Vec::new(),
+            protocol_type: "zf_new".to_owned(),
+            raw_source: String::new(),
+            captured_periods: Vec::new(),
+            dated_origin: None,
+        };
+        app.ingest_jw_login_parsed(capture);
+        assert_eq!(
+            app.import_target_table_id, a,
+            "ingest 不应把壳重建期间的目标表清回 0"
+        );
+        assert!(
+            app.import_from_jw_activity,
+            "ingest 不应把教务直连登录标记复位 false"
+        );
+        let preview = app.import_preview.as_ref().expect("非冲突落单新建确认框");
+        assert_eq!(preview.target_table_id, a, "预览原样携带目标编号");
     }
 
     #[test]
