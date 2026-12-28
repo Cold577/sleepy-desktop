@@ -13935,8 +13935,7 @@ mod app_closeout_diag_host {
 mod reminder_wiring_tests {
     use super::*;
     use sleepy_app::desktop::reminder::{
-        BeforeClassEnv as _, Clock as ReminderClock, CoursesSource, HasPrefs as _,
-        CHANNEL_BEFORE_CLASS,
+        Clock as ReminderClock, CoursesSource, CHANNEL_BEFORE_CLASS,
     };
     use sleepy_core::model::{Course, TimeTable};
     use std::cell::{Cell, RefCell};
@@ -14207,8 +14206,8 @@ mod reminder_holiday_disk_cache_sync_tests {
 
     const YEAR_KEY: &str = "holiday_entries_2026";
 
-    fn today() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 9, 7).unwrap()
+    fn today() -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 9, 7).unwrap()
     }
 
     fn pipeline() -> HolidayFetchPipeline<ReqwestHolidayHttp, ThreadFetchSpawner> {
