@@ -182,7 +182,10 @@ fn show_management_empty_state(
     let area_h = if avail_h.is_finite() {
         avail_h
     } else {
-        ui.clip_rect().height()
+        // clip_rect 是整个滚动可见视口, 不是从当前内容起点往下的剩余可见高度;
+        // 不减去起点以上部分会把空态往下挤、并且比视口还高一截多出滚动。
+        // clip_rect 底边到当前光标(内容起点)顶边之间才是真正剩下的可用高度。
+        (ui.clip_rect().bottom() - ui.cursor().top()).max(0.0)
     };
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(avail_w, area_h.max(0.0)), egui::Sense::hover());
@@ -235,7 +238,7 @@ fn show_management_empty_state(
 
         let resp = ui.interact(
             btn_rect,
-            ui.id().with("widget_manage_empty_cta"),
+            ui.scope_id().with("widget_manage_empty_cta"),
             egui::Sense::click(),
         );
         clicked = resp.clicked();

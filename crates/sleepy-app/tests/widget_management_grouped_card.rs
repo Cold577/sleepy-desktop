@@ -201,3 +201,80 @@ fn three_rows_paint_two_separators_in_one_group_card() {
         .count();
     assert_eq!(separator_count, 2, "三行应只画两条分隔线");
 }
+
+/// 空态放进竖向滚动区、上方先占 100 高度(模拟滚动区内容起点不在视口顶部的
+/// 真实场景): 内容中心应与「视口底 - 上方占用」这段剩余可见区的中心对齐,
+/// 内容高度不应超出剩余可见区(更不应超出视口底)。
+/// 口径与 show_management_empty_state 一致: clip_rect 是整个滚动视口, 不是
+/// 从当前内容起点往下的剩余可见高度, 必须减去起点以上占用的部分。
+#[test]
+fn empty_state_in_scroll_area_with_content_above_fits_remaining_viewport() {
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let scheme = light_scheme();
+
+    let mut expected_center: Option<egui::Pos2> = None;
+    let mut origin_top = 0.0f32;
+    let mut viewport_bottom = 0.0f32;
+    let mut out = ctx.run_ui(base_input(), |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(100.0);
+                let avail_w = ui.available_width();
+                let avail_h = ui.available_height();
+                let area_h = if avail_h.is_finite() {
+                    avail_h
+                } else {
+                    (ui.clip_rect().bottom() - ui.cursor().top()).max(0.0)
+                };
+                let origin = ui.cursor().min;
+                origin_top = origin.y;
+                viewport_bottom = ui.clip_rect().bottom();
+                expected_center = Some(egui::pos2(
+                    origin.x + avail_w * 0.5,
+                    origin.y + area_h * 0.5,
+                ));
+                show_management_rows(ui, &scheme, Vec::new(), style());
+            });
+    });
+    out.textures_delta.clear();
+    let expected_center = expected_center.expect("应能算出剩余可见区中心");
+
+    // 空态只画文案一条文字与按钮一个矩形(圆角 16, 非分隔线的圆角 0), 取它们
+    // 并集包围盒的中心作为「空态内容中心」, 与既有测试同一口径。
+    let mut bounds: Option<egui::Rect> = None;
+    for shape in &out.shapes {
+        let r = match &shape.shape {
+            Shape::Text(t) => Some(egui::Rect::from_min_size(t.pos, t.galley.size())),
+            Shape::Rect(r) if r.corner_radius == egui::CornerRadius::same(16) => Some(r.rect),
+            _ => None,
+        };
+        if let Some(r) = r {
+            bounds = Some(match bounds {
+                Some(b) => b.union(r),
+                None => r,
+            });
+        }
+    }
+    let bounds = bounds.expect("空态应画出文案与按钮");
+    let content_center = bounds.center();
+
+    assert!(
+        (content_center.x - expected_center.x).abs() <= 1.0,
+        "空态内容中心 x 应与剩余可见区中心对齐: {} vs {}",
+        content_center.x,
+        expected_center.x
+    );
+    assert!(
+        (content_center.y - expected_center.y).abs() <= 1.0,
+        "空态内容中心 y 应与剩余可见区中心对齐: {} vs {}",
+        content_center.y,
+        expected_center.y
+    );
+    assert!(
+        bounds.min.y >= origin_top - 1.0 && bounds.max.y <= viewport_bottom + 1.0,
+        "空态内容高度不应超出剩余可见区(更不应超出视口底): 内容 {:?}, 起点 {origin_top}, 视口底 {viewport_bottom}",
+        bounds
+    );
+}
