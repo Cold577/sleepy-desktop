@@ -701,7 +701,7 @@ fn smoke_scene_jw_login_webview_linux_bounds() {
     use sleepy_app::jw_login::cookie_bridge::ReqwestCookieJar;
     use sleepy_app::jw_login::host_wiring::egui_rect_to_webview_bounds;
     use sleepy_app::jw_login::runtime::{NavigationUrlState, ThreadViewportTimer};
-    use sleepy_app::jw_login::shell::{open_login_webview, LoginShellConfig};
+    use sleepy_app::jw_login::shell::{open_login_webview, LoginShellConfig, SepProtocolState};
 
     #[derive(Default)]
     struct Probe {
@@ -762,8 +762,10 @@ fn smoke_scene_jw_login_webview_linux_bounds() {
                     sep_jar,
                     navigation,
                     generation,
-                    &mut sep_protocol_registered,
-                    sep_current_identifier,
+                    SepProtocolState {
+                        registered: &mut sep_protocol_registered,
+                        current_identifier: sep_current_identifier,
+                    },
                 )
                 .expect("open_login_webview failed");
                 self.context = Some(context);
@@ -847,7 +849,7 @@ fn smoke_scene_jw_login_webview_windows_bounds() {
     use sleepy_app::jw_login::cookie_bridge::ReqwestCookieJar;
     use sleepy_app::jw_login::host_wiring::egui_rect_to_webview_bounds;
     use sleepy_app::jw_login::runtime::{NavigationUrlState, ThreadViewportTimer};
-    use sleepy_app::jw_login::shell::{open_login_webview, LoginShellConfig};
+    use sleepy_app::jw_login::shell::{open_login_webview, LoginShellConfig, SepProtocolState};
 
     #[derive(Default)]
     struct Probe {
@@ -892,8 +894,10 @@ fn smoke_scene_jw_login_webview_windows_bounds() {
                     sep_jar,
                     navigation,
                     generation,
-                    &mut sep_protocol_registered,
-                    sep_current_identifier,
+                    SepProtocolState {
+                        registered: &mut sep_protocol_registered,
+                        current_identifier: sep_current_identifier,
+                    },
                 )
                 .expect("open_login_webview failed");
                 self.context = Some(context);

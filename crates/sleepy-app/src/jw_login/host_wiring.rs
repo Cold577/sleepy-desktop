@@ -54,7 +54,7 @@ use crate::jw_login::parsers_wiring::RegistryFrameParsers;
 use crate::jw_login::runtime::{NavigationUrlState, ViewportTimer};
 use crate::jw_login::shell::{
     drain_login_shell_commands, open_login_webview, rebuild_login_webview, request_frame_capture,
-    LoginCaptureState, LoginShellCommand, LoginShellConfig, LoginShellEvent,
+    LoginCaptureState, LoginShellCommand, LoginShellConfig, LoginShellEvent, SepProtocolState,
 };
 use crate::render::sg_interaction_dialog::{
     show_sg_interaction_dialog, SgDialogAction, SgDialogEditState,
@@ -344,8 +344,10 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             sep_jar.clone(),
             host.navigation.clone(),
             host.generation.clone(),
-            &mut host.sep_protocol_registered,
-            host.sep_current_identifier.clone(),
+            SepProtocolState {
+                registered: &mut host.sep_protocol_registered,
+                current_identifier: host.sep_current_identifier.clone(),
+            },
         )?;
         host.context = Some(context);
         host.webview = Some(webview);
@@ -414,8 +416,10 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             self.navigation.clone(),
             self.generation.clone(),
             &old_webview,
-            &mut self.sep_protocol_registered,
-            self.sep_current_identifier.clone(),
+            SepProtocolState {
+                registered: &mut self.sep_protocol_registered,
+                current_identifier: self.sep_current_identifier.clone(),
+            },
         );
         // 功能错误#5 抽出的纯决策(`resolve_toggle_ua_outcome`): 只有
         // 重建成功才该丢弃旧窗口, 失败时旧 WebView 与 `context` 都必须

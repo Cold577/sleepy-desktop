@@ -340,6 +340,20 @@ pub enum LoginShellEvent {
     SgInteractionAcknowledged(String),
 }
 
+/// clippy 参数数量上限收口: `open_login_webview`/`rebuild_login_webview`
+/// 原来各自把"这个 context 是否已挂过 sleepy-sep 协议"
+/// (`&mut bool`)与"协议处理器现读的当前标识"(`Arc<Mutex<Option<String>>>`)
+/// 当成两个独立形参, `rebuild_login_webview` 因此累计到 14 个参数,
+/// 超出仓库 `clippy.toml` 的 `too-many-arguments-threshold = 13`。这两
+/// 个字段本就是同一件事(sleepy-sep 协议的注册态)的两面, 合并成一个
+/// 小结构体按值传递, 调用方原样构造、被调方原样解构字段, 不改变任何
+/// 判定逻辑或字段本身的语义(字段文档见 `host_wiring.rs` 的
+/// `LoginHost::sep_protocol_registered`/`sep_current_identifier`)。
+pub struct SepProtocolState<'a> {
+    pub registered: &'a mut bool,
+    pub current_identifier: Arc<Mutex<Option<String>>>,
+}
+
 /// wry 登录窗装配 + 创建。**唯一窗口创建点; 测试禁调用** (本机固件 panic,
 /// CI desktop-2 矩阵冒烟)。WebContext 由调用方持有并跨重建复用 —
 /// CookieManager 全局共享语义的对位 (基线 :553,971-972)。
@@ -358,8 +372,7 @@ pub fn open_login_webview<W: wry::raw_window_handle::HasWindowHandle>(
     sep_jar: Arc<Mutex<dyn crate::jw_login::cookies::CookieJar + Send>>,
     navigation: Arc<Mutex<NavigationUrlState>>,
     generation: Arc<AtomicU32>,
-    sep_protocol_registered: &mut bool,
-    sep_current_identifier: Arc<Mutex<Option<String>>>,
+    sep_protocol: SepProtocolState<'_>,
 ) -> wry::Result<WebView> {
     // SEP XRW 装配门 (基线 JwWebViewClientBuilder.kt:82,90):
     // school.url.contains("ucas.ac.cn") 才挂剥离处理器; 初始 SEP URL 改写
@@ -488,7 +501,7 @@ pub fn open_login_webview<W: wry::raw_window_handle::HasWindowHandle>(
         // `builder.build()` 之前, 这里先写好共享单元格同样能保证新
         // 处理器拿到最新 UA, 两个平台写法统一, 不必分支。
         let ua = user_agent_for(config.desktop_ua).map(str::to_string);
-        if let Ok(mut slot) = sep_current_identifier.lock() {
+        if let Ok(mut slot) = sep_protocol.current_identifier.lock() {
             *slot = ua;
         }
         // Linux WebKitGTK 的自定义协议注册在 `WebContext` 上, 同一个
@@ -511,7 +524,7 @@ pub fn open_login_webview<W: wry::raw_window_handle::HasWindowHandle>(
         // 前提。
         if should_register_sep_protocol(
             sep_enabled,
-            *sep_protocol_registered,
+            *sep_protocol.registered,
             cfg!(target_os = "linux"),
         ) {
             if let Some(transport) = sep_transport {
@@ -519,9 +532,9 @@ pub fn open_login_webview<W: wry::raw_window_handle::HasWindowHandle>(
                     builder,
                     sep_jar,
                     Arc::new(transport),
-                    sep_current_identifier,
+                    sep_protocol.current_identifier,
                 );
-                *sep_protocol_registered = true;
+                *sep_protocol.registered = true;
             }
         }
     }
@@ -551,8 +564,7 @@ pub fn rebuild_login_webview<W: wry::raw_window_handle::HasWindowHandle>(
     navigation: Arc<Mutex<NavigationUrlState>>,
     generation: Arc<AtomicU32>,
     old_webview: &WebView,
-    sep_protocol_registered: &mut bool,
-    sep_current_identifier: Arc<Mutex<Option<String>>>,
+    sep_protocol: SepProtocolState<'_>,
 ) -> wry::Result<UaRebuild<WebView>> {
     // I3: 先消费 lastUrl 再转移 (闭包经 config.url 传给 with_url)。
     if let Ok(nav) = navigation.lock() {
@@ -572,8 +584,10 @@ pub fn rebuild_login_webview<W: wry::raw_window_handle::HasWindowHandle>(
             sep_jar.clone(),
             navigation.clone(),
             generation.clone(),
-            sep_protocol_registered,
-            sep_current_identifier.clone(),
+            SepProtocolState {
+                registered: sep_protocol.registered,
+                current_identifier: sep_protocol.current_identifier.clone(),
+            },
         )
     });
     Ok(UaRebuild {
