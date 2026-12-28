@@ -6,14 +6,16 @@
 //! 主程序接线缺口: 触发抓取的调用点先取 school.ty/当前 WebView 地址/
 //! school.enable_fetch/school.url 传入 `route()`, 按返回路由取脚本模板。
 //!
-//! 桌面当前已落地五个与会话态无关、可直接 evaluate 的静态脚本模板:
+//! 桌面当前已落地六个与会话态无关、可直接 evaluate 的静态脚本模板:
 //! `JwChaoxingShareCapture.FETCH_JS`(分享链接)、`NEU_FETCH_JS`(东北大学
 //! 新版金智)、`parsers::chaoxing::FETCH_JS`(超星综合教务)、
 //! `parsers::classic_eams::FETCH_JS`(经典正方, 仅 enable_fetch 为真时)、
-//! `parsers::wisedu::FETCH_JS`(金智 jwapp)。其余协议分支(seu/nuit/kust/
-//! yethan/cqu/cf_new/whut/boya_pp/qz_app/bjtu/eams5/zf_new 等)桌面尚无脚本
-//! 模板。sg_asset 分支安卓侧另依赖候选适配器/已选适配器/文档是否已用过
-//! 三项会话态(jw_capture_router.rs 模块头已记的已知缺口, 拾光适配器的
+//! `parsers::wisedu::FETCH_JS`(金智 jwapp)、`parsers::cf_new::FETCH_JS`
+//! (新青果 NTSS, 逐周按页面 `#zc` 下拉动态取周并行请求, 非固定 1..22 周)。
+//! 其余协议分支(seu/nuit/kust/yethan/cqu/whut/boya_pp/qz_app/bjtu/eams5/
+//! zf_new 等)桌面尚无脚本模板。sg_asset 分支安卓侧另依赖候选适配器/
+//! 已选适配器/文档是否已用过三项会话态(jw_capture_router.rs 模块头已记
+//! 的已知缺口, 拾光适配器的
 //! 二次选择与刷新提示不在本批), 同样不得编造脚本。以上分支一律按安卓
 //! "该分支不可用"同等地落到既有 Frame 抓取路径, 不产生比安卓多的行为。
 
@@ -29,6 +31,7 @@ pub fn script_template_for_route(route: CaptureRoute) -> Option<&'static str> {
         CaptureRoute::Chaoxing => Some(sleepy_jw::parsers::chaoxing::FETCH_JS),
         CaptureRoute::ClassicEams => Some(sleepy_jw::parsers::classic_eams::FETCH_JS),
         CaptureRoute::Wisedu => Some(sleepy_jw::parsers::wisedu::FETCH_JS),
+        CaptureRoute::CfNew => Some(sleepy_jw::parsers::cf_new::FETCH_JS),
         _ => None,
     }
 }
@@ -119,11 +122,23 @@ mod tests {
     fn protocols_without_desktop_script_fall_back_to_frame() {
         for ty in [
             "fstvc", "sustech", "buaa", "ustc", "fdu", "sues", "seu", "nuit", "kust", "yethan",
-            "cqu", "cf_new", "whut", "boya_pp", "qz_app", "bjtu",
+            "cqu", "whut", "boya_pp", "qz_app", "bjtu",
         ] {
             let d = dispatch_capture(Some(ty), "https://x.example", false, "");
             assert_eq!(d, CaptureDispatch::Frame, "type={ty}");
         }
+    }
+
+    #[test]
+    fn cf_new_dispatches_script() {
+        let d = dispatch_capture(Some("cf_new"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::cf_new::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
     }
 
     #[test]
