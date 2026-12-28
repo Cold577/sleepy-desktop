@@ -3993,12 +3993,36 @@ impl ShellApp {
                 capture,
                 current_url,
             } => {
-                self.jw_shsmu_start_date = Some(JwShsmuStartDatePending {
-                    capture,
-                    current_url,
-                    text: String::new(),
-                    is_error: false,
-                });
+                // jw-shsmu-date-basis 批: 对位安卓 `JwImportActivity.kt:1138-1158`
+                // ——`targetTableId > 0`(更新已有课表)时不弹确认框, 直接取该
+                // 课表的 `startDate` 以 `Basis::ExistingTable` 绑定; 取不到该
+                // 课表就报错(安卓同款 `Target timetable was not found`, 走与
+                // 下方「确定」按钮同一条 `bind` 失败路径)。只有新建
+                // (`targetTableId == 0`)才弹框走 `Basis::UserConfirmed`。
+                if self.import_target_table_id > 0 {
+                    let target = self.import_target_table_id;
+                    match self.repo.get_table(target) {
+                        Some(table) => self.bind_shsmu_capture_and_continue(
+                            *capture,
+                            current_url,
+                            table.start_date,
+                            sleepy_jw::calendar::shsmu::Basis::ExistingTable,
+                        ),
+                        None => self.fail_shsmu_capture_bind(
+                            sleepy_app::jw_login::capture_bridge::CaptureBridgeError {
+                                message: "Target timetable was not found".to_string(),
+                                attempts: Vec::new(),
+                            },
+                        ),
+                    }
+                } else {
+                    self.jw_shsmu_start_date = Some(JwShsmuStartDatePending {
+                        capture,
+                        current_url,
+                        text: String::new(),
+                        is_error: false,
+                    });
+                }
             }
             other => {
                 if let Some(action) =
@@ -4042,50 +4066,55 @@ impl ShellApp {
                 let Some(pending) = self.jw_shsmu_start_date.take() else {
                     return;
                 };
-                let mut capture = *pending.capture;
-                match sleepy_jw::calendar::shsmu::bind(
-                    &capture.data,
-                    &first_week_date,
+                self.bind_shsmu_capture_and_continue(
+                    *pending.capture,
+                    pending.current_url,
+                    first_week_date,
                     sleepy_jw::calendar::shsmu::Basis::UserConfirmed,
-                ) {
-                    Ok(bound) => {
-                        capture.data = bound;
-                        match sleepy_app::jw_login::capture_bridge::bridge_capture(
-                            &capture,
-                            &pending.current_url,
-                        ) {
-                            Ok(parsed) => self.ingest_jw_login_parsed(parsed),
-                            Err(err) => {
-                                if let Some(action) =
-                                    sleepy_app::jw_login::outcome::decide_jw_login_outcome_action(
-                                        &sleepy_app::jw_login::host_wiring::LoginHostResult::ParseError(err),
-                                    )
-                                {
-                                    self.apply_jw_login_outcome_action(action);
-                                }
-                            }
-                        }
-                    }
-                    Err(message) => {
-                        // bind 出错走原有的解析出错提示(对位安卓同一异常
-                        // 分支的 `catch`): 包成 `ParseError`, 复用
-                        // `jw_parse_failed` 两段拼接文案, 不另造一条。
-                        let err = sleepy_app::jw_login::capture_bridge::CaptureBridgeError {
-                            message,
-                            attempts: Vec::new(),
-                        };
-                        if let Some(action) =
-                            sleepy_app::jw_login::outcome::decide_jw_login_outcome_action(
-                                &sleepy_app::jw_login::host_wiring::LoginHostResult::ParseError(
-                                    err,
-                                ),
-                            )
-                        {
-                            self.apply_jw_login_outcome_action(action);
-                        }
-                    }
+                );
+            }
+        }
+    }
+
+    /// 共用尾段: `bind` 成功 → `bridge_capture` → 成功进
+    /// `ingest_jw_login_parsed`, `bridge_capture` 失败走与 `bind` 失败
+    /// 同一条 `ParseError` 提示路径(`jw-shsmu-start-date`弹框「确定」与
+    /// 更新已有课表直绑两条入口共用, 不重复两份)。
+    fn bind_shsmu_capture_and_continue(
+        &mut self,
+        mut capture: sleepy_app::host::jw_wisedu::WiseduCapture,
+        current_url: String,
+        first_week_date: String,
+        basis: sleepy_jw::calendar::shsmu::Basis,
+    ) {
+        match sleepy_jw::calendar::shsmu::bind(&capture.data, &first_week_date, basis) {
+            Ok(bound) => {
+                capture.data = bound;
+                match sleepy_app::jw_login::capture_bridge::bridge_capture(&capture, &current_url) {
+                    Ok(parsed) => self.ingest_jw_login_parsed(parsed),
+                    Err(err) => self.fail_shsmu_capture_bind(err),
                 }
             }
+            Err(message) => self.fail_shsmu_capture_bind(
+                sleepy_app::jw_login::capture_bridge::CaptureBridgeError {
+                    message,
+                    attempts: Vec::new(),
+                },
+            ),
+        }
+    }
+
+    /// `bind`/`bridge_capture` 失败均走原有的解析出错提示(对位安卓同一
+    /// 异常分支的 `catch`): 包成 `ParseError`, 复用 `jw_parse_failed`
+    /// 两段拼接文案, 不另造一条。
+    fn fail_shsmu_capture_bind(
+        &mut self,
+        err: sleepy_app::jw_login::capture_bridge::CaptureBridgeError,
+    ) {
+        if let Some(action) = sleepy_app::jw_login::outcome::decide_jw_login_outcome_action(
+            &sleepy_app::jw_login::host_wiring::LoginHostResult::ParseError(err),
+        ) {
+            self.apply_jw_login_outcome_action(action);
         }
     }
 
@@ -7472,6 +7501,104 @@ mod host_tables_wiring {
         );
         let preview = app.import_preview.as_ref().expect("非冲突落单新建确认框");
         assert_eq!(preview.target_table_id, a, "预览原样携带目标编号");
+    }
+
+    /// jw-shsmu-date-basis 批夹具: 对位 `longtail_undergrad_clock.rs`/
+    /// `host_wiring.rs` 既有核实过的 shsmu 按日期排课样本, 本文件不新编
+    /// 课表字段语义。单课 2026-10-13(周二), 采集区间
+    /// 2026-10-12~2026-10-18。
+    const SHSMU_DATED_CAPTURE_FOR_BASIS: &str = r#"{"sleepyShsmuCapture":true,"rangeStart":"2026-10-12","rangeEnd":"2026-10-18","list":[{"Curriculum":"解剖学","Start":"2026-10-13T08:00:00","End":"2026-10-13T09:30:00","Teacher":"张老师","ClassroomAcademy":"实验室"}]}"#;
+
+    fn shsmu_dated_capture() -> sleepy_app::host::jw_wisedu::WiseduCapture {
+        sleepy_app::host::jw_wisedu::WiseduCapture {
+            data: SHSMU_DATED_CAPTURE_FOR_BASIS.to_owned(),
+            school: sleepy_jw::catalog::School {
+                ty: Some("shsmu".to_owned()),
+                ..sleepy_jw::catalog::School::default()
+            },
+            periods: Vec::new(),
+            start_date: String::new(),
+            snackbars: Vec::new(),
+        }
+    }
+
+    /// 对位安卓 `JwImportActivity.kt:1138-1158`——`targetTableId == 0`
+    /// (新建)才该弹出第一周日期确认框, 走 `Basis::UserConfirmed`。
+    #[test]
+    fn shsmu_dated_capture_new_table_shows_start_date_dialog() {
+        let (mut app, _a, _b) = two_table_app();
+        assert_eq!(app.import_target_table_id, 0, "新建入口目标表恒 0");
+        app.consume_jw_login_result(
+            sleepy_app::jw_login::host_wiring::LoginHostResult::NeedsStartDate {
+                capture: Box::new(shsmu_dated_capture()),
+                current_url: String::new(),
+            },
+        );
+        assert!(
+            app.jw_shsmu_start_date.is_some(),
+            "新建课表应弹第一周日期确认框, 不应直接绑定"
+        );
+        assert!(app.import_preview.is_none(), "未确认日期前不落预览");
+    }
+
+    /// 对位安卓 `JwImportActivity.kt:1138-1158`——`targetTableId > 0`
+    /// 且该课表存在时, 不弹框, 直接取其 `startDate` 以
+    /// `Basis::ExistingTable` 绑定并落入既有确认链(`ingest_jw_login_parsed`
+    /// 同一条, 对位安卓 `targetTableId>0` 直接进预览更新)。
+    #[test]
+    fn shsmu_dated_capture_existing_table_binds_without_dialog() {
+        let (mut app, a, _b) = two_table_app();
+        let existing_start_date = app.repo.get_table(a).unwrap().start_date;
+        assert_eq!(existing_start_date, "2026-09-07", "夹具课表起始日期");
+        app.import_target_table_id = a;
+        app.consume_jw_login_result(
+            sleepy_app::jw_login::host_wiring::LoginHostResult::NeedsStartDate {
+                capture: Box::new(shsmu_dated_capture()),
+                current_url: String::new(),
+            },
+        );
+        assert!(
+            app.jw_shsmu_start_date.is_none(),
+            "更新已有课表不应弹第一周日期确认框"
+        );
+        let preview = app
+            .import_preview
+            .as_ref()
+            .expect("直接绑定后应落入既有确认链, 非冲突落单新建确认框");
+        assert_eq!(preview.target_table_id, a, "原样携带目标表编号");
+    }
+
+    /// 对位安卓同一分支"目标课表取不到"的报错(`Target timetable was not
+    /// found`)——桌面同一条文案, 不另造一条, 走与 `bind` 失败同一个
+    /// `ParseError` 提示路径(退回选校页 + 弹错误提示)。
+    #[test]
+    fn shsmu_dated_capture_missing_target_table_reports_not_found_error() {
+        let (mut app, a, _b) = two_table_app();
+        let missing_target = a + 1000;
+        assert!(
+            app.repo.get_table(missing_target).is_none(),
+            "夹具里不应存在这个编号"
+        );
+        app.import_target_table_id = missing_target;
+        app.consume_jw_login_result(
+            sleepy_app::jw_login::host_wiring::LoginHostResult::NeedsStartDate {
+                capture: Box::new(shsmu_dated_capture()),
+                current_url: String::new(),
+            },
+        );
+        assert!(
+            app.jw_shsmu_start_date.is_none(),
+            "取不到目标课表不应弹第一周日期确认框"
+        );
+        assert!(app.import_preview.is_none(), "取不到目标课表不应落预览");
+        let message = app
+            .jw_login_open_error
+            .as_ref()
+            .expect("取不到目标课表应弹错误提示");
+        assert!(
+            message.contains("Target timetable was not found"),
+            "应复用安卓同一条错误文案, 实际: {message}"
+        );
     }
 
     #[test]

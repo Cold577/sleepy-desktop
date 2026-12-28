@@ -28,10 +28,15 @@ const DIALOG_MIN_WIDTH_DP: f32 = 280.0;
 const DIALOG_MAX_WIDTH_DP: f32 = 560.0;
 const DIALOG_PADDING_DP: f32 = 24.0;
 const DIALOG_TITLE_BOTTOM_DP: f32 = 16.0;
-const DIALOG_TEXT_BOTTOM_DP: f32 = 24.0;
 /// Column(verticalArrangement = Arrangement.spacedBy(12.dp)) 对位
 /// (:1291) 正文与日期输入框之间的间距。
 const DIALOG_FIELD_GAP_DP: f32 = 12.0;
+/// 安卓 AlertDialog 正文(此处为输入框)下方 24dp 接按钮行(`DIALOG_PADDING_DP`
+/// 同值, 独立具名避免把"正文接按钮"的间距跟"弹框四边内边距"混为一谈)。
+/// 按钮下方不再额外加高——`Frame::inner_margin(DIALOG_PADDING_DP)` 已经是
+/// 弹框自身的底部内边距, 对位安卓同一个 AlertDialog 的 contentPadding,
+/// 叠加会比安卓多留一份 24dp。
+const DIALOG_BUTTON_TOP_DP: f32 = 24.0;
 
 /// 弹框帧动作。`None` = 本帧无点击。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +72,7 @@ pub fn show_jw_shsmu_start_date(
         .width()
         .clamp(DIALOG_MIN_WIDTH_DP, DIALOG_MAX_WIDTH_DP);
     let content_width = dialog_width - 2.0 * DIALOG_PADDING_DP;
-    Area::new(egui::Id::unique("jw_shsmu_start_date"))
+    let area_response = Area::new(egui::Id::unique("jw_shsmu_start_date"))
         .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
             Frame::new()
@@ -113,7 +118,7 @@ pub fn show_jw_shsmu_start_date(
                                 *is_error = false;
                             }
                         });
-                    ui.add_space(20.0);
+                    ui.add_space(DIALOG_BUTTON_TOP_DP);
                     let cancel = resolve_string_locale("cancel", locale);
                     let confirm = resolve_string_locale("import_confirm", locale);
                     match dialog_action_buttons(ui, scheme, &cancel, &confirm, content_width) {
@@ -127,9 +132,16 @@ pub fn show_jw_shsmu_start_date(
                         }
                         None => {}
                     }
-                    ui.add_space(DIALOG_TEXT_BOTTOM_DP);
                 });
         });
+    // 对位安卓 :1314 `onDismissRequest = { reply(null) }`——点击弹框外部
+    // 与点「取消」同一个落点(都没有 errorMsg, 都不解析/绑定日期, 调用方
+    // 按 `Cancelled` 统一处理)。`clicked_elsewhere` 把弹框内部(含按钮/
+    // 输入框)的点击算作"内部", 只有真正落在 Area 矩形外的点击才算数,
+    // 不会跟上面按钮分支的 `action` 赋值冲突。
+    if action == JwShsmuStartDateAction::None && area_response.response.clicked_elsewhere() {
+        action = JwShsmuStartDateAction::Cancelled;
+    }
     action
 }
 
@@ -245,16 +257,20 @@ mod tests {
         let ctx = app_ctx();
         let mut value = "not-a-date".to_string();
         let mut is_error = true;
-        let mut frame = ctx.run_ui(base_input(), |ui| {
+        let frame1 = primed_frames(&ctx, &mut value, &mut is_error);
+        // `changed()` 需要输入框先拿到焦点, egui 的 `TextEdit` 在没有
+        // 焦点时不接收 `Event::Text`(会被当成全局快捷键之外的无主输入
+        // 丢弃)。先用真实鼠标点击(移动→按下→抬起, 各一帧的落点取输入框
+        // 当前文案"not-a-date"的几何中心)让输入框拿到焦点, 对位安卓
+        // `onValueChange` 前置的真实用户点击交互, 再跑一帧 `Event::Text`
+        // 产出 `changed()`。
+        let field_pos = label_center(&frame1, "not-a-date");
+        let mut focus_frame = ctx.run_ui(click_at(field_pos), |ui| {
             let _ =
                 show_jw_shsmu_start_date(ui.ctx(), &scheme(), &mut value, &mut is_error, "zh-CN");
         });
-        frame.textures_delta.clear();
-        // `changed()` 需要真实文本变更事件, egui 的 `TextEdit` 在没有
-        // 焦点/光标事件时不会自行判定"改动"; 以 egui 既有做法直接改写
-        // 底层字符串再跑一帧等价于 `onValueChange` 被调用一次(本弹框的
-        // 清错判据只认 `changed()`, 不认值本身), 故这里改用 egui 提供
-        // 的 `Event::Text` 让 widget 自己产生一次真实变更。
+        focus_frame.textures_delta.clear();
+
         let mut edit_input = base_input();
         edit_input.events.push(Event::Text("x".to_string()));
         let mut frame2 = ctx.run_ui(edit_input, |ui| {
@@ -300,5 +316,46 @@ mod tests {
         });
         frame2.textures_delta.clear();
         assert_eq!(action, JwShsmuStartDateAction::Cancelled);
+    }
+
+    /// 对位安卓 :1314 `onDismissRequest = { reply(null) }`——点弹框外部
+    /// 等同「取消」。`app_ctx()` 的视口是 600x400, 弹框宽度被
+    /// `DIALOG_MAX_WIDTH_DP`(560) 夹到上限并居中, 左边界约在 x=20, 本断言
+    /// 点击视口左上角(远离弹框矩形)必然落在外部。
+    #[test]
+    fn click_outside_dialog_produces_cancelled_action() {
+        let ctx = app_ctx();
+        let mut value = String::new();
+        let mut is_error = false;
+        let _ = primed_frames(&ctx, &mut value, &mut is_error);
+        let outside_pos = egui::pos2(5.0, 5.0);
+
+        let mut action = JwShsmuStartDateAction::None;
+        let mut frame2 = ctx.run_ui(click_at(outside_pos), |ui| {
+            action =
+                show_jw_shsmu_start_date(ui.ctx(), &scheme(), &mut value, &mut is_error, "zh-CN");
+        });
+        frame2.textures_delta.clear();
+        assert_eq!(action, JwShsmuStartDateAction::Cancelled);
+    }
+
+    /// 点弹框内部(标题文案所在位置, 不落在任何按钮上)不应关闭——
+    /// `clicked_elsewhere` 把整个 Area 矩形内的点击都算"内部", 不止按钮。
+    #[test]
+    fn click_inside_dialog_does_not_cancel() {
+        let ctx = app_ctx();
+        let mut value = String::new();
+        let mut is_error = false;
+        let frame1 = primed_frames(&ctx, &mut value, &mut is_error);
+        let title = resolve_string_locale("import_week_start", "zh-CN");
+        let title_pos = label_center(&frame1, &title);
+
+        let mut action = JwShsmuStartDateAction::None;
+        let mut frame2 = ctx.run_ui(click_at(title_pos), |ui| {
+            action =
+                show_jw_shsmu_start_date(ui.ctx(), &scheme(), &mut value, &mut is_error, "zh-CN");
+        });
+        frame2.textures_delta.clear();
+        assert_eq!(action, JwShsmuStartDateAction::None);
     }
 }
