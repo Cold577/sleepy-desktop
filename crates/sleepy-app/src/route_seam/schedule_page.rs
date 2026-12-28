@@ -724,9 +724,11 @@ pub(crate) fn paint_schedule_topbar(
             tb::WeekLabelClick::JumpToActual => app.apply_week_bump(actual_week),
         }
     }
-    // 弹窗(:845-860): 周选择器/课表切换。
+    // 弹窗(:845-860): 周选择器/课表切换。第 3 步追加冲突徽标选课弹窗
+    // (卡 showPicker, 与前两个弹窗同帧同批次, 画在网格之上)。
     app.paint_schedule_week_picker(ui, scheme);
     app.paint_schedule_table_switcher(ui, scheme);
+    app.paint_conflict_picker(ui, scheme);
 }
 
 //  B00 路由接缝预埋: `paint_schedule_week_picker` 原样搬迁到本文件, 行为零变化。

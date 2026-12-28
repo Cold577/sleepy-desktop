@@ -1057,6 +1057,9 @@ struct ShellApp {
     /// 第 2 步: 本帧按下命中的后层卡/标记(轻点目标), Tap 效果触发时消费
     /// (Some = 切换该簇, None = 走原详情打开路径)。
     pending_conflict_tap: Option<sleepy_app::screens::schedule::ConflictTapTarget>,
+    /// 第 3 步: 选课弹窗开合态(卡 showPicker, 点徽标开, 点遮罩/Esc/选中
+    /// 一行关; 纯会话态不落盘, 与 schedule_override_session 同生命周期)。
+    conflict_picker: Option<sleepy_app::render::conflict_paint::ConflictBadgeData>,
     /// 胶囊矩形逐帧登记(窗口逻辑坐标; outside_press 消费判定用,
     /// QuickAddCourse.kt:86 capsuleBounds 对位)。
     quick_add_capsule: Option<egui::Rect>,
@@ -1365,6 +1368,7 @@ impl ShellApp {
             quick_add_press: Default::default(),
             conflict_mark_press: Default::default(),
             pending_conflict_tap: None,
+            conflict_picker: None,
             quick_add_capsule: None,
             schedule_session_active: true,
             edit_error: None,
@@ -4075,13 +4079,16 @@ impl ShellApp {
                         // 第 2 步(义务 13 命中序「标记优先于被盖住的卡」): 落在
                         // 标记区的按下整条交给 feed_conflict_mark_gestures 专判
                         // (标记非真卡, 无浮起几何), 本状态机不接管。
-                        let on_mark = snapshot.conflict_hits.iter().any(|h| {
+                        // 第 3 步: 徽标命中优先级同标记(非真卡, 点击开选课
+                        // 弹窗, 无浮起几何), 一并排除出本状态机。
+                        let on_mark_or_badge = snapshot.conflict_hits.iter().any(|h| {
                             matches!(
                                 h.kind,
                                 sleepy_app::render::conflict_paint::ConflictHitKind::Mark
+                                    | sleepy_app::render::conflict_paint::ConflictHitKind::Badge
                             ) && h.rect.contains(local)
                         });
-                        let hit = if *pressed && !on_mark {
+                        let hit = if *pressed && !on_mark_or_badge {
                             snapshot.cards.iter().find(|(_, r)| r.contains(local)).map(
                                 |(course, r)| sleepy_app::host::float_gestures::GridCardHit {
                                     course: course.clone(),
@@ -4234,6 +4241,7 @@ impl ShellApp {
             egui::Pos2,
             bool,
             Option<sleepy_app::screens::schedule::ConflictTapTarget>,
+            Option<sleepy_app::render::conflict_paint::ConflictBadgeData>,
         );
         let samples: Vec<MarkSample> = ui.input(|i| {
             i.events
@@ -4246,7 +4254,24 @@ impl ShellApp {
                         ..
                     } => {
                         let local = *pos - origin.to_vec2();
-                        let target = if *pressed {
+                        // 第 3 步(义务 13 命中序): 徽标优先于标记, 徽标命中时
+                        // 整条按下不喂长按判型(点击=立即开弹窗, 无长按变体)。
+                        let badge = if *pressed {
+                            snapshot
+                                .conflict_hits
+                                .iter()
+                                .rev()
+                                .find(|h| {
+                                    matches!(
+                                        h.kind,
+                                        sleepy_app::render::conflict_paint::ConflictHitKind::Badge
+                                    ) && h.rect.contains(local)
+                                })
+                                .and_then(|h| h.badge.clone())
+                        } else {
+                            None
+                        };
+                        let target = if *pressed && badge.is_none() {
                             snapshot
                                 .conflict_hits
                                 .iter()
@@ -4267,14 +4292,21 @@ impl ShellApp {
                         } else {
                             None
                         };
-                        Some((local, *pressed, target))
+                        Some((local, *pressed, target, badge))
                     }
-                    egui::Event::PointerMoved(pos) => Some((*pos - origin.to_vec2(), true, None)),
+                    egui::Event::PointerMoved(pos) => {
+                        Some((*pos - origin.to_vec2(), true, None, None))
+                    }
                     _ => None,
                 })
                 .collect()
         });
-        for (pos, pressed, target) in samples {
+        for (pos, pressed, target, badge) in samples {
+            if let Some(badge) = badge {
+                self.conflict_picker = Some(badge);
+                ui.ctx().request_repaint();
+                continue;
+            }
             if let Some((outcome, target)) =
                 self.conflict_mark_press
                     .on_sample((pos.x, pos.y), now * 1000.0, pressed, target)
@@ -4423,6 +4455,53 @@ impl ShellApp {
     /// onSelect → selectTable + 关弹(:325-328)。360dp 滚动域折算 ScrollArea。
     fn paint_schedule_table_switcher(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
         route_seam::schedule_page::paint_schedule_table_switcher(self, ui, scheme)
+    }
+
+    /// 第 3 步: 冲突徽标选课弹窗(卡 ConflictCoursePickerDialog :1197-1256)。
+    /// 选中: 层数>=3 走轮换(步数=该层在基准序中的位置, 0=还原基准,
+    /// 卡 :1012-1014 同口径), 否则置顶该层代表; 两者都关弹窗。
+    fn paint_conflict_picker(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+        let Some(badge) = self.conflict_picker.clone() else {
+            return;
+        };
+        let use_alias = self.repo.prefs().is_grid_use_alias();
+        let locale = self.repo.prefs().get_language();
+        let action = sleepy_app::render::conflict_picker::show_conflict_course_picker(
+            ui.ctx(),
+            scheme,
+            &badge.courses,
+            &badge.layer_rep_of,
+            badge.top_rep_id,
+            use_alias,
+            &locale,
+        );
+        match action {
+            sleepy_app::render::conflict_picker::ConflictPickerAction::None => {}
+            sleepy_app::render::conflict_picker::ConflictPickerAction::Dismissed => {
+                self.conflict_picker = None;
+            }
+            sleepy_app::render::conflict_picker::ConflictPickerAction::Picked(course_id) => {
+                let rep_id = badge
+                    .layer_rep_of
+                    .get(&course_id)
+                    .copied()
+                    .unwrap_or(course_id);
+                if badge.layer_count >= 3 {
+                    let baseline = sleepy_app::screens::schedule::conflict::default_layer_id_order(
+                        &badge.courses,
+                    );
+                    if let Some(target) = baseline.iter().position(|&id| id == rep_id) {
+                        self.schedule_override_session
+                            .on_rotation_step(&badge.cluster_key, target as i32);
+                    }
+                } else {
+                    self.schedule_override_session
+                        .set_top_override(&badge.cluster_key, Some(rep_id));
+                }
+                self.conflict_picker = None;
+                ui.ctx().request_repaint();
+            }
+        }
     }
 
     /// G8 捏合手势帧泵: 仅 settings_grid_pinch_zoom 开启且两指起点落在网格内时挂手势,

@@ -214,3 +214,45 @@ fn plain_course_alongside_conflict_cluster_all_three_register_in_cards() {
         "不冲突课不应出现在 conflict_hits"
     );
 }
+
+#[test]
+fn three_layer_cluster_shows_badge_with_core_formula_value() {
+    // 三层簇(layerCount=3): conflict_show_badge 应为真, 徽标文案「+N」的
+    // N 用 hidden_layer_count(core 公式 max(layerCount-2,0)=1), 不是随口
+    // 猜的「+2」。
+    let courses = vec![course(1, 1, 1, 1), course(2, 1, 1, 1), course(3, 1, 1, 1)];
+    let cfg = conflict_cfg("rail", 7.0, 7.0);
+    let snapshot = paint_and_snapshot(&courses, &[1], &cfg);
+    let badge = snapshot
+        .conflict_hits
+        .iter()
+        .find(|h| matches!(h.kind, ConflictHitKind::Badge))
+        .expect("三层簇应产出徽标命中");
+    let data = badge.badge.as_ref().expect("Badge 命中应携带弹窗数据");
+    assert_eq!(data.courses.len(), 3, "弹窗列表应覆盖三层全部课程");
+    assert_eq!(
+        sleepy_app::screens::schedule::conflict::hidden_layer_count(data.layer_count),
+        1,
+        "三层簇 hidden_layer_count 应为 1(卡注释「三层 +1」)"
+    );
+}
+
+#[test]
+fn badge_hit_takes_priority_over_cards_and_marks_underneath() {
+    // 义务 13 命中序: 徽标优先于其下的卡片与标记 — 徽标矩形与顶卡矩形
+    // 若有重叠, 命中序(conflict_hits 里的位置)应以徽标更靠后(主程倒序
+    // 查找时先命中它)。
+    let courses = vec![course(1, 1, 1, 1), course(2, 1, 1, 1), course(3, 1, 1, 1)];
+    let cfg = conflict_cfg("rail", 7.0, 7.0);
+    let snapshot = paint_and_snapshot(&courses, &[1], &cfg);
+    let badge_pos = snapshot
+        .conflict_hits
+        .iter()
+        .position(|h| matches!(h.kind, ConflictHitKind::Badge))
+        .expect("应有徽标命中");
+    assert_eq!(
+        badge_pos,
+        snapshot.conflict_hits.len() - 1,
+        "徽标应是本列冲突命中里最后产出的那个(倒序查找最先命中它)"
+    );
+}

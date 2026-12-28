@@ -1,4 +1,5 @@
-//! 冲突课叠层绘制(第 2 步: 接上切换/详情点击, 不画折角翻片与徽标视觉)。
+//! 冲突课叠层绘制(第 3 步: 补折角翻片/隐藏课虚线轮廓/数量徽标; 选课
+//! 弹窗画面归 render::conflict_picker, 本文件只产出徽标命中矩形)。
 //! 聚簇/层序/矩形几何单一真值在 sleepy_core::conflict 与
 //! screens::schedule::conflict(layout_for_with_session); 本文件只做列内
 //! 簇定位换算、画笔落地与命中矩形产出, 文字复用
@@ -6,20 +7,49 @@
 
 use std::collections::HashMap;
 
-use egui::{Color32, Rect, Stroke};
+use egui::{Color32, Pos2, Rect, Stroke};
 
 use sleepy_core::conflict::{conflict_card_rect_frac, conflict_mark_rect_frac, ConflictVariant};
 use sleepy_core::model::Course;
 
 use crate::screens::schedule::conflict::{
-    assign_lanes, cluster_y_offset_dp, fold_switch_hit_area, layout_for_with_session,
-    member_to_layer_rep, overlay_mark_order, CourseDrawItem, LaidOutCourse,
+    assign_lanes, cluster_y_offset_dp, conflict_show_badge, fold_eligible, fold_switch_hit_area,
+    hidden_layer_count, layout_for_with_session, member_to_layer_rep, overlay_mark_order,
+    CourseDrawItem, LaidOutCourse,
 };
 use crate::screens::schedule::grid::GridGeometry;
 use crate::screens::schedule::ScheduleOverrideSession;
 use crate::theme::course_color::luminance_color;
 
 use super::pages::{paint_course_card, ScheduleCardStyle, SchedulePageEnv};
+
+/// FOLD 折角默认边长回退(AppPrefs.getConflictFoldSize 未命中时, 卡
+/// CONFLICT_FOLD_SIZE_DEFAULT 同值); 本文件常量与安卓同名同值, 不是发明。
+const FOLD_FLAP_CORNER_DP: f32 = 6.0;
+/// N 徽标见方(卡 BADGE_SIZE_DP)。
+const BADGE_SIZE_DP: f32 = 14.0;
+/// 两位数徽标宽度倍率(卡 :1172)。
+const BADGE_WIDE_RATIO: f32 = 1.7;
+/// 虚线轮廓圆角/线宽/线段/内缩(卡 CARD_CORNER_DP/CARD_BORDER_DP/
+/// DASH_LEN_DP/DASH_GAP_DP + DashOutline 内缩 2dp 调用处常量)。
+const DASH_OUTLINE_CORNER_DP: f32 = 12.0;
+const DASH_OUTLINE_WIDTH_DP: f32 = 1.0;
+const DASH_LEN_DP: f32 = 4.0;
+const DASH_GAP_DP: f32 = 3.0;
+const DASH_OUTLINE_INSET_DP: f32 = 2.0;
+/// 选课气泡 Check 勾大小(卡 :1240)。
+pub const PICKER_CHECK_DP: f32 = 18.0;
+
+/// 徽标命中承载的选课弹窗数据(义务 13 接缝: main.rs 打开弹窗直用, 不必
+/// 反查聚簇; ConflictHit::course_id/course 字段对徽标无意义, 恒取簇顶课)。
+#[derive(Debug, Clone)]
+pub struct ConflictBadgeData {
+    pub cluster_key: String,
+    pub courses: Vec<Course>,
+    pub layer_rep_of: HashMap<i64, i64>,
+    pub top_rep_id: i64,
+    pub layer_count: i32,
+}
 
 /// 叠层绘制配置(偏好决议 + 会话态), route_seam 每帧装配一次
 /// (session 取 app.schedule_override_session, 其余取 AppPrefs get_conflict_*)。
@@ -42,6 +72,9 @@ pub enum ConflictHitKind {
     BackCard,
     /// 隐藏层边条标记。
     Mark,
+    /// 数量徽标(第 3 步): 命中优先于其下的卡片与标记(义务 13 命中序,
+    /// 每簇内 push 在最后, 手势层按「最后画的那个」倒序查找天然命中它)。
+    Badge,
 }
 
 /// 冲突命中矩形(ScheduleGridSnapshot::conflict_hits 元素, 第 2 步手势
@@ -50,8 +83,9 @@ pub enum ConflictHitKind {
 pub struct ConflictHit {
     pub cluster_key: String,
     pub course_id: i64,
-    /// 命中对应的课程(Card = 自身, Mark = 被隐藏的那门), 供手势层打开
-    /// 详情/浮起/选课次直用, 不必反查课表全量课程。
+    /// 命中对应的课程(Card = 自身, Mark = 被隐藏的那门, Badge = 簇顶课
+    /// 占位, 字段对徽标无实际意义), 供手势层打开详情/浮起/选课次直用,
+    /// 不必反查课表全量课程。
     pub course: Course,
     pub kind: ConflictHitKind,
     pub rect: Rect,
@@ -60,6 +94,8 @@ pub struct ConflictHit {
     /// memberToLayerRep(该课所在层的整层代表课 id, 卡 :664/:682/:928):
     /// 两层簇点击置顶时的目标 id(layerCount>=3 走轮换, 不消费本字段)。
     pub layer_rep_id: i64,
+    /// Badge 命中携带的选课弹窗数据; 其余 kind 恒 None。
+    pub badge: Option<ConflictBadgeData>,
 }
 
 /// 单列绘制上下文(字段数超过函数形参上限, 用结构体打包避免 clippy
@@ -261,6 +297,7 @@ fn paint_cluster(
     let layer_count = laid.len() as i32;
     let outer = 2.0 * ctx.env.scale;
     let mut hits = Vec::new();
+    let mut top_card_rect: Option<Rect> = None;
 
     // memberToLayerRep(卡 :664): 两层簇点击置顶的目标 id 直带进命中矩形,
     // 手势层(main.rs)不必反查聚簇。
@@ -315,7 +352,17 @@ fn paint_cluster(
                     egui::pos2(x0 + outer, y0 + outer),
                     egui::pos2(x0 + width - outer, y0 + frac.height - outer),
                 );
-                paint_conflict_card(ctx, card_rect, &l.course, color_of);
+                // fold 端态沉底(hidden=true)不渲染真卡(卡 :763-764「裸真卡尾巴
+                // 就是用户报的重叠错位」) — 视觉收敛为下方虚线轮廓, 命中区不变
+                // (仍是 Card 命中, 切换/浮起语义与可见后层卡一致)。
+                if cfg.style == "fold" && l.hidden {
+                    paint_dash_outline(ctx, card_rect, color_of(&l.course));
+                } else {
+                    paint_conflict_card(ctx, card_rect, &l.course, color_of);
+                }
+                if is_top {
+                    top_card_rect = Some(card_rect);
+                }
                 hits.push(ConflictHit {
                     cluster_key: key.to_string(),
                     course_id: l.course.id,
@@ -329,6 +376,7 @@ fn paint_cluster(
                     layer_count,
                     layer_index: l.z_rank,
                     layer_rep_id: layer_rep_id_of(l.course.id),
+                    badge: None,
                 });
             }
             CourseDrawItem::Mark {
@@ -397,8 +445,49 @@ fn paint_cluster(
                     layer_count,
                     layer_index: l.z_rank,
                     layer_rep_id: layer_rep_id_of(*hidden_course_id),
+                    badge: None,
                 });
             }
+        }
+    }
+
+    // ---- FOLD 翻面折角(卡 :900-926): 顶卡右上角裁掉一角, 颜色=课色压暗
+    // 0.28; fold_eligible 判是否可折(链组首层 >=2 或 drawList 非空)。
+    if cfg.style == "fold" && fold_eligible(laid, &cluster_courses) {
+        if let Some(top) = laid.iter().find(|l| l.z_rank == 0) {
+            if let Some(rect) = top_card_rect {
+                paint_fold_flap(ctx, rect, color_of(&top.course), cfg.fold_size);
+            }
+        }
+    }
+
+    // ---- N 徽标(卡 :981-1010): 层数>=3 且存在被盖层才显示, 命中优先于
+    // 其下一切卡片/标记(push 在本簇 hits 最后, 手势层倒序查找天然命中)。
+    let hidden_count = laid.iter().filter(|l| l.hidden).count() as i32;
+    if conflict_show_badge(layer_count, hidden_count) {
+        if let Some(top) = laid.iter().find(|l| l.z_rank == 0) {
+            let n = hidden_layer_count(layer_count);
+            let badge_rect =
+                compute_badge_rect(ctx, cluster_top_y, cfg.style == "fold", cfg.fold_size, n);
+            paint_badge(ctx, badge_rect, n);
+            let top_rep_id = layer_rep_id_of(top.course.id);
+            hits.push(ConflictHit {
+                cluster_key: key.to_string(),
+                course_id: top.course.id,
+                course: top.course.clone(),
+                kind: ConflictHitKind::Badge,
+                rect: badge_rect,
+                layer_count,
+                layer_index: 0,
+                layer_rep_id: top_rep_id,
+                badge: Some(ConflictBadgeData {
+                    cluster_key: key.to_string(),
+                    courses: cluster_courses.clone(),
+                    layer_rep_of: layer_rep_of.clone(),
+                    top_rep_id,
+                    layer_count,
+                }),
+            });
         }
     }
     hits
@@ -456,5 +545,106 @@ fn paint_hidden_mark(ctx: &ConflictColumnCtx, rect: Rect, base_argb: u32) {
         corner,
         Stroke::new(1.0 * ctx.env.scale, border),
         egui::StrokeKind::Inside,
+    );
+}
+
+/// FOLD 隐藏课虚线轮廓(卡 DashOutline, :1024-1043): 圆角矩形虚线框,
+/// 内缩 2dp, 线宽 1dp, 虚线 4dp/间隙 3dp, 不接点击(命中区在调用方的
+/// Card 分支已登记, 几何不变)。简化: 圆角处仍按直角四边拼接虚线(未
+/// 做真正圆弧分段), 小圆角半径下视觉差异很小。
+fn paint_dash_outline(ctx: &ConflictColumnCtx, card_rect: Rect, base_argb: u32) {
+    if card_rect.width() <= 0.0 || card_rect.height() <= 0.0 {
+        return;
+    }
+    let inset = DASH_OUTLINE_INSET_DP * ctx.env.scale;
+    let rect = card_rect.shrink(inset);
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let color = conflict_border_color(argb_to_color32(base_argb));
+    let stroke = Stroke::new(DASH_OUTLINE_WIDTH_DP * ctx.env.scale, color);
+    let path = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+        rect.left_top(),
+    ];
+    let shapes = egui::Shape::dashed_line(
+        &path,
+        stroke,
+        DASH_LEN_DP * ctx.env.scale,
+        DASH_GAP_DP * ctx.env.scale,
+    );
+    ctx.painter.extend(shapes);
+}
+
+/// FOLD 翻面折角(卡 :900-926 flap Path): 折痕从顶边 (w-f,0) 到右边
+/// (w,f), 内折角圆角意象用四边形近似(不做二次贝塞尔, 小圆角视觉差异
+/// 很小); 色 = 课色与黑按 0.28 混合, 锚点补偿卡自身 2dp 外边距。
+fn paint_fold_flap(ctx: &ConflictColumnCtx, top_card_rect: Rect, base_argb: u32, fold_size: f32) {
+    let f = fold_size * ctx.env.scale;
+    if f <= 0.0 {
+        return;
+    }
+    let margin = 2.0 * ctx.env.scale;
+    let origin = Pos2::new(
+        top_card_rect.right() - f - margin,
+        top_card_rect.top() + margin,
+    );
+    let c = (FOLD_FLAP_CORNER_DP * ctx.env.scale).min(f);
+    let points = vec![
+        origin + egui::vec2(0.0, 0.0),
+        origin + egui::vec2(f, f),
+        origin + egui::vec2(c, f),
+        origin + egui::vec2(0.0, f - c),
+    ];
+    let color = lerp_color32(argb_to_color32(base_argb), Color32::BLACK, 0.28);
+    ctx.painter
+        .add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+}
+
+/// N 徽标矩形(卡 :1150-1165 Modifier.align(TopEnd)+offset 直译): 右上角
+/// 贴簇容器(不是贴卡), fold 样式再向左让出折角宽度+4dp。
+fn compute_badge_rect(
+    ctx: &ConflictColumnCtx,
+    cluster_top_y: f32,
+    is_fold: bool,
+    fold_size: f32,
+    n: i32,
+) -> Rect {
+    let scale = ctx.env.scale;
+    let single = (0..=9).contains(&n);
+    let w = if single {
+        BADGE_SIZE_DP * scale
+    } else {
+        BADGE_SIZE_DP * BADGE_WIDE_RATIO * scale
+    };
+    let h = BADGE_SIZE_DP * scale;
+    let offset_x = if is_fold {
+        -(fold_size + 4.0) * scale
+    } else {
+        -2.0 * scale
+    };
+    let right = ctx.col_x + ctx.col_w + offset_x;
+    let top = cluster_top_y + 2.0 * scale;
+    Rect::from_min_max(egui::pos2(right - w, top), egui::pos2(right, top + h))
+}
+
+/// 徽标画笔(卡 ConflictBadge, :1163-1180): 圆角 50%(胶囊/圆), 底色
+/// surface, 字色 onSurface, 字号 8sp, 文案「+N」。
+fn paint_badge(ctx: &ConflictColumnCtx, rect: Rect, n: i32) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let corner = rect.height() / 2.0;
+    ctx.painter.rect_filled(rect, corner, ctx.scheme.surface);
+    let text = format!("+{n}");
+    ctx.painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(8.0 * ctx.env.scale),
+        ctx.scheme.on_surface,
     );
 }
