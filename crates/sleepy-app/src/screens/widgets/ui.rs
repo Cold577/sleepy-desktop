@@ -24,7 +24,8 @@ use crate::screens::widgets::edit::{
     build_alias_options, build_compact_options, build_schedule_options,
     build_scroll_toggle_decision, default_swatch_click, marker_capsule_visible,
     opacity_slider_change, removable_hex, reset_appearance, swatch_click, swatch_list,
-    EditAppearancePreview, EditSection, EditState, ScrollToggleDecision,
+    wide_preview_decision, wide_preview_status_for, EditAppearancePreview, EditSection, EditState,
+    ScrollToggleDecision,
 };
 use crate::screens::widgets::gallery::{
     card_enabled, gallery_click, GalleryClickOutcome, GalleryInteraction, GalleryRow,
@@ -763,6 +764,126 @@ pub fn show_edit_page(
         .inner
 }
 
+/// WideGrid 分区绘制(WidgetEditWideGridSection.kt:93-151): 标题 + 仅无帧时的
+/// 单行状态文案 + 整宽预览卡(真实绘制走 paint_widget_form, 无帧时同尺寸区域
+/// 居中状态文案/转圈) + 仅 HORIZONTAL 时的侧位分组卡(两行单选, 行间分隔线)。
+/// 形态(纵/横)由接收器固定, 本区不提供形态切换。
+fn paint_wide_grid_section(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    state: &EditState,
+    preview: Option<&EditAppearancePreview<'_>>,
+) -> Option<EditPaintAction> {
+    let mut action = None;
+    styled_label(
+        ui,
+        "widget_wide_grid_preview",
+        TypeToken::TitleSmall,
+        scheme.on_surface,
+    );
+    ui.add_space(8.0);
+    let mode = state.wide_grid_settings.mode;
+    let has_frame = preview.is_some();
+    let all_days_empty = preview.is_some_and(|p| p.week.days.iter().all(|d| d.courses.is_empty()));
+    let status = wide_preview_status_for(has_frame, all_days_empty);
+    let decision = wide_preview_decision(status, has_frame, mode);
+    if decision.show_message {
+        styled_label(
+            ui,
+            decision
+                .message_res
+                .unwrap_or(decision.no_frame_message_res),
+            TypeToken::BodyMedium,
+            scheme.on_surface_variant,
+        );
+        ui.add_space(12.0);
+    }
+    card_frame(scheme, style).inner_margin(16.0).show(ui, |ui| {
+        let mode_label = match mode {
+            WeekGridWideMode::Vertical => "widget_wide_grid_vertical",
+            WeekGridWideMode::Horizontal => "widget_wide_grid_horizontal",
+        };
+        styled_label(ui, mode_label, TypeToken::TitleSmall, scheme.on_surface);
+        ui.add_space(8.0);
+        let inner_w = ui.available_width();
+        if inner_w <= 0.0 {
+            return;
+        }
+        let inner_h = inner_w / decision.preview_aspect;
+        let (rect, _resp) =
+            ui.allocate_exact_size(egui::vec2(inner_w, inner_h), egui::Sense::hover());
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        if let Some(prev) = preview {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .sense(egui::Sense::hover()),
+                |ui| {
+                    crate::host::float_runtime::paint_widget_form(
+                        ui,
+                        scheme,
+                        prev.prefs,
+                        prev.family,
+                        &prev.today,
+                        &prev.two_day,
+                        &prev.week,
+                        prev.resolved_today,
+                        prev.now_min,
+                        inner_w,
+                        inner_h,
+                        |c| prev.colors.get(&c.id).copied().unwrap_or(prev.neutral),
+                    );
+                },
+            );
+        } else {
+            if decision.show_spinner {
+                let spinner_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.center().x, rect.center().y - 10.0),
+                    egui::vec2(20.0, 20.0),
+                );
+                ui.put(spinner_rect, egui::Spinner::new().size(20.0));
+            }
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                crate::render::strings::resolve_string(decision.no_frame_message_res),
+                text_format(TypeToken::BodyMedium).font_id,
+                scheme.on_surface_variant,
+            );
+        }
+    });
+    if !decision.side_options.is_empty() {
+        ui.add_space(12.0);
+        card_frame(scheme, style).inner_margin(16.0).show(ui, |ui| {
+            for (index, side) in decision.side_options.iter().enumerate() {
+                if index > 0 {
+                    reminder_sub_divider(ui, scheme, style);
+                }
+                let label = match side {
+                    WeekGridWideLabelSide::Left => "widget_wide_grid_left",
+                    WeekGridWideLabelSide::Right => "widget_wide_grid_right",
+                };
+                if radio_row(
+                    ui,
+                    scheme,
+                    label,
+                    state.wide_grid_settings.label_side == *side,
+                    true,
+                ) {
+                    action = Some(EditPaintAction::WideSettings(WeekGridWideSettings {
+                        label_side: *side,
+                        ..state.wide_grid_settings
+                    }));
+                }
+            }
+        });
+    }
+    action
+}
+
 fn edit_sections(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -781,45 +902,8 @@ fn edit_sections(
         }
         match section {
             EditSection::WideGrid => {
-                styled_label(
-                    ui,
-                    "widget_edit_wide_grid",
-                    TypeToken::TitleSmall,
-                    scheme.on_surface,
-                );
-                for (mode, label) in [
-                    (WeekGridWideMode::Vertical, "widget_wide_vertical"),
-                    (WeekGridWideMode::Horizontal, "widget_wide_horizontal"),
-                ] {
-                    if radio_row(
-                        ui,
-                        scheme,
-                        label,
-                        state.wide_grid_settings.mode == mode,
-                        true,
-                    ) {
-                        action = Some(EditPaintAction::WideSettings(WeekGridWideSettings {
-                            mode,
-                            ..state.wide_grid_settings
-                        }));
-                    }
-                }
-                for (side, label) in [
-                    (WeekGridWideLabelSide::Left, "widget_wide_label_left"),
-                    (WeekGridWideLabelSide::Right, "widget_wide_label_right"),
-                ] {
-                    if radio_row(
-                        ui,
-                        scheme,
-                        label,
-                        state.wide_grid_settings.label_side == side,
-                        true,
-                    ) {
-                        action = Some(EditPaintAction::WideSettings(WeekGridWideSettings {
-                            label_side: side,
-                            ..state.wide_grid_settings
-                        }));
-                    }
+                if let Some(next) = paint_wide_grid_section(ui, scheme, style, state, preview) {
+                    action = Some(next);
                 }
             }
             EditSection::Appearance => {
@@ -833,14 +917,21 @@ fn edit_sections(
                 // 预览块(WidgetEditAppearanceSection.kt 预览块): 撑满宽, 圆角同
                 // 分组卡, 底色 #30362E, 内边距 16; 内容按逻辑尺寸 280x120 等比缩放
                 // 撑满内宽画出(本实例绑定课表+别名+正在编辑的外观), 没有数据(未绑到
-                // 任何课表)整块不画。宽网格(WeekGridVertical/WeekGridHorizontal)在
-                // rebuild_edit_preview 里从不产出 preview, 这里天然跳过, 它有自己的
-                // 预览留给下一步。egui 0.38 没有现成的"视觉不缩放仅内容缩放"的干净
+                // 任何课表)整块不画。宽网格(WeekGridVertical/WeekGridHorizontal)
+                // 有自己的整宽预览卡(EditSection::WideGrid), 这里按 family 过滤掉,
+                // 不重复画第二份。egui 0.38 没有现成的"视觉不缩放仅内容缩放"的干净
                 // 变换层 API 可以不连带吞掉点击, 这里改用直接按比例把缩放后的宽高
                 // 喂给 paint_widget_form(与悬浮小窗同一入口), 不走 280x120 画完再
                 // transform 的路线: 差异是字号/图标等绝对 dp 尺寸不会跟着整体缩放
                 // 一起变小变大, 只有布局占的宽高跟着缩放, 记档为与安卓的已知偏差。
-                if let Some(prev) = preview {
+                let wide_family = preview.is_some_and(|prev| {
+                    matches!(
+                        prev.family,
+                        crate::widgets::forms::WidgetFamily::WeekGridVertical
+                            | crate::widgets::forms::WidgetFamily::WeekGridHorizontal
+                    )
+                });
+                if let Some(prev) = preview.filter(|_| !wide_family) {
                     let avail_w = ui.available_width();
                     if avail_w > 0.0 {
                         egui::Frame::new()

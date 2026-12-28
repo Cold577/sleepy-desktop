@@ -217,12 +217,12 @@ fn dispatch(app: &mut ShellApp, id: i32, action: EditPaintAction) {
 
 /// 外观区预览数据装配(WidgetWeekDataLoader + 各族 loadDataSync 单点消费,
 /// 与悬浮小窗 paint_float_widgets 同一管线, 只是单实例、不开视口)。只在
-/// 调用方判定 preview_dirty 时跑一次, 不随每帧重读库。宽网格两种两族
-/// (WeekGridVertical/WeekGridHorizontal) 不产出 preview, 它们有自己的
-/// 预览留给下一步。
+/// 调用方判定 preview_dirty 时跑一次, 不随每帧重读库。宽网格两族
+/// (WeekGridVertical/WeekGridHorizontal) 与其余族同一条装配路径,
+/// 不再提前跳出: 画廊/悬浮小窗画宽网格读的周数据同一份, WideGrid
+/// 分区用这里产出的 preview 画真实预览(状态判定见
+/// screens::widgets::edit::wide_preview_status_for)。
 fn rebuild_edit_preview(app: &mut ShellApp, scheme: &WakeUpColorScheme, dark: bool, id: i32) {
-    use sleepy_app::widgets::forms::WidgetFamily;
-
     let Some(state) = app
         .widget_edits
         .active
@@ -240,13 +240,6 @@ fn rebuild_edit_preview(app: &mut ShellApp, scheme: &WakeUpColorScheme, dark: bo
         app.widget_edits.preview = None;
         return;
     };
-    if matches!(
-        family,
-        WidgetFamily::WeekGridVertical | WidgetFamily::WeekGridHorizontal
-    ) {
-        app.widget_edits.preview = None;
-        return;
-    }
     let Some(instance) = app
         .float_widgets
         .instances()
@@ -703,10 +696,10 @@ mod tests {
             .any(|h| h.eq_ignore_ascii_case("#112233")));
     }
 
-    /// 宽网格两族(WeekGridVertical/WeekGridHorizontal)不产出外观预览数据
-    /// (它们有自己的预览, 留到下一步), 即便实例已绑课表。
+    /// 宽网格两族(WeekGridVertical/WeekGridHorizontal)绑课表后与其余族
+    /// 同一条装配路径走到底, 产出的 family/resolved_today 对得上。
     #[test]
-    fn rebuild_edit_preview_skips_wide_grid_family() {
+    fn rebuild_edit_preview_builds_wide_grid_family() {
         let (mut app, _, id) = fixture("WeekGridVerticalWidgetProvider");
         open(&mut app, id);
         let table_id = app
@@ -724,7 +717,15 @@ mod tests {
         dispatch(&mut app, id, EditPaintAction::BindTable(Some(table_id)));
         let scheme = sleepy_app::theme::palette::light_scheme();
         rebuild_edit_preview(&mut app, &scheme, false, id);
-        assert!(app.widget_edits.preview.is_none());
+        let preview = app
+            .widget_edits
+            .preview
+            .as_ref()
+            .expect("宽网格族应产出预览");
+        assert_eq!(
+            preview.family,
+            sleepy_app::widgets::forms::WidgetFamily::WeekGridVertical
+        );
     }
 
     /// 未绑到任何课表(也没有默认课表)时"没有数据", 预览整块不画: preview

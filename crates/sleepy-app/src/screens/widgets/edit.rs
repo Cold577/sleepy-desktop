@@ -545,6 +545,19 @@ pub fn marker_capsule_visible(receiver: Option<&str>) -> bool {
 
 // ── 宽网格预览内容(WidgetEditWideGridSection.kt:93-151) ──
 
+/// 宽网格区状态判定(桌面侧简化: 同步装配, 不会落在 LOADING/STALE/
+/// UNAVAILABLE/ERROR 任一分支)。预览数据缺失(未绑定且无默认课表)
+/// 即 NoTable; 有预览但周数据全空即 Empty(仍画真实空网格); 否则 Ready。
+pub fn wide_preview_status_for(has_preview: bool, all_days_empty: bool) -> WidePreviewStatus {
+    if !has_preview {
+        WidePreviewStatus::NoTable
+    } else if all_days_empty {
+        WidePreviewStatus::Empty
+    } else {
+        WidePreviewStatus::Ready
+    }
+}
+
 /// 预览内容决策。
 #[derive(Debug, Clone, PartialEq)]
 pub struct WidePreviewDecision {
