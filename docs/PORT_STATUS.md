@@ -522,3 +522,27 @@ PR 99 与 PR 106 均改动节假日设置相关组件：`route_seam/mine_holiday
 - 教务脚本弹窗在 PR 117，本轮未并入。
 - 图标边缘未做抗锯齿处理，另有独立分支在处理，本轮未涉及。
 - Linux GTK 共存退出挂起（PR 112）只新增了诊断输出，根因尚未定位，仍待下次复现时用新增诊断抓取线程栈分析。
+
+### 2026 年 12 月 28 日本轮并入（int/wave21：PR 126、PR 125、PR 130、PR 131）
+
+本轮在新建的汇总分支 `int/wave21`（从 `origin/feat/desktop-port` 的 `0cbbf0e` 切出）上，先核实各草稿 PR 头提交哈希与任务书点名的哈希一致（全部一致），再按顺序合并，均为普通合并提交（`--no-ff`），保留原提交。四个 PR 合并时 Git 均自动完成，未产生冲突标记。
+
+| 批次 | 来源 PR | 合并提交哈希 | 说明 |
+| --- | --- | --- | --- |
+| 节假日路由补充 | PR 126（`feat/holiday-routes`，`701cda1`） | （见提交列表） | 自动合并，无冲突 |
+| 教务玻璃工具条批七 | PR 125（`feat/jw-glassbar-7`，`e3ad77a`） | （见提交列表） | 自动合并，无冲突 |
+| 教务抓取新青果脚本 zf_new | PR 130（`feat/jw-zf-new-script`，`25615bd`） | （见提交列表） | 自动合并，`jw_capture_dispatch.rs` 无冲突标记 |
+| 教务抓取学校通用 API 脚本（sues/ccibe/cppu/jlu_post） | PR 131（`feat/jw-school-api-script`，`6291c2c`） | （见提交列表） | 自动合并，与 PR 130 同改 `jw_capture_dispatch.rs`，Git 自动完成拼接 |
+
+本轮未并入：PR 129（课程提醒主程序接线）、PR 117（脚本弹窗）按任务范围不在本轮，未检查。
+
+`jw_capture_dispatch.rs` 核对：PR 130 新增 `CaptureRoute::ZfNew` 分支（`script_template_for_route` 表项）、PR 131 新增 `CaptureRoute::SchoolApi` 分支（`sues_capture::script_for` 固定脚本 + `school_api_capture::script_for` 的 `ccibe`/`cppu`/`jlu_post` 三校共用模板），两处改动互不重叠，自动合并后两条分支均完整保留；`protocols_without_desktop_script_fall_back_to_frame` 测试名单（`sustech`/`ustc`/`nuit`/`kust`/`yethan`/`whut`/`boya_pp`/`qz_app`/`bjtu`）核对后确认不含本轮新增脚本覆盖的类型（`zf_new`/`sues`/`ccibe`/`cppu`/`jlu_post`），无需改动。
+
+基线核对：截图场景总数（`golden_targets()` 生成）、基线 PNG 文件数与契约测试 `golden_targets_contract.rs` 中 `total == 226` 的断言三者均为 226（`tests/golden/baselines` 下另有 7 个 `.gitkeep` 占位文件，不计入基线图数量），三者一致，本轮未动基线。四个来源 PR 均未改动 golden 相关文件，不涉及画面变化。
+
+本轮待续、仍欠事项（照实记录，均未处理）：
+- 教务直连登录与导入链路仍未用任何真实学校账号验证过一次端到端课表导入。
+- 教务玻璃抓取条（批五/批六/批七累计）仍未接入登录页实际绘制调用点，动作簇（`action_cluster`）仍是五控件整体占位矩形，未拆分到具体控件几何。
+- 课程提醒主程序接线在 PR 129，本轮未并入，`main.rs` 中仍无任何对提醒运行时/免打扰/闹钟端口模块的调用。
+- 教务脚本弹窗在 PR 117，本轮未并入。
+- 节假日子页（维护组、编辑/新增弹窗）自己的入口按钮仍未接线，`holiday_page.rs`/`mine_holiday.rs` 模块头注记明确入口按钮接线留待后续批次。
