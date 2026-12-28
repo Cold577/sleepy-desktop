@@ -109,10 +109,5 @@ pub fn with_alpha(color: Color32, alpha: f32) -> Color32 {
 /// 拖拽置灰系数, 与 Compose 合成层叠乘语义一致)。
 pub fn multiply_alpha(color: Color32, factor: f32) -> Color32 {
     let factor = factor.clamp(0.0, 1.0);
-    Color32::from_rgba_unmultiplied(
-        color.r(),
-        color.g(),
-        color.b(),
-        (color.a() as f32 * factor).round() as u8,
-    )
+    color.gamma_multiply(factor)
 }
