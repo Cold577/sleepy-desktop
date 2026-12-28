@@ -1583,7 +1583,8 @@ enum ActiveThumb {
 /// 档位 v 的拇指中心 x(Material3 RangeSlider :283 的落点公式对位): min/max
 /// 两端分别落在轨道左边+2、右边-2; 其余档位在轨道两端各收口 8(拇指半宽),
 /// 不贴边, 按收口后的宽度线性插值再四舍五入。纯函数, 画拇指和算点击档位
-/// 共用同一套坐标, 保证画和点一致。
+/// 共用同一套坐标, 保证画和点一致。track_width 传入的是整宽减去拇指宽 4
+/// 之后的值, 右边指 left + track_width + 4。
 fn range_thumb_x(left: f32, track_width: f32, min: i32, max: i32, v: i32) -> f32 {
     let span = (max - min).max(1) as f32;
     let f = (v - min) as f32 / span;
@@ -2983,7 +2984,8 @@ mod range_thumb_x_tests {
     #[test]
     fn endpoints_land_on_track_edges() {
         let left = 20.0_f32;
-        let track_width = 300.0_f32;
+        let full_width = 300.0_f32;
+        let track_width = full_width - 4.0;
         let min = 1;
         let max = 16;
         let start_x = range_thumb_x(left, track_width, min, max, min);
@@ -2993,7 +2995,7 @@ mod range_thumb_x_tests {
             "起点档位应落在左边+2: {start_x}"
         );
         assert!(
-            (end_x - (left + track_width - 2.0)).abs() < 0.01,
+            (end_x - (left + full_width - 2.0)).abs() < 0.01,
             "终点档位应落在右边-2: {end_x}"
         );
     }
