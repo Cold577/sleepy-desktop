@@ -833,7 +833,7 @@ struct ShellApp {
     // getHolidayStyle 对位), 无对位键回退首项; 点击写穿 typed setter 并落盘。
     display_segments: HashMap<String, String>,
     general_high_refresh: bool,
-    general_undo_depth: String,
+    general_undo_state: sleepy_app::screens::mine::settings::general::UndoState,
     /// V09(M-156/I18N-07): 语言行下拉选择会话态, 跨帧记录展开/关闭阶段。
     general_language_menu: ChoiceSession,
     widget_colorless: bool,
@@ -1200,6 +1200,12 @@ impl ShellApp {
         let schedule_view_mode =
             sleepy_app::render::pages::view_mode_from_start_view(&snapshot.start_view);
         let appearance_mode = snapshot.theme_mode.clone();
+        // C11a(撤回接线): 初值取已落盘的撤回深度(GeneralSettingsScreen.kt:49
+        // `remember { AppPrefs.getUndoDepth(context) }`); 桌面无 Activity
+        // recreate, 等效安卓每次进入该 Composable 都重新取值。
+        let general_undo_state = sleepy_app::screens::mine::settings::general::UndoState::initial(
+            repo.prefs().get_undo_depth(),
+        );
         Self {
             repo,
             pipeline: sleepy_app::host::schedule_pipeline::SchedulePipeline::new(),
@@ -1233,7 +1239,7 @@ impl ShellApp {
             display_sliders: HashMap::new(),
             display_segments: HashMap::new(),
             general_high_refresh: false,
-            general_undo_depth: String::new(),
+            general_undo_state,
             general_language_menu: ChoiceSession::idle(),
             widget_colorless: false,
             widget_separator: false,
