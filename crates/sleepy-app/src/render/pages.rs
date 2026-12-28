@@ -2917,7 +2917,7 @@ pub fn render_schedule_topbar(
     // fraction>0 latch 宽度预算(退场动画期间仍占位), 点击响应则按 tb::history_capsule_interactive
     // 只看目标态, 退场途中(target=false 但 fraction 未归零)不响应。
     let history_target = has_undo || has_redo;
-    let history_anim_id = ui.id().with("schedule_history_visibility");
+    let history_anim_id = ui.scope_id().with("schedule_history_visibility");
     let history_fraction = ui
         .ctx()
         .animate_bool_with_time(history_anim_id, history_target, 0.22);
