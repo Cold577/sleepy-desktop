@@ -8,13 +8,17 @@
 use sleepy_glass::physics::{SpringDescription, SpringState};
 
 use crate::render::jw_glass::lift_scale_target;
-use crate::render::jw_glass_toolbar_motion::{
-    TOOLBAR_SPRING_DAMPING_RATIO, TOOLBAR_SPRING_STIFFNESS,
-};
 
 /// `spring(dampingRatio = .72f, stiffness = 420f)`(:234)。
 pub const LIFT_SPRING_DAMPING_RATIO: f64 = 0.72;
 pub const LIFT_SPRING_STIFFNESS: f64 = 420.0;
+
+/// `spring(dampingRatio = 0.68f, stiffness = 380f)`(:416),与
+/// `jw_glass_toolbar_motion::TOOLBAR_SPRING_*`(f32)同源同值,但这里直接用 f64
+/// 字面量构造,避免 f32 字面量到 f64 的二进制舍入误差被 `SpringDescription`
+/// (f64 内部)放大到断言容差之外(f32 的 0.68 并非可精确表示的二进制小数)。
+pub const TOOLBAR_SPRING_DAMPING_RATIO_F64: f64 = 0.68;
+pub const TOOLBAR_SPRING_STIFFNESS_F64: f64 = 380.0;
 
 /// 构造 liftScale 弹簧描述,对位 :234。
 pub fn lift_spring_description() -> SpringDescription {
@@ -26,8 +30,8 @@ pub fn lift_spring_description() -> SpringDescription {
 pub fn toolbar_spring_description() -> SpringDescription {
     SpringDescription::with_damping_ratio(
         1.0,
-        TOOLBAR_SPRING_STIFFNESS as f64,
-        TOOLBAR_SPRING_DAMPING_RATIO as f64,
+        TOOLBAR_SPRING_STIFFNESS_F64,
+        TOOLBAR_SPRING_DAMPING_RATIO_F64,
     )
     .expect("toolbar spring params must be valid")
 }
