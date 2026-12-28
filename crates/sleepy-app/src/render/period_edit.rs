@@ -24,11 +24,12 @@
 
 use egui::Color32;
 use sleepy_core::model::{PeriodTable, TimeTable};
+use sleepy_core::prefs::store::UiStyle;
 use sleepy_core::time_table::{PeriodTablePreview, PeriodValidationResult, TimeSlotRow};
 use sleepy_jw::pipeline::smart_config::SmartPeriodConfig;
 
 use crate::render::filled_text_field::{filled_text_field, FilledTextFieldOptions};
-use crate::render::manage::{show_period_preview, show_time_slot_editor};
+use crate::render::manage::{show_period_preview, show_time_slot_editor, LIQUID_CARD_CORNER_DP};
 use crate::render::strings::resolve_string;
 use crate::screens::manage::edit_table::{EditTableForm, TimeSlotEditorUiState};
 use crate::screens::manage::periods::{
@@ -48,6 +49,64 @@ fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32)
     format.color = color;
     let job = egui::text::LayoutJob::single_section(text.to_string(), format);
     ui.add(egui::Label::new(job));
+}
+
+/// 整宽图标+文案按钮(SleepyGlassActionButton 默认内容 Row: Icon + Spacer(8dp) +
+/// Text, 整体居中)。与 `render/manage.rs` 同款小工具, 各自一份(仓库既有约定,
+/// 不跨文件共享)。
+fn icon_label_button(
+    ui: &mut egui::Ui,
+    icon: &crate::render::icons::Icon,
+    icon_size: f32,
+    label: &str,
+    fill: Color32,
+    content_color: Color32,
+    corner: f32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), REGULAR_BUTTON_HEIGHT_DP),
+        egui::Sense::click(),
+    );
+    ui.painter().rect_filled(
+        rect,
+        egui::CornerRadius::same(corner as u8),
+        if response.hovered() {
+            fill.gamma_multiply(0.92)
+        } else {
+            fill
+        },
+    );
+    let mut format = text_format(TypeToken::LabelLarge);
+    format.color = content_color;
+    let galley = ui
+        .painter()
+        .layout_job(egui::text::LayoutJob::single_section(
+            label.to_owned(),
+            format,
+        ));
+    let gap = 8.0;
+    let total_w = icon_size + gap + galley.size().x;
+    let start_x = rect.center().x - total_w * 0.5;
+    let icon_rect = egui::Rect::from_min_size(
+        egui::pos2(start_x, rect.center().y - icon_size * 0.5),
+        egui::vec2(icon_size, icon_size),
+    );
+    crate::render::icons::paint_icon(ui.painter(), icon, icon_rect, content_color);
+    let text_pos = egui::pos2(
+        start_x + icon_size + gap,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(text_pos, galley, content_color);
+    response
+}
+
+/// 卡形圆角单点(名称卡/节次卡共用, PeriodTableEditScreen.kt:215/243):
+/// classic = extraLarge(28), LiquidGlass = FlClashGlassShape(26)。
+fn period_edit_card_corner(style: UiStyle) -> f32 {
+    match style {
+        UiStyle::LiquidGlass => LIQUID_CARD_CORNER_DP,
+        UiStyle::Classic => corner_radius(ShapeToken::ExtraLarge),
+    }
 }
 
 /// 页面状态(PeriodTableEditScreen.kt:106-135 remember 群)。
@@ -153,87 +212,162 @@ pub enum PeriodEditAction {
 pub fn draw_period_edit_page(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
+    style: UiStyle,
     state: &mut PeriodEditState,
 ) -> Vec<PeriodEditAction> {
     let mut actions = Vec::new();
+    let card_corner = period_edit_card_corner(style);
+    let glass = style == UiStyle::LiquidGlass;
 
+    // 页边距(SettingsLayout.pageInset=16); 页底 28(PeriodTableEditScreen.kt
+    // contentPadding bottom = padding.calculateBottomPadding() + 28.dp)。
     egui::Frame::new()
-        .inner_margin(egui::Margin::same(16))
+        .inner_margin(egui::Margin {
+            left: 16,
+            right: 16,
+            top: 16,
+            bottom: 28,
+        })
         .show(ui, |ui| {
+            // 卡片间距(SettingsLayout.cardGap=12)。
             ui.spacing_mut().item_spacing.y = 12.0;
 
-            // 名称卡(:222-234)。
-            let name_label = resolve_string("period_table_name_label");
-            ui.label(&name_label);
-            let mut name = state.form.name.clone();
-            if ui.add(egui::TextEdit::singleline(&mut name)).changed() {
-                actions.push(PeriodEditAction::NameChanged(name));
-            }
+            // 名称卡(:215-234): surfaceContainer 底, 圆角同节次卡,
+            // 内容用 filled_text_field(安卓 TextField 对位)。
+            egui::Frame::new()
+                .fill(scheme.surface_container)
+                .corner_radius(card_corner)
+                .inner_margin(egui::Margin::same(16))
+                .show(ui, |ui| {
+                    let name_label = resolve_string("period_table_name_label");
+                    let mut name = state.form.name.clone();
+                    let field = filled_text_field(
+                        ui,
+                        scheme,
+                        &mut name,
+                        FilledTextFieldOptions {
+                            label: Some(&name_label),
+                            ..Default::default()
+                        },
+                    );
+                    if field.text.changed() {
+                        actions.push(PeriodEditAction::NameChanged(name));
+                    }
+                });
 
-            ui.separator();
-
-            // 节次折叠卡(:238-285)。
-            let header_label = format!(
-                "{} · {}",
-                resolve_string("n_periods").replacen("%1$d", &state.form.rows.len().to_string(), 1),
-                if state.time_slots_expanded {
-                    resolve_string("collapse")
-                } else {
-                    resolve_string("expand")
-                }
-            );
-            if ui
-                .add(egui::Button::new(header_label).fill(Color32::TRANSPARENT))
-                .clicked()
-            {
-                actions.push(PeriodEditAction::ToggleTimeSlots);
-            }
-            if state.time_slots_expanded {
-                // period_options 传空 + selected_bind 传 None: 本页没有
-                // 「作息表」第三 Tab(2026-09-20 用户拍板), 只剩手动/自动两项。
-                // 组件内部直接写回 state.form(行/智能配置), 产出的
-                // SelectPeriodBind 动作在本页不可能出现, 原样丢弃。
-                let _ = show_time_slot_editor(
-                    ui,
-                    scheme,
-                    &mut state.form,
-                    &mut state.editor,
-                    &[],
-                    None,
-                );
-            }
+            // 节次折叠卡(:237-285): surfaceContainer 底, 头部两行
+            // (标题 headingStyle + "n 节 · 收起/展开" bodySmall), 整头可点切换。
+            egui::Frame::new()
+                .fill(scheme.surface_container)
+                .corner_radius(card_corner)
+                .inner_margin(egui::Margin {
+                    left: 16,
+                    right: 16,
+                    top: 8,
+                    bottom: if state.time_slots_expanded { 16 } else { 8 },
+                })
+                .show(ui, |ui| {
+                    let header_resp = egui::Frame::new()
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                styled_label(
+                                    ui,
+                                    &resolve_string("edit_table_time_slots"),
+                                    TypeToken::TitleSmall,
+                                    scheme.on_surface,
+                                );
+                                let subtitle = format!(
+                                    "{} · {}",
+                                    resolve_string("n_periods").replacen(
+                                        "%1$d",
+                                        &state.form.rows.len().to_string(),
+                                        1
+                                    ),
+                                    if state.time_slots_expanded {
+                                        resolve_string("collapse")
+                                    } else {
+                                        resolve_string("expand")
+                                    }
+                                );
+                                styled_label(
+                                    ui,
+                                    &subtitle,
+                                    TypeToken::BodySmall,
+                                    scheme.on_surface_variant,
+                                );
+                            });
+                        })
+                        .response;
+                    let header = ui.interact(
+                        header_resp.rect,
+                        ui.scope_id().with("period_edit_time_slots_header"),
+                        egui::Sense::click(),
+                    );
+                    if header.clicked() {
+                        actions.push(PeriodEditAction::ToggleTimeSlots);
+                    }
+                    if state.time_slots_expanded {
+                        ui.add_space(8.0);
+                        // period_options 传空 + selected_bind 传 None: 本页没有
+                        // 「作息表」第三 Tab(2026-09-20 用户拍板), 只剩手动/自动两项。
+                        // 组件内部直接写回 state.form(行/智能配置), 产出的
+                        // SelectPeriodBind 动作在本页不可能出现, 原样丢弃。
+                        let _ = show_time_slot_editor(
+                            ui,
+                            scheme,
+                            &mut state.form,
+                            &mut state.editor,
+                            &[],
+                            None,
+                        );
+                    }
+                });
 
             if let Some(msg) = &state.error {
                 ui.colored_label(scheme.error, msg.clone());
             }
 
-            ui.separator();
-
-            // 保存(:299-328): 安卓此按钮文案复用 edit_table_save, 桌面同口径。
-            if ui
-                .add(
-                    egui::Button::new(resolve_string("edit_table_save"))
-                        .fill(scheme.primary)
-                        .corner_radius(corner_radius(ShapeToken::Large))
-                        .min_size(egui::vec2(ui.available_width(), REGULAR_BUTTON_HEIGHT_DP)),
-                )
-                .clicked()
+            // 保存(:299-328): 带对勾图标, 安卓文案复用 edit_table_save。
+            let check_icon = if glass {
+                &crate::render::icons::CHECK_ROUNDED
+            } else {
+                &crate::render::icons::CHECK_OUTLINED
+            };
+            if icon_label_button(
+                ui,
+                check_icon,
+                18.0,
+                &resolve_string("edit_table_save"),
+                scheme.primary,
+                scheme.on_primary,
+                corner_radius(ShapeToken::Large),
+            )
+            .clicked()
             {
                 actions.push(PeriodEditAction::RequestSave);
             }
 
-            // 删除(:341-349, 新建未保存不显示)。
-            if !state.unsaved_new
-                && ui
-                    .add(
-                        egui::Button::new(resolve_string("period_table_delete_confirm"))
-                            .fill(scheme.error_container)
-                            .corner_radius(corner_radius(ShapeToken::Large))
-                            .min_size(egui::vec2(ui.available_width(), REGULAR_BUTTON_HEIGHT_DP)),
-                    )
-                    .clicked()
-            {
-                actions.push(PeriodEditAction::RequestDelete);
+            // 删除(:341-349, 新建未保存不显示): 带垃圾桶图标,
+            // errorContainer 底、onErrorContainer 字/图标。
+            if !state.unsaved_new {
+                let delete_icon = if glass {
+                    &crate::render::icons::DELETE_ROUNDED
+                } else {
+                    &crate::render::icons::DELETE_OUTLINED
+                };
+                if icon_label_button(
+                    ui,
+                    delete_icon,
+                    18.0,
+                    &resolve_string("period_table_delete_confirm"),
+                    scheme.error_container,
+                    scheme.on_error_container,
+                    corner_radius(ShapeToken::Large),
+                )
+                .clicked()
+                {
+                    actions.push(PeriodEditAction::RequestDelete);
+                }
             }
         });
 

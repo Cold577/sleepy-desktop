@@ -4699,7 +4699,7 @@ impl ShellApp {
                 Subpage::CustomThemeEditor => {
                     route_seam::custom_theme_editor::paint(self, ui, scheme)
                 }
-                Subpage::PeriodEdit => route_seam::period_edit::paint(self, ui, scheme),
+                Subpage::PeriodEdit => route_seam::period_edit::paint(self, ui, scheme, ui_style),
                 Subpage::HeaderSettings => route_seam::header_settings::paint(self, ui, scheme),
                 Subpage::WidgetSettings => route_seam::widget_settings::paint(self, ui, scheme),
                 Subpage::TableHoliday(table_id) => {

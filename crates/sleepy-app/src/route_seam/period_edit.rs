@@ -21,10 +21,16 @@ use sleepy_app::render::period_edit::{
 };
 use sleepy_app::render::strings::{resolve_string, resolve_string_locale};
 use sleepy_app::theme::palette::WakeUpColorScheme;
+use sleepy_core::prefs::store::UiStyle;
 
 use super::dialog_shell::{content_width, frame};
 
-pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+pub(crate) fn paint(
+    app: &mut ShellApp,
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    ui_style: UiStyle,
+) {
     let lang = app.repo.prefs().get_language();
     let mut request_save = false;
     let mut request_delete = false;
@@ -37,7 +43,7 @@ pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorS
             ui.label(resolve_string_locale("edit_table_not_found", &lang));
             return;
         };
-        let actions = draw_period_edit_page(ui, scheme, state);
+        let actions = draw_period_edit_page(ui, scheme, ui_style, state);
         for action in actions {
             match action {
                 PeriodEditAction::NameChanged(name) => state.form.name = name,
