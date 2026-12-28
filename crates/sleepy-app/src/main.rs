@@ -2731,7 +2731,8 @@ impl ShellApp {
             // SleepyNavHost.kt:286-298 onSaved 续: 再切回首页 tab(今日页
             // 优先开则今日页, 否则课表页); 只按返回键(A::Back)不切。
             // 基线删除课程(AddCourseScreen.kt:962-971)也走 onSaved, 同样切。
-            self.host.session_mut().select(self.host.session().home());
+            let home = self.host.session().home();
+            self.host.session_mut().select(home);
         }
     }
 
