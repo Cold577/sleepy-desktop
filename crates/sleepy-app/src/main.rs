@@ -674,8 +674,7 @@ enum Subpage {
     /// B00 预埋位: 自定义主题编辑器整页, 真实实现与接线归 C09e, 当前无入口可达。
     #[allow(dead_code)]
     CustomThemeEditor,
-    /// B00 预埋位: 作息表编辑整页, 真实实现与接线归 C09g, 当前无入口可达。
-    #[allow(dead_code)]
+    /// 作息表编辑整页(C09g 接线完): 入口见「我的→作息表」列表编辑/新建按钮。
     PeriodEdit,
     /// B00 预埋位: 节次表头设置整页, 真实实现与接线归 C09h, 当前无入口可达。
     #[allow(dead_code)]
@@ -1021,6 +1020,9 @@ struct ShellApp {
     edit_prev_default: Option<i64>,
     /// pendingBind(:139-141): 初值=现绑定; 第三 Tab 改选时更新。
     edit_pending_bind: Option<i64>,
+    /// C09g: 作息表编辑页会话态(remember(periodTable.id) 对位), 进页重建;
+    /// None = 当前不在 PeriodEdit 子页或数据异常(表找不到)。
+    period_edit: Option<sleepy_app::render::period_edit::PeriodEditState>,
     /// TimeSlotEditor 会话态(remember(table.id) :186-197): 模式/数字缓冲/
     /// displayRows 存储位/拒收态, 进入编辑页重建。
     edit_editor_state: sleepy_app::screens::manage::edit_table::TimeSlotEditorUiState,
@@ -1334,6 +1336,7 @@ impl ShellApp {
             edit_pending_new: None,
             edit_prev_default: None,
             edit_pending_bind: None,
+            period_edit: None,
             edit_editor_state: Default::default(),
             edit_toast: None,
             schedule_override_session: Default::default(),
@@ -3124,6 +3127,8 @@ impl ShellApp {
         }
         if self.subpages.last() == Some(&Subpage::EditTable) {
             self.handle_edit_table_back();
+        } else if self.subpages.last() == Some(&Subpage::PeriodEdit) {
+            self.handle_period_edit_back();
         } else {
             self.subpages.pop();
             if self.subpages.is_empty() {
@@ -3165,6 +3170,71 @@ impl ShellApp {
             self.schedule_week = self.pipeline.selected_week();
             self.schedule_max_week = self.pipeline.display_max_week();
         }
+    }
+
+    /// C09g 入口 1(PeriodTablesScreen.kt 编辑图标 → `PeriodTableEditScreen`
+    /// `periodTableId` 参数): 表不存在时不进页, 交列表自身保持原状(管理页
+    /// 保证按钮只对已存在行可点, 这里再兜底一次不崩溃)。
+    fn open_period_edit(&mut self, id: i64) {
+        let Some(table) = self.repo.get_period(id) else {
+            return;
+        };
+        let rows = sleepy_core::time_table::parse_time_slot_rows(&table.time_json);
+        self.period_edit = Some(sleepy_app::render::period_edit::PeriodEditState::new(
+            table, rows, false,
+        ));
+        self.push_subpage(Subpage::PeriodEdit);
+    }
+
+    /// C09g 入口 2(PeriodTablesScreen.kt 新建按钮 → `newPeriodEditorCreation`
+    /// 落库后直接进编辑页, isNewUnsaved=true): 名字按
+    /// `insert_period_table_with_unique_name` 全局唯一顺延, 草稿内容取自
+    /// `new_period_editor_draft`。
+    fn create_period_table_and_edit(&mut self) {
+        let draft = sleepy_app::screens::manage::periods::new_period_editor_draft();
+        let new_id = self.repo.insert_period_table_with_unique_name(
+            &draft.name,
+            &draft.name,
+            &draft.time_json,
+            draft.nodes_per_day,
+            &draft.smart_config_json,
+        );
+        self.reload_data();
+        let Some(table) = self.repo.get_period(new_id) else {
+            return;
+        };
+        let rows = sleepy_core::time_table::parse_time_slot_rows(&table.time_json);
+        self.period_edit = Some(sleepy_app::render::period_edit::PeriodEditState::new(
+            table, rows, true,
+        ));
+        self.push_subpage(Subpage::PeriodEdit);
+    }
+
+    /// handlePeriodBack(PeriodTableEditScreen.kt:156-165) 对位: saving 中不
+    /// 动作; 本批未接 onDiscardPending(没有独立于子页栈的会话清理回调), 走
+    /// `period_back_decision(unsaved_new, false)` 简化分支 —— 未保存新表先
+    /// `only_if_unbound=true` 删, 已保存表直接出栈。
+    fn handle_period_edit_back(&mut self) {
+        let Some(state) = self.period_edit.as_ref() else {
+            self.close_subpage();
+            return;
+        };
+        if state.saving {
+            return;
+        }
+        let id = state.table.id;
+        let unsaved_new = state.unsaved_new;
+        let decision =
+            sleepy_app::screens::manage::periods::period_back_decision(unsaved_new, false);
+        if decision.discard_unsaved {
+            let today = self.data_now().date();
+            let _ = self
+                .repo
+                .delete_period_table(id, decision.only_if_unbound, today);
+        }
+        self.period_edit = None;
+        self.close_subpage();
+        self.reload_data();
     }
 
     /// editorBaselineConfigJson(:213-215): resolve 后配置的 JSON 编码;
@@ -4325,14 +4395,26 @@ impl ShellApp {
                     // (EditTableScreen.kt:222-227 pendingNew → 丢弃)。
                     if page == Subpage::EditTable {
                         self.handle_edit_table_back();
+                    } else if page == Subpage::PeriodEdit {
+                        self.handle_period_edit_back();
                     } else {
                         self.close_subpage();
                     }
                 }
+                // C09g: 本页标题随 unsaved_new 二选一(PeriodTableEditScreen.kt
+                // :167), 其余子页仍走静态 subpage_title。
+                let title_key = if page == Subpage::PeriodEdit {
+                    match self.period_edit.as_ref() {
+                        Some(state) if state.unsaved_new => "period_tables_title",
+                        _ => "period_table_edit_title",
+                    }
+                } else {
+                    subpage_title(page)
+                };
                 styled_label(
                     ui,
                     &sleepy_app::render::strings::resolve_string_locale(
-                        subpage_title(page),
+                        title_key,
                         &self.repo.prefs().get_language(),
                     ),
                     TypeToken::TitleLarge,
@@ -6849,7 +6931,7 @@ fn subpage_title(page: Subpage) -> &'static str {
         Subpage::TableReminder => "作息表提醒",
         Subpage::Holiday => "节假日与调休",
         Subpage::CustomThemeEditor => "自定义主题",
-        Subpage::PeriodEdit => "作息表编辑",
+        Subpage::PeriodEdit => "period_table_edit_title",
         Subpage::HeaderSettings => "节次表头设置",
         Subpage::WidgetSettings => "小组件设置",
         Subpage::TableHoliday(_) => "节假日与调休",
@@ -8055,7 +8137,7 @@ mod host_tables_wiring {
     use super::*;
     use chrono::{NaiveDate, NaiveDateTime};
     use sleepy_core::migration::database::{CourseDao, SqliteDaos};
-    use sleepy_core::model::{Course, TimeTable};
+    use sleepy_core::model::{Course, PeriodTable, TimeTable};
 
     fn now() -> NaiveDateTime {
         NaiveDate::from_ymd_opt(2026, 9, 21)
@@ -8860,6 +8942,104 @@ mod host_tables_wiring {
         assert_eq!(app.edit_form.max_week_text, "20");
         assert!(!app.edit_form.rows.is_empty(), "作息行从 timeJson 播种");
         assert_eq!(app.subpages.last().copied(), Some(Subpage::EditTable));
+    }
+
+    /// C09g: PeriodsPageAction::Edit(id) → open_period_edit 读出正确的表
+    /// (同等入口: paint_subpage 的 PeriodEdit 分支与列表按钮最终都调这个
+    /// 方法, 直接调用等价于点编辑按钮)。
+    #[test]
+    fn period_edit_open_loads_correct_table() {
+        let (mut app, _a, _b) = two_table_app();
+        let period_id = app.repo.insert_period_table_stamped(PeriodTable {
+            name: "乙作息".to_owned(),
+            nodes_per_day: 8,
+            time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+            ..PeriodTable::default()
+        });
+
+        app.open_period_edit(period_id);
+
+        let state = app.period_edit.as_ref().expect("应进入编辑态");
+        assert_eq!(state.table.id, period_id);
+        assert_eq!(state.name, "乙作息");
+        assert!(!state.unsaved_new);
+        assert_eq!(app.subpages.last().copied(), Some(Subpage::PeriodEdit));
+    }
+
+    /// C09g: 表不存在时 open_period_edit 不崩溃、不入栈(PeriodTableEditScreen
+    /// .kt:87-112 同口径, 桌面在管理页按钮侧已保证只对存在行可点, 这里兜底)。
+    #[test]
+    fn period_edit_open_missing_table_does_not_push_subpage() {
+        let (mut app, _a, _b) = two_table_app();
+        let missing_id = 999_999;
+        assert!(app.repo.get_period(missing_id).is_none());
+
+        app.open_period_edit(missing_id);
+
+        assert!(app.period_edit.is_none());
+        assert!(app.subpages.is_empty());
+    }
+
+    /// C09g: CreateNew 落一行(repo 真实新增), 未保存返回(按钮路径)后该行消失。
+    #[test]
+    fn period_edit_create_new_inserts_row_and_back_removes_it() {
+        let (mut app, _a, _b) = two_table_app();
+        let before = app.repo.get_all_period_tables().len();
+
+        app.create_period_table_and_edit();
+        let state = app.period_edit.as_ref().expect("新建应直接进编辑页");
+        assert!(state.unsaved_new);
+        let new_id = state.table.id;
+        assert_eq!(app.repo.get_all_period_tables().len(), before + 1);
+        assert_eq!(app.subpages.last().copied(), Some(Subpage::PeriodEdit));
+
+        app.handle_period_edit_back();
+
+        assert!(app.period_edit.is_none());
+        assert!(
+            app.repo.get_period(new_id).is_none(),
+            "未保存新表返回应被丢弃"
+        );
+        assert_eq!(app.repo.get_all_period_tables().len(), before);
+        assert!(app.subpages.is_empty());
+    }
+
+    /// C09g: 编辑既有表返回(未改动)不应触发删除。
+    #[test]
+    fn period_edit_back_on_existing_table_does_not_delete() {
+        let (mut app, _a, _b) = two_table_app();
+        let period_id = app.repo.insert_period_table_stamped(PeriodTable {
+            name: "丙作息".to_owned(),
+            ..PeriodTable::default()
+        });
+        app.open_period_edit(period_id);
+
+        app.handle_period_edit_back();
+
+        assert!(app.period_edit.is_none());
+        assert!(
+            app.repo.get_period(period_id).is_some(),
+            "已保存表返回不应被删"
+        );
+        assert!(app.subpages.is_empty());
+    }
+
+    /// C09g: Esc(handle_subpage_esc)与返回按钮(handle_period_edit_back)走同一
+    /// 决策函数, 对未保存新表的处理结果应一致 —— 都丢弃该行并出栈。
+    #[test]
+    fn period_edit_esc_matches_back_button_result() {
+        let (mut app, _a, _b) = two_table_app();
+        let before = app.repo.get_all_period_tables().len();
+        app.create_period_table_and_edit();
+        let new_id = app.period_edit.as_ref().unwrap().table.id;
+
+        let consumed = app.handle_subpage_esc();
+
+        assert!(consumed, "PeriodEdit 子页应由 handle_subpage_esc 消费");
+        assert!(app.period_edit.is_none());
+        assert!(app.repo.get_period(new_id).is_none());
+        assert_eq!(app.repo.get_all_period_tables().len(), before);
+        assert!(app.subpages.is_empty());
     }
 }
 
