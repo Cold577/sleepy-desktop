@@ -17,6 +17,15 @@ use crate::course::Course;
 use super::common as c;
 use super::kingosoft::week_int_list_to_week_bean_list;
 
+/// `JwCfNewFetchJs.kt` `CF_NEW_FETCH_JS`(Kotlin 三引号原文, 逐字节移植,
+/// 夹具锁)。`TYPE_CF_NEW` 分支 `onCapturePage` 直接
+/// `evaluateFetchWithTimeout(wv, CF_NEW_FETCH_JS)`, 不含会话态参数。
+/// 周次来自页面课表 frame 的 `#zc` 下拉选项逐一并行请求 — 安卓侧注释明确
+/// "不使用固定 22 周或空 zc 作为完整性依据", 本常量原样保留该动态取周行为,
+/// 不得编造成固定 1..22 周。
+pub const FETCH_JS: &str =
+    include_str!("../../../../tests/fixtures/android/jw/fixtures/cf_new_fetch.js");
+
 // ─── JwCfNewHtmlParser ──────────────────────────────────
 
 fn html_tips(source: &str) -> Vec<String> {
