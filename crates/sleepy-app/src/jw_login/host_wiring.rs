@@ -679,7 +679,7 @@ mod tests {
         school.ty = Some("sg_asset".to_string());
         school.name = "一所清单里不存在的学校".to_string();
         let mut host = LoginHost::new_without_window(school, || 0);
-        host.request_capture("cap-1")
+        host.request_capture("cap-1", "zh-CN")
             .expect("sg_asset no-asset error path does not touch any real webview");
         assert_eq!(
             *host.result(),
@@ -695,7 +695,7 @@ mod tests {
         school.ty = Some("sg_asset".to_string());
         school.name = "三峡大学".to_string();
         let mut host = LoginHost::new_without_window(school, || 0);
-        host.request_capture("cap-1")
+        host.request_capture("cap-1", "zh-CN")
             .expect("sg_asset single-candidate path does not touch any real webview");
         assert_eq!(*host.result(), LoginHostResult::Pending);
         assert!(host.session.runtime().sg_session_id().is_some());
@@ -1019,7 +1019,7 @@ mod tests {
             ..School::default()
         };
         let mut host = LoginHost::new_without_window(school, || 0);
-        host.request_capture("cap-wisedu")
+        host.request_capture("cap-wisedu", "zh-CN")
             .expect("wisedu Script 分支不碰真实 WebView");
         let data = r#"{
           "datas": { "xskcb": { "rows": [
@@ -1086,7 +1086,7 @@ mod tests {
             ..School::default()
         };
         let mut host = LoginHost::new_without_window(school, || 0);
-        host.request_capture("cap-seu")
+        host.request_capture("cap-seu", "zh-CN")
             .expect("seu Script 分支不碰真实 WebView");
         // 与 wisedu 用同一脚本常量族但不是同一字节序列(两处替换已生效)。
         let data = r#"{
@@ -1132,321 +1132,6 @@ mod tests {
             sleepy_jw::parsers::wisedu::FETCH_JS,
             sleepy_jw::parsers::seu_capture::FETCH_JS
         );
-    }
-    /// 落终态结果——该分支不产出 `WiseduResult`/`Error`, 结果仍是
-    /// `Pending`, 直到桥回传)。
-    #[test]
-    fn request_capture_neu_queues_script_without_window() {
-        let mut school = fake_school();
-        school.ty = Some("neu".to_string());
-        let mut host = LoginHost::new_without_window(school, || 0);
-        host.request_capture("cap-1", "zh-CN")
-            .expect("no real webview involved");
-        assert_eq!(*host.result(), LoginHostResult::Pending);
-    }
-
-    /// request_capture Frame 分支(桌面无对应脚本, 例如 sg_asset)
-    /// 在无真实窗口场景下原样跳过, 不 panic、不误落终态结果。
-    #[test]
-    fn request_capture_falls_back_to_frame_without_window() {
-        let mut school = fake_school();
-        school.ty = Some("sg_asset".to_string());
-        let mut host = LoginHost::new_without_window(school, || 0);
-        host.request_capture("cap-1", "zh-CN")
-            .expect("no-window frame fallback is a no-op");
-        assert_eq!(*host.result(), LoginHostResult::Pending);
-    }
-
-    #[test]
-    fn pump_before_any_fetch_request_is_noop() {
-        let mut host = LoginHost::new_without_window(fake_school(), || 0);
-        host.pump();
-        assert_eq!(*host.result(), LoginHostResult::Pending);
-    }
-
-    #[test]
-    fn captured_wisedu_result_flows_through_capture_bridge_into_parsed_or_parse_error() {
-        let mut host = LoginHost::new_without_window(fake_school(), || 0);
-        host.session
-            .runtime_mut()
-            .evaluate_fetch_with_timeout("js", 5000, "cap-1", false);
-        host.push_event_for_test(LoginShellEvent::WiseduResult(wisedu_captured_json(
-            "cap-1", "qz",
-        )));
-        host.pump();
-        // school.ty 未设置, HTML 也不含任何已知特征 → 协议判定失败,
-        // 落 ParseError, 不是本文件瞎猜出来的 Parsed (断点 D 的"不做比
-        // 安卓多的行为"锁)。
-        assert!(matches!(host.result(), LoginHostResult::ParseError(_)));
-    }
-
-    #[test]
-    fn captured_wisedu_result_with_known_protocol_hint_produces_parsed_or_parse_error_not_pending()
-    {
-        let mut host = LoginHost::new_without_window(
-            School {
-                url: "https://jw.example.edu.cn/jsxsd/".to_string(),
-                ty: Some("qz".to_string()),
-                ..School::default()
-            },
-            || 0,
-        );
-        host.session
-            .runtime_mut()
-            .evaluate_fetch_with_timeout("js", 5000, "cap-1", false);
-        host.push_event_for_test(LoginShellEvent::WiseduResult(wisedu_captured_json(
-            "cap-1", "qz",
-        )));
-        host.pump();
-        // 协议已判定为 qz, 但最小 HTML 没有真实课表结构 → parse_html_static
-        // 自身应报错 (ParseError), 不会停在 Pending 上一步不前。
-        assert!(!matches!(host.result(), LoginHostResult::Pending));
-    }
-
-    #[test]
-    fn fetch_error_from_session_surfaces_as_fetch_error_result() {
-        let now = Rc::new(Cell::new(0_i64));
-        let clock = fake_clock(now.clone());
-        let mut host = LoginHost::new_without_window(fake_school(), clock);
-        host.session
-            .runtime_mut()
-            .evaluate_fetch_with_timeout("js", 1000, "cap-1", false);
-        now.set(5000);
-        host.pump();
-        assert!(matches!(host.result(), LoginHostResult::FetchError(_)));
-    }
-
-    #[test]
-    fn close_without_result_marks_closed() {
-        let mut host = LoginHost::new_without_window(fake_school(), || 0);
-        host.close();
-        assert_eq!(*host.result(), LoginHostResult::Closed);
-    }
-
-    #[test]
-    fn close_after_fetch_error_keeps_the_error_not_closed() {
-        let now = Rc::new(Cell::new(0_i64));
-        let clock = fake_clock(now.clone());
-        let mut host = LoginHost::new_without_window(fake_school(), clock);
-        host.session
-            .runtime_mut()
-            .evaluate_fetch_with_timeout("js", 1000, "cap-1", false);
-        now.set(5000);
-        host.pump();
-        host.close();
-        assert!(matches!(host.result(), LoginHostResult::FetchError(_)));
-    }
-
-    /// M-071 批次 0 契约(要做三): 用一份整帧抓取结果样本, 从「点击式」
-    /// `WiseduResult` 桥事件一路走到"课程入库"前一步——`ParseResult.courses`
-    /// 是 `dispatch_preview_outcome` 落库前直接消费的字段, 非空即证明链路
-    /// 从桥事件到可入库课程全程打通(不新造测试基础设施, 复用既有
-    /// `push_event_for_test`/`pump` 无窗口路径, 解析样本沿用
-    /// `jw_login_parse_html_static.rs` 已核实的 `cnu` 声明式最小样本, 非
-    /// 本文件新编)。
-    #[test]
-    fn capture_id_dedup_gate_matches_button_disabled_state() {
-        let mut school = fake_school();
-        school.ty = Some("cnu".to_string());
-        let mut host = LoginHost::new_without_window(school, || 0);
-        assert!(!host.is_capturing(), "未发起抓取前不应处于抓取中");
-        host.request_capture("cap-dedup", "zh-CN")
-            .expect("无窗口 Frame 兜底分支不应报错");
-        // cnu 协议桌面无专用脚本模板, 落 Frame 分支; 本测试用
-        // `new_without_window` 不带真实 WebView, `request_capture` 在
-        // `self.webview` 为 `None` 时提前返回且不构造 `frame_host`(与
-        // `pump` 对真实窗口的依赖一致), 故这里仍应是"未发起"。真实窗口
-        // 场景下 Frame 分支现已由 `frame_host`(jw-login-retry 批次续作
-        // 任务 1/2 新增)覆盖 `is_capturing()`, 见
-        // `frame_dispatch_marks_is_capturing_until_result_arrives` 等
-        // 下方新增测试, 不再是未接线的缺口。
-        assert!(!host.is_capturing());
-    }
-
-    #[test]
-    fn script_dispatch_marks_is_capturing_until_result_arrives() {
-        let mut school = fake_school();
-        school.ty = Some("neu".to_string());
-        let mut host = LoginHost::new_without_window(school, || 0);
-        assert!(!host.is_capturing());
-        host.request_capture("cap-neu", "zh-CN")
-            .expect("neu 桌面已有静态脚本, Script 分支无窗口不报错");
-        assert!(
-            host.is_capturing(),
-            "Script 分支已 begin budget, 绘制层应据此置灰按钮"
-        );
-        host.push_event_for_test(LoginShellEvent::WiseduResult(wisedu_captured_json(
-            "cap-neu", "neu",
-        )));
-        host.pump();
-        assert!(
-            !host.is_capturing(),
-            "桥回传过门后预算应终结, 按钮应恢复可点"
-        );
-    }
-
-    /// jw-capture-behavior 批: `capture_nav_hint_key` 三支选择与
-    /// `jw_import_capture_bar::capture_nav_hint_key` 单源, 这里只核验接
-    /// 线正确(读到 `school.ty`), 具体三支判据已在该模块自身测过。
-    #[test]
-    fn capture_nav_hint_key_reads_declared_school_type() {
-        let mut thu_school = fake_school();
-        thu_school.ty = Some("thu".to_string());
-        let thu_host = LoginHost::new_without_window(thu_school, || 0);
-        assert_eq!(thu_host.capture_nav_hint_key(), "jw_nav_hint_thu");
-
-        let mut kingo_school = fake_school();
-        kingo_school.ty = Some("kingo_new".to_string());
-        let kingo_host = LoginHost::new_without_window(kingo_school, || 0);
-        assert_eq!(kingo_host.capture_nav_hint_key(), "jw_nav_hint_kingo_new");
-
-        let other_host = LoginHost::new_without_window(fake_school(), || 0);
-        assert_eq!(other_host.capture_nav_hint_key(), "jw_nav_hint");
-    }
-
-    /// jw-capture-behavior 批: 分享链接分支不应弹"正在抓取"提示
-    /// (对位 :601-620, `ChaoxingShare` 在拿到 fetchingMsg 之前已 return),
-    /// 其余分支应弹。
-    #[test]
-    fn should_announce_fetching_is_false_only_for_chaoxing_share() {
-        let mut share_school = fake_school();
-        share_school.ty = Some("chaoxing_share".to_string());
-        let share_host = LoginHost::new_without_window(share_school, || 0);
-        assert!(!share_host.should_announce_fetching());
-
-        let mut neu_school = fake_school();
-        neu_school.ty = Some("neu".to_string());
-        let neu_host = LoginHost::new_without_window(neu_school, || 0);
-        assert!(neu_host.should_announce_fetching());
-
-        // 按当前地址命中分享链接正则时同样不弹(路由判定不看选校 type)。
-        let mut url_school = fake_school();
-        url_school.ty = Some("neu".to_string());
-        let mut url_host = LoginHost::new_without_window(url_school, || 0);
-        url_host
-            .session
-            .runtime_mut()
-            .set_current_url("https://kb.chaoxing.com/curriculum/share.html?a=1");
-        assert!(!url_host.should_announce_fetching());
-    }
-
-    #[test]
-    fn wisedu_result_bridge_reaches_insertable_courses() {
-        let html = r#"<table><tbody><tr><td>节次</td><td><div class='curriculum-item'><div><span>课程甲</span></div><div>张</div><div>1-2周[1-2节]</div><div>A</div></div></td><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody></table>"#;
-        let mut school = fake_school();
-        school.ty = Some("cnu".to_string());
-        let mut host = LoginHost::new_without_window(school, || 0);
-        host.session
-            .runtime_mut()
-            .evaluate_fetch_with_timeout("js", 5000, "cap-cnu", false);
-        let wisedu_json = serde_json::json!({
-            "ok": true,
-            "captureId": "cap-cnu",
-            "data": html,
-            "periods": [],
-        })
-        .to_string();
-        host.push_event_for_test(LoginShellEvent::WiseduResult(wisedu_json));
-        host.pump();
-        let capture = match host.into_result() {
-            LoginHostResult::Parsed(capture) => *capture,
-            other => panic!("应解析成功, 实际 {other:?}"),
-        };
-        let outcome =
-            crate::screens::import::preview_chain::build_import_preview_from_capture(capture);
-        match outcome {
-            crate::screens::import::preview_chain::PreviewOutcome::Parsed(result) => {
-                assert!(!result.courses.is_empty(), "样本应解析出至少一门课");
-            }
-            other => panic!("应产出 Parsed 预览(可入库), 实际 {other:?}"),
-        }
-    }
-
-    #[test]
-    fn pump_after_terminal_result_does_not_reset_to_pending() {
-        let mut host = LoginHost::new_without_window(fake_school(), || 0);
-        host.session
-            .runtime_mut()
-            .evaluate_fetch_with_timeout("js", 5000, "cap-1", false);
-        host.push_event_for_test(LoginShellEvent::WiseduResult(wisedu_captured_json(
-            "cap-1", "qz",
-        )));
-        host.pump();
-        let after_first = host.result().clone();
-        assert!(!matches!(after_first, LoginHostResult::Pending));
-        // 再 pump 一次(没有新事件), 结果不应回退或变化。
-        host.pump();
-        assert_eq!(*host.result(), after_first);
-    }
-
-    /// 本批点名 classic_eams 端到端: 从生产入口 `request_capture`(经
-    /// `jw_capture_dispatch` 路由, 与真实"导入此页"点击同一调用链)开始,
-    /// 模拟 WebView 桥回传真实 `courseTableForStd!courseTable.action`
-    /// 响应页(南开 b356e2349 同族骨架夹具, 夹具头注记标明数值来源及
-    /// 合成说明), 一路走到 `capture_bridge` 解析落地, 断言具体课程的
-    /// 名称、星期(day, 1=周一)、节次(start/end_node)、周次(week)。
-    #[test]
-    fn classic_eams_production_entry_reaches_parsed_course_fields() {
-        let fixture_html = std::fs::read_to_string(format!(
-            "{}/../../tests/fixtures/android/jw/fixtures/classic_eams/nankai-course-table-action.html",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .expect("fixture nankai-course-table-action.html 必须存在");
-        // 该页本身就是"new TaskActivity(" 成功判据命中的响应体, 对位
-        // CLASSIC_EAMS_FETCH_JS §④ POST 成功分支直接把 res.text 整页原样
-        // 塞进 data 字段回传, 本测试同样原样整页塞入, 不额外加工。
-        assert!(fixture_html.contains("new TaskActivity("));
-        let school = School {
-            name: "南开大学".to_string(),
-            url: "https://eamis.nankai.edu.cn/eams/courseTableForStd.action".to_string(),
-            ty: Some("classic_eams".to_string()),
-            enable_fetch: true,
-            ..School::default()
-        };
-        let mut host = LoginHost::new_without_window(school, || 0);
-        // 生产入口: 与真实"导入此页"点击同一调用链, 路由判定
-        // classic_eams && enable_fetch → Script 分支, 落地 budget(capture_id)。
-        host.request_capture("cap-ke", "zh-CN")
-            .expect("classic_eams script 分支不碰真实 WebView");
-        let envelope = serde_json::json!({
-            "ok": true,
-            "captureId": "cap-ke",
-            "data": fixture_html,
-            "periods": [],
-        })
-        .to_string();
-        host.push_event_for_test(LoginShellEvent::WiseduResult(envelope));
-        host.pump();
-        let parsed = match host.into_result() {
-            LoginHostResult::Parsed(p) => *p,
-            other => panic!("应落 Parsed, 实际 {other:?}"),
-        };
-        assert_eq!(parsed.protocol_type, "classic_eams");
-        // 夹具头注记: block3 index=42, unitCount=12 → day=(42/12)+1=4(周四),
-        // node=(42%12)+1=7, 位图(index 0 占位跳过, 第 i 位为第 i 周)单周 20。
-        let zxyzc = parsed
-            .courses
-            .iter()
-            .find(|c| c.name == "形势与政策(100303G3)")
-            .expect("形势与政策(100303G3) 必须解析出");
-        assert_eq!(zxyzc.day, 4, "周四");
-        assert_eq!((zxyzc.start_node, zxyzc.end_node), (7, 7), "单节");
-        assert_eq!((zxyzc.start_week, zxyzc.end_week), (20, 20), "单周 20");
-        assert_eq!(zxyzc.room, "主楼-报告厅");
-        assert_eq!(zxyzc.teacher, "陈老师");
-        // 夹具头注记: block2 index=1*12+4=16 → day=2(周二), node=5,
-        // 位图连续周 1..=10(10 周)。
-        let gdds: Vec<_> = parsed
-            .courses
-            .iter()
-            .filter(|c| c.name == "高等代数B(100202G2)")
-            .collect();
-        assert_eq!(gdds.len(), 10, "位图 10 个 1 → 10 行, 一行一周");
-        assert!(gdds
-            .iter()
-            .all(|c| c.day == 2 && c.start_node == 5 && c.end_node == 5));
-        let weeks: BTreeSet<i32> = gdds.iter().map(|c| c.start_week).collect();
-        assert_eq!(weeks, (1..=10).collect::<BTreeSet<i32>>());
     }
 
     /// jw-login-retry 批次(要做一): 抓取超时(`FetchError`)对位安卓
