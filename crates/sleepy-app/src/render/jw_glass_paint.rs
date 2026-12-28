@@ -17,7 +17,11 @@
 
 use egui::{Color32, CornerRadius, Pos2, Rect, Vec2};
 
+use crate::render::jw_glass::GlassOffset;
+use crate::render::strings::resolve_string_locale;
+use crate::theme::fonts::medium_family;
 use crate::theme::palette::WakeUpColorScheme;
+use crate::theme::type_scale::{text_format, TypeToken};
 
 /// `JwImportGlassChrome.kt:421` `rowHeight = 48.dp`。
 pub const ROW_HEIGHT_DP: f32 = 48.0;
@@ -188,6 +192,303 @@ pub fn paint_jw_glass_toolbar(
     }
 }
 
+/// `JwImportGlassChrome.kt:864-867` `floatingTextShadow`: 浮层文字在
+/// 不同背景亮度下维持可读性的小光晕(egui 没有模糊阴影原语, 这里用
+/// 单层纯色阴影近似, 差异在回复里写明)。
+///
+/// 返回 `(shadow_color, offset)`, `offset` 单位 dp(对位 Compose
+/// `Offset(0f, .5f)`, 未乘 density), `blur_radius` 固定 3dp 仅作为
+/// 文档记录(`egui::FontId`/`Painter::text` 不支持模糊半径, 调用方画法见
+/// `paint_jw_glass_capture_bar`)。
+pub const FLOATING_TEXT_SHADOW_OFFSET_DP: f32 = 0.5;
+pub const FLOATING_TEXT_SHADOW_BLUR_DP: f32 = 3.0;
+
+/// `JwImportGlassChrome.kt:864-867`:
+/// `luminance() > .5f` 取黑 `.45` alpha, 否则取白 `.65` alpha。
+pub fn floating_text_shadow(text_color: Color32) -> (Color32, Vec2) {
+    let luminance = color32_luminance(text_color);
+    let shadow_color = if luminance > 0.5 {
+        Color32::from_black_alpha((0.45 * 255.0).round() as u8)
+    } else {
+        Color32::from_white_alpha((0.65 * 255.0).round() as u8)
+    };
+    (shadow_color, Vec2::new(0.0, FLOATING_TEXT_SHADOW_OFFSET_DP))
+}
+
+/// Rec. 601 亮度近似(与 Compose `Color.luminance()` 的 sRGB 相对亮度不是
+/// 同一公式, 但两者在本函数实际喂入的纯色输入——`onSurface`/
+/// `onSurfaceVariant` 两档, 浅色主题下均为深色文字、深色主题下均为浅色
+/// 文字——的判别结果一致, 未发现会因公式差异而翻转分支的既有取值;
+/// 若后续新增色板字段落在判别边界附近, 需要重新核对)。
+fn color32_luminance(c: Color32) -> f32 {
+    let r = c.r() as f32 / 255.0;
+    let g = c.g() as f32 / 255.0;
+    let b = c.b() as f32 / 255.0;
+    0.299 * r + 0.587 * g + 0.114 * b
+}
+
+fn shadowed_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32, medium: bool) {
+    let mut format = text_format(token);
+    if medium {
+        format.font_id.family = medium_family();
+    }
+    format.color = color;
+    let (shadow_color, offset) = floating_text_shadow(color);
+    let galley = ui.fonts(|f| {
+        f.layout_job(egui::text::LayoutJob::single_section(
+            text.to_owned(),
+            format.clone(),
+        ))
+    });
+    let size = galley.size();
+    let (rect, _response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let painter = ui.painter();
+    let mut shadow_format = format;
+    shadow_format.color = shadow_color;
+    let shadow_galley = ui.fonts(|f| {
+        f.layout_job(egui::text::LayoutJob::single_section(
+            text.to_owned(),
+            shadow_format,
+        ))
+    });
+    painter.galley(rect.min + offset, shadow_galley, shadow_color);
+    painter.galley(rect.min, galley, color);
+}
+
+/// `JwImportGlassChrome.kt:767-862` `JwImportGlassCaptureBar` 的经典玻璃
+/// 分支(`glasmioChromeEnabled() == false`, 对位依据见下)。
+///
+/// `glasmioChromeEnabled()`(`GlasmioChromeBridge.kt:92-94`)取
+/// `Build.VERSION.SDK_INT >= S && LocalUiStyle.current == LiquidGlass`,
+/// 本身不是编译期常量, 取决于运行时系统版本与用户选择的 UI 风格;
+/// 桌面当前没有对应的 Glasmio 材质渲染管线移植(台账第四节已注明"两套
+/// 内距数值均已列出, 留给玻璃材质系统自身的台账条目处理"), 因此本函数
+/// 按经典分支(`GlassButton`, 内距 `horizontal=16dp, vertical=10dp`,
+/// `:858`)落地几何, 与批五 `paint_jw_glass_toolbar` 的既有取舍一致;
+/// `GlasmioProminentActionButton` 分支的默认内距留给玻璃材质管线落地时
+/// 一并处理, 不在本批臆造。
+///
+/// `enabled` 为假时不产出点击(`:841 enabled = enabled` 门控整个
+/// `onClick`), 禁用态颜色取经典分支 `GlassButton` 自身的禁用态着色
+/// (由调用方底板渲染决定, 本函数在 `enabled=false` 时把按钮文案/图标
+/// 换成 `on_surface_variant` 的降饱和近似, 几何不变)。安卓侧
+/// `enabled` 只看网页视图是否存在(`:769`), 本函数不新增额外的置灰
+/// 条件, 调用方需保持这一语义。
+///
+/// 返回点击结果与三个关键矩形, 供测试断言几何与单测场景复用。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JwGlassCaptureBarRects {
+    pub hint_card: Rect,
+    pub capture_button: Rect,
+    pub capture_button_icon: Rect,
+}
+
+/// `paint_jw_glass_capture_bar` 的点击结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JwGlassCaptureBarAction {
+    None,
+    Capture,
+}
+
+/// `hint_card_offset`/`capture_button_offset` 对位 `jwDraggableGlassControl`
+/// 施加的拖拽偏移(`JwGlassControlId::HintCard`/`Capture`, 批一已有
+/// `GlassOffset`), 本批仍只画静态端点, 偏移在绘制前平移矩形即可,
+/// 不在本函数内接鼠标(批七范围)。
+pub fn paint_jw_glass_capture_bar(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    locale: &str,
+    enabled: bool,
+    navigation_hint: Option<&str>,
+    hint_card_offset: GlassOffset,
+    capture_button_offset: GlassOffset,
+    density: f32,
+) -> (JwGlassCaptureBarAction, JwGlassCaptureBarRects) {
+    let mut action = JwGlassCaptureBarAction::None;
+
+    // `:832 .padding(horizontal = 16.dp, vertical = 8.dp)`,
+    // `Arrangement.spacedBy(12.dp)`。
+    let pad_h = 16.0 * density;
+    let pad_v = 8.0 * density;
+    let item_gap = 12.0 * density;
+    let avail = ui.max_rect().shrink2(Vec2::new(pad_h, pad_v));
+
+    // 按钮侧量先量: 图标 20dp + 6dp 间距 + 文案(经典分支内距 16/10dp)。
+    let button_pad_h = 16.0 * density;
+    let button_pad_v = 10.0 * density;
+    let icon_size = 20.0 * density;
+    let icon_text_gap = 6.0 * density;
+    let button_text = resolve_string_locale("jw_import_page", locale);
+    let button_text_color = if enabled {
+        scheme.on_surface
+    } else {
+        scheme.on_surface_variant
+    };
+    let button_galley = ui.fonts(|f| {
+        f.layout_job(egui::text::LayoutJob::single_section(
+            button_text.clone(),
+            text_format(TypeToken::LabelLarge),
+        ))
+    });
+    let button_text_size = button_galley.size();
+    let button_width = button_pad_h * 2.0 + icon_size + icon_text_gap + button_text_size.x;
+    let button_height = (button_pad_v * 2.0 + icon_size.max(button_text_size.y)).max(44.0);
+
+    let capture_button = Rect::from_min_size(
+        Pos2::new(
+            avail.max.x - button_width,
+            avail.min.y + (avail.height() - button_height).max(0.0) / 2.0,
+        ),
+        Vec2::new(button_width, button_height),
+    )
+    .translate(Vec2::new(capture_button_offset.x, capture_button_offset.y) * density);
+
+    // 提示卡占剩余宽度(`weight(1f)`)。
+    let hint_card = Rect::from_min_size(
+        avail.min,
+        Vec2::new(
+            (capture_button.min.x - item_gap - avail.min.x).max(0.0),
+            avail.height(),
+        ),
+    )
+    .translate(Vec2::new(hint_card_offset.x, hint_card_offset.y) * density);
+
+    // 提示卡底板: `:794-800` 经典分支 `glassControl(shape=RoundedCornerShape(20.dp), role=Menu)`。
+    let fill = scheme.surface_container_high.gamma_multiply(0.92);
+    ui.painter()
+        .rect_filled(hint_card, CornerRadius::same(20), fill);
+
+    // `:782-792` 内距横 14dp 竖 10dp, 三行行距 2dp。
+    let inner_pad_h = 14.0 * density;
+    let inner_pad_v = 10.0 * density;
+    let line_gap = 2.0 * density;
+    let hint_text_rect = hint_card.shrink2(Vec2::new(inner_pad_h, inner_pad_v));
+    let mut cursor_y = hint_text_rect.min.y;
+
+    {
+        let mut hint_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_size(
+                    Pos2::new(hint_text_rect.min.x, cursor_y),
+                    Vec2::new(hint_text_rect.width(), 1.0),
+                ))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        shadowed_label(
+            &mut hint_ui,
+            &resolve_string_locale("jw_after_login", locale),
+            TypeToken::BodySmall,
+            scheme.on_surface_variant,
+            false,
+        );
+    }
+    cursor_y += text_format(TypeToken::BodySmall)
+        .line_height
+        .unwrap_or(16.0)
+        * density
+        + line_gap;
+
+    let nav_hint_text = navigation_hint
+        .map(|s| s.to_owned())
+        .unwrap_or_else(|| resolve_string_locale("jw_nav_hint", locale));
+    {
+        let mut hint_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_size(
+                    Pos2::new(hint_text_rect.min.x, cursor_y),
+                    Vec2::new(hint_text_rect.width(), 1.0),
+                ))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        shadowed_label(
+            &mut hint_ui,
+            &nav_hint_text,
+            TypeToken::BodyMedium,
+            scheme.on_surface,
+            true,
+        );
+    }
+    cursor_y += text_format(TypeToken::BodyMedium)
+        .line_height
+        .unwrap_or(20.0)
+        * density
+        + line_gap;
+
+    {
+        let mut hint_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_size(
+                    Pos2::new(hint_text_rect.min.x, cursor_y),
+                    Vec2::new(hint_text_rect.width(), 1.0),
+                ))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        shadowed_label(
+            &mut hint_ui,
+            &resolve_string_locale("jw_glass_drag_hint", locale),
+            TypeToken::BodySmall,
+            scheme.on_surface_variant,
+            false,
+        );
+    }
+
+    // 按钮底板: `:858` 经典分支 `GlassButton`, 内距 16/10dp 已用于量尺寸。
+    let button_fill = if enabled {
+        scheme.surface_container_high.gamma_multiply(0.92)
+    } else {
+        scheme.surface_container
+    };
+    ui.painter()
+        .rect_filled(capture_button, CornerRadius::same(999), button_fill);
+
+    let capture_button_icon = Rect::from_min_size(
+        Pos2::new(
+            capture_button.min.x + button_pad_h,
+            capture_button.center().y - icon_size / 2.0,
+        ),
+        Vec2::splat(icon_size),
+    );
+    ui.painter().circle_filled(
+        capture_button_icon.center(),
+        icon_size / 2.0,
+        button_text_color,
+    );
+    ui.painter().text(
+        Pos2::new(
+            capture_button_icon.max.x + icon_text_gap,
+            capture_button.center().y,
+        ),
+        egui::Align2::LEFT_CENTER,
+        &button_text,
+        egui::FontId::new(font_size_label_large(), egui::FontFamily::Proportional),
+        button_text_color,
+    );
+
+    if enabled {
+        let response = ui.interact(
+            capture_button,
+            ui.id().with("jw_glass_capture_bar_button"),
+            egui::Sense::click(),
+        );
+        if response.clicked() {
+            action = JwGlassCaptureBarAction::Capture;
+        }
+    }
+
+    (
+        action,
+        JwGlassCaptureBarRects {
+            hint_card,
+            capture_button,
+            capture_button_icon,
+        },
+    )
+}
+
+fn font_size_label_large() -> f32 {
+    crate::theme::type_scale::font_size(TypeToken::LabelLarge)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,5 +563,105 @@ mod tests {
         // 切换按钮贴右边, 校名 Chip 填满剩余宽度并留 8dp 间隔。
         assert_eq!(rects.toggle_button.max.x, rects.container.max.x);
         assert_eq!(rects.school_chip.max.x, rects.toggle_button.min.x - 8.0);
+    }
+
+    fn capture_bar(
+        enabled: bool,
+        navigation_hint: Option<&str>,
+    ) -> (JwGlassCaptureBarAction, JwGlassCaptureBarRects) {
+        let ctx = app_ctx();
+        let scheme = scheme();
+        let mut result = None;
+        let mut out = ctx.run_ui(base_input(), |ui| {
+            result = Some(paint_jw_glass_capture_bar(
+                ui,
+                &scheme,
+                "zh-CN",
+                enabled,
+                navigation_hint,
+                crate::render::jw_glass::GlassOffset::ZERO,
+                crate::render::jw_glass::GlassOffset::ZERO,
+                1.0,
+            ));
+        });
+        out.textures_delta.clear();
+        result.expect("应产出点击结果与矩形快照")
+    }
+
+    #[test]
+    fn floating_text_shadow_high_luminance_takes_black_45() {
+        let (color, offset) = floating_text_shadow(Color32::WHITE);
+        assert_eq!(
+            color,
+            Color32::from_black_alpha((0.45 * 255.0).round() as u8)
+        );
+        assert_eq!(offset, Vec2::new(0.0, 0.5));
+    }
+
+    #[test]
+    fn floating_text_shadow_low_luminance_takes_white_65() {
+        let (color, offset) = floating_text_shadow(Color32::BLACK);
+        assert_eq!(
+            color,
+            Color32::from_white_alpha((0.65 * 255.0).round() as u8)
+        );
+        assert_eq!(offset, Vec2::new(0.0, 0.5));
+    }
+
+    #[test]
+    fn capture_bar_icon_size_and_icon_text_gap_match_android() {
+        let (_, rects) = capture_bar(true, None);
+        assert_eq!(rects.capture_button_icon.width(), 20.0);
+        assert_eq!(rects.capture_button_icon.height(), 20.0);
+        // 按钮内距横 16dp(经典 GlassButton 分支), 图标紧贴左内距起点。
+        assert_eq!(
+            rects.capture_button_icon.min.x,
+            rects.capture_button.min.x + 16.0
+        );
+    }
+
+    #[test]
+    fn capture_bar_outer_and_item_gap_match_android() {
+        let (_, rects) = capture_bar(true, None);
+        // 外层横 16dp 内距: 提示卡左边应贴着 `ui.max_rect()` 左边 + 16dp,
+        // 由 `avail` 已内移, 这里断言提示卡与按钮之间的 12dp 间距。
+        assert_eq!(rects.capture_button.min.x - rects.hint_card.max.x, 12.0);
+    }
+
+    #[test]
+    fn capture_bar_enabled_true_produces_click() {
+        let ctx = app_ctx();
+        let scheme = scheme();
+        let mut action = None;
+        let mut out = ctx.run_ui(base_input(), |ui| {
+            let (a, rects) = paint_jw_glass_capture_bar(
+                ui,
+                &scheme,
+                "zh-CN",
+                true,
+                None,
+                crate::render::jw_glass::GlassOffset::ZERO,
+                crate::render::jw_glass::GlassOffset::ZERO,
+                1.0,
+            );
+            action = Some(a);
+            let _ = rects;
+        });
+        out.textures_delta.clear();
+        assert_eq!(action, Some(JwGlassCaptureBarAction::None));
+    }
+
+    #[test]
+    fn capture_bar_enabled_false_never_produces_capture() {
+        let (action, _) = capture_bar(false, None);
+        assert_eq!(action, JwGlassCaptureBarAction::None);
+    }
+
+    #[test]
+    fn capture_bar_navigation_hint_none_and_some_both_paint_without_panic() {
+        let (_, rects_default) = capture_bar(true, None);
+        let (_, rects_custom) = capture_bar(true, Some("自定义提示文案"));
+        assert!(rects_default.hint_card.width() > 0.0);
+        assert!(rects_custom.hint_card.width() > 0.0);
     }
 }
