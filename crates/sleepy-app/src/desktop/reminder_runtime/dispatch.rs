@@ -35,7 +35,7 @@ use sleepy_core::prefs::store::{AppPrefs, PrefsStore};
 use super::super::agenda::DailyAgenda;
 use super::super::notify::{
     agenda_suppressed, before_class_notification, daily_fire_allowed, daily_summary_notification,
-    suppress_notification, DesktopNotification, NotificationSink,
+    DesktopNotification, NotificationSink,
 };
 use super::super::reminder::AlarmExtras;
 
