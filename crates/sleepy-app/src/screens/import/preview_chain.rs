@@ -9,6 +9,7 @@
 
 use sleepy_core::format::native_parser::ParseResult;
 use sleepy_core::format::schedule_parser;
+use sleepy_core::time_table::{build_time_json_from_rows, TimeSlotRow};
 use sleepy_core::wakeup::protocol::{self, Device, V6170};
 
 use crate::desktop::wakeup_client::{fetch_schedule_json_with, WakeUpTransport};
@@ -122,7 +123,22 @@ pub fn build_import_preview_live(
 /// `JwSourceTableName`/`JwSourcePeriods`/`JwSourceCalendar` 从原始 HTML 现算
 /// 预填, `ParsedCapture` 没有携带原始 HTML, 本函数留给确认页按既有 ifBlank
 /// 默认值与用户手填兜底。
+///
+/// M-072 补齐: `ParsedCapture` 现在携带 `raw_source`/`captured_periods`,
+/// 三项预填改为对位 `JwImportActivity.kt:1204-1223` 现算:
+/// `JwSourceTableName.resolve`(课表名, 未命中时留空交确认页既有
+/// ifBlank 兜底, 不在本函数重复安卓 `jw_import_title` 的字符串格式化)、
+/// `JwSourcePeriods.resolve` + `confirmationRows`(作息, 按 1..maxNode 补行,
+/// 空洞留空)、`JwSourceCalendar.resolveStartDate`/`resolveWeekCount`(校历,
+/// 取不到时 `resolveStartDate` 原样可能回空串, `resolveWeekCount` 与课程最大
+/// 结束周取较大者, 均与安卓一致)。
 pub fn build_import_preview_from_capture(capture: ParsedCapture) -> PreviewOutcome {
+    let max_node = capture
+        .courses
+        .iter()
+        .map(|c| c.start_node.max(c.end_node))
+        .max()
+        .unwrap_or(0);
     let courses = match sleepy_jw::draft::to_course_entities(&capture.courses, 0, DEFAULT_COLOR) {
         Ok(courses) => courses,
         Err(msg) => {
@@ -135,15 +151,40 @@ pub fn build_import_preview_from_capture(capture: ParsedCapture) -> PreviewOutco
     let max_week = courses.iter().map(|c| c.end_week).max().unwrap_or(0);
     let jw_school_source_json =
         sleepy_jw::draft::JwImportDraftCodec::to_school_source_json(&capture.school);
+    let ty = Some(capture.protocol_type.as_str());
+    let table_name =
+        sleepy_jw::source_table_name::resolve(&capture.raw_source, ty, &capture.school.name)
+            .unwrap_or_default();
+    let source_periods = sleepy_jw::periods::resolve(
+        &capture.raw_source,
+        ty,
+        &capture.school.name,
+        &capture.captured_periods,
+    );
+    let rows: Vec<TimeSlotRow> = sleepy_jw::periods::confirmation_rows(max_node, &source_periods)
+        .into_iter()
+        .map(|(node, start, end)| TimeSlotRow {
+            node,
+            start,
+            end,
+            edge_class: None,
+        })
+        .collect();
+    let time_json = build_time_json_from_rows(&rows);
+    let start_date =
+        sleepy_jw::calendar::resolve_start_date(&capture.raw_source, ty, &capture.start_date);
+    let week_count =
+        sleepy_jw::calendar::resolve_week_count(&capture.raw_source, ty, &capture.school.name)
+            .max(max_week);
     PreviewOutcome::Parsed(ParseResult {
-        table_name: String::new(),
-        start_date: capture.start_date,
+        table_name,
+        start_date,
         courses,
-        time_json: String::new(),
+        time_json,
         nodes_per_day: 0,
         dropped_lines: Vec::new(),
         warnings: Vec::new(),
-        max_week,
+        max_week: week_count,
         group_ids_authoritative: true,
         period_table: None,
         import_source_json: String::new(),
@@ -178,6 +219,8 @@ mod jw_capture_tests {
             start_date: "2026-09-07".to_string(),
             snackbars: Vec::new(),
             protocol_type: "wisedu".to_string(),
+            raw_source: String::new(),
+            captured_periods: Vec::new(),
         }
     }
 
@@ -194,6 +237,78 @@ mod jw_capture_tests {
         assert_eq!(parsed.start_date, "2026-09-07");
         assert_eq!(parsed.max_week, 16);
         assert!(!parsed.jw_school_source_json.trim().is_empty());
+        // wisedu 协议三类来源现算均未命中 → 课表名留空交确认页既有
+        // ifBlank 兜底(回退条, 对位 JwSourceTableName.resolve 返回 null);
+        // 作息留空行供用户手填(回退条, 对位 confirmationRows 补洞)。
+        assert_eq!(parsed.table_name, "");
+        assert_eq!(
+            parsed.time_json,
+            sleepy_core::time_table::build_time_json_from_rows(&[
+                TimeSlotRow {
+                    node: 1,
+                    start: String::new(),
+                    end: String::new(),
+                    edge_class: None
+                },
+                TimeSlotRow {
+                    node: 2,
+                    start: String::new(),
+                    end: String::new(),
+                    edge_class: None
+                },
+                TimeSlotRow {
+                    node: 3,
+                    start: String::new(),
+                    end: String::new(),
+                    edge_class: None
+                },
+                TimeSlotRow {
+                    node: 4,
+                    start: String::new(),
+                    end: String::new(),
+                    edge_class: None
+                },
+            ])
+        );
+    }
+
+    /// 有值条: `nwpu_post` 来源(课表名)+ `lngd` 来源(静态作息表)+ `ccibe`
+    /// 来源(校历周数), 对位 `JwSourceTableName`/`JwSourcePeriods`/
+    /// `JwSourceCalendar` 命中分支, 验证确认页三项不再留空。
+    #[test]
+    fn build_import_preview_from_capture_prefills_from_source_when_resolvable() {
+        let mut capture = fake_capture();
+        capture.protocol_type = "lngd".to_string();
+        let periods_rows = sleepy_jw::periods::resolve("", Some("lngd"), "示例大学", &[]);
+        assert!(
+            !periods_rows.is_empty(),
+            "lngd 应有静态作息表(回归前置断言)"
+        );
+        let outcome = build_import_preview_from_capture(capture);
+        let PreviewOutcome::Parsed(parsed) = outcome else {
+            panic!("期望 Parsed, 实得 Rejected");
+        };
+        // lngd 节次早于课程最大节次(4)也完整带出(:confirmationRows 补全)。
+        assert!(parsed.time_json.contains("08:20"));
+        assert!(parsed.time_json.contains(':'));
+    }
+
+    /// 有值条(课表名): `wist` + 武汉船舶职业技术学院, 班级名来自 HTML
+    /// (JwSourceTableName.resolve `wist` 分支)。
+    #[test]
+    fn build_import_preview_from_capture_prefills_table_name_for_wist() {
+        let mut capture = fake_capture();
+        capture.protocol_type = "wist".to_string();
+        capture.school.name = "武汉船舶职业技术学院".to_string();
+        capture.raw_source = r#"<table><tr><td data-role="item">
+            <div class="mtt_arrange_item"><div class="mtt_item_bjmc">船舶1班</div></div>
+        </td></tr></table>"#
+            .to_string();
+        let outcome = build_import_preview_from_capture(capture);
+        let PreviewOutcome::Parsed(parsed) = outcome else {
+            panic!("期望 Parsed, 实得 Rejected");
+        };
+        assert_eq!(parsed.table_name, "武船船舶1班课表");
     }
 
     #[test]

@@ -31,6 +31,13 @@ pub struct ParsedCapture {
     pub start_date: String,
     pub snackbars: Vec<String>,
     pub protocol_type: String,
+    /// 原始捕获页面(`WiseduCapture.data` 透传), 供断点 E 落地入口现算
+    /// `JwSourceTableName`/`JwSourcePeriods`/`JwSourceCalendar` 预填用,
+    /// 本结构体此前未携带, 是确认页三项留空的根因(M-072)。
+    pub raw_source: String,
+    /// 已认证抓取到的作息(`WiseduCapture.periods` 透传); 对位安卓
+    /// `JwSourcePeriods.resolve` 的 `captured` 参数, 非空时优先于来源声明值。
+    pub captured_periods: Vec<(i32, String, String)>,
 }
 
 /// 协议判定失败, 或判定出协议后解析失败, 统一用本错误上报 (调用方据此
@@ -90,6 +97,8 @@ pub fn bridge_capture(
         start_date: capture.start_date.clone(),
         snackbars: capture.snackbars.clone(),
         protocol_type: ty,
+        raw_source: capture.data.clone(),
+        captured_periods: capture.periods.clone(),
     })
 }
 
