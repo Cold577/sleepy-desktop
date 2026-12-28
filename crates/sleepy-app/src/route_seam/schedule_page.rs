@@ -1808,7 +1808,7 @@ mod schedule_session_state_tests {
         app.detail_sheet = Some(sleepy_app::screens::today::detail::course_detail(
             &course_a,
             None,
-            &[course_a.clone()],
+            std::slice::from_ref(&course_a),
             None,
             true,
         ));
