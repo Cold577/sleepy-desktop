@@ -697,9 +697,23 @@ pub fn show_course_editor(
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ui.ctx(), |ui| {
+                // 预留高度: 该弹窗用 egui::Window(带默认标题栏), 不是自定义
+                // Frame, 口径换一套对应常量: Window 默认 window_margin 上下
+                // 2*6=12(egui 0.38.0 style/spacing.rs:118) + 标题栏按钮分配
+                // 高度取 TextStyle::Heading 字号 18pt(style/text_style.rs:240)
+                // 的通常行高, 近似 18*1.25≈22(containers/window.rs:1355
+                // heading_font_height, 与 icon_width=14 比较取较大者仍是
+                // 该近似值) + 标题栏与正文、列表与取消按钮两条默认
+                // item_spacing.y=4(style/spacing.rs:117) 共 8 + 取消按钮默认
+                // interact_size.y=20, 合计 12+22+8+20=62。
+                let scroll_limit = crate::render::scroll_limit::scroll_area_height_limit(
+                    360.0,
+                    ui.ctx().content_rect().height(),
+                    62.0,
+                );
                 egui::ScrollArea::vertical()
-                    .max_height(360.0)
-                    .min_scrolled_height(360.0)
+                    .max_height(scroll_limit)
+                    .min_scrolled_height(scroll_limit)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for c in &candidates {

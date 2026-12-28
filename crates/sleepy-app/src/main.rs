@@ -1596,12 +1596,27 @@ impl ShellApp {
                             // (scroll_area.rs:850-856) 处强制抬高到上限; 高度
                             // 本身是否滚动交给 auto_shrink[1]=true 按内容收缩
                             // (scroll_area.rs:1291 一带)。上限取安卓值与屏幕
-                            // 可用高度中较小者, 避免小窗口按钮出屏(此处对话框
-                            // 内容定长, 暂无需要再取 min)。
+                            // 可用高度中较小者, 避免小窗口按钮出屏: 用户可缩小
+                            // 窗口, 窗口变矮后若仍强撑到 520, 下方 取消/确认
+                            // 按钮行会被挤出窗口点不到, 故改用
+                            // scroll_limit::scroll_area_height_limit 折算,
+                            // 预留高度 = Frame inner_margin 上下 20+20=40
+                            // + 标题 TitleMedium 行高 24(type_scale.rs:48)
+                            // + 标题与滚动区、滚动区与按钮行两条
+                            // item_spacing.y=12 的间距共 24
+                            // + 底部 取消/测试并保存 按钮行高度, 按钮未自定义
+                            // interact_size, 取 egui 0.38.0 默认
+                            // Spacing::interact_size.y=20(style/spacing.rs:122),
+                            // 合计 40+24+24+20=108。
+                            let scroll_limit = sleepy_app::render::scroll_limit::scroll_area_height_limit(
+                                520.0,
+                                ui.ctx().content_rect().height(),
+                                108.0,
+                            );
                             egui::ScrollArea::vertical()
                                 .id_salt("webdav_settings_content")
-                                .max_height(520.0)
-                                .min_scrolled_height(520.0)
+                                .max_height(scroll_limit)
+                                .min_scrolled_height(scroll_limit)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     ui.spacing_mut().item_spacing.y = 12.0;
@@ -1932,10 +1947,21 @@ impl ShellApp {
                             // 修复轮 P3-1: 远端列表 heightIn(max=400.dp)
                             // (:383 LazyColumn), 空态文案在滚动域外。
                             if !view.rows.is_empty() {
+                                // 预留高度口径同 webdav_settings_dialog:
+                                // Frame inner_margin 上下 40 + 标题
+                                // TitleMedium 行高 24 + 标题/列表、列表/取消
+                                // 按钮两条 item_spacing.y=12 共 24 + 取消按钮
+                                // 默认 interact_size.y=20, 合计 108。
+                                let scroll_limit =
+                                    sleepy_app::render::scroll_limit::scroll_area_height_limit(
+                                        400.0,
+                                        ui.ctx().content_rect().height(),
+                                        108.0,
+                                    );
                                 egui::ScrollArea::vertical()
                                     .id_salt("webdav_remote_list")
-                                    .max_height(400.0)
-                                    .min_scrolled_height(400.0)
+                                    .max_height(scroll_limit)
+                                    .min_scrolled_height(scroll_limit)
                                     .auto_shrink([false, true])
                                     .show(ui, |ui| {
                                         for row in &view.rows {
@@ -4398,9 +4424,21 @@ impl ShellApp {
                             if let Some(err) = &self.confirm_error {
                                 styled_label(ui, err, TypeToken::BodySmall, scheme.error);
                             }
+                            // 预留高度口径同 webdav_settings_dialog(标题在
+                            // 滚动区上方更远处, 但 item_spacing.y=12 的间距
+                            // 值不因中间插了表名/日期等输入而改变): Frame
+                            // inner_margin 上下 40 + 标题 TitleMedium 行高
+                            // 24 + 两条 item_spacing.y=12 共 24 + 底部
+                            // 确认/取消 按钮行默认 interact_size.y=20,
+                            // 合计 108。
+                            let scroll_limit = sleepy_app::render::scroll_limit::scroll_area_height_limit(
+                                320.0,
+                                ui.ctx().content_rect().height(),
+                                108.0,
+                            );
                             egui::ScrollArea::vertical()
-                                .max_height(320.0)
-                                .min_scrolled_height(320.0)
+                                .max_height(scroll_limit)
+                                .min_scrolled_height(scroll_limit)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     ui.label(resolve_string("time_slot_rows"));
@@ -4831,9 +4869,23 @@ impl ShellApp {
                                     },
                                 );
                             });
+                            // 预留高度: Frame inner_margin 上下 40 + 顶部
+                            // 返回/标题+副标题/确认+全选 一行高度, 该行是
+                            // 标题 TitleMedium(24)+默认 item_spacing.y(4)+
+                            // 副标题 LabelSmall 行高(16)叠的竖排
+                            // (24+4+16=44)与按钮默认 interact_size.y(20)
+                            // 取较大者 44 + 该行与滚动区之间
+                            // item_spacing.y=12 一条, 合计 40+44+12=96;
+                            // 滚动区是该弹窗最后一个元素, 之后无按钮行。
+                            let scroll_limit =
+                                sleepy_app::render::scroll_limit::scroll_area_height_limit(
+                                    420.0,
+                                    ui.ctx().content_rect().height(),
+                                    96.0,
+                                );
                             egui::ScrollArea::vertical()
-                                .max_height(420.0)
-                                .min_scrolled_height(420.0)
+                                .max_height(scroll_limit)
+                                .min_scrolled_height(scroll_limit)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     for group in &self.selection_groups {
@@ -8023,6 +8075,52 @@ mod host_backup_wiring {
             )),
             "隐藏态再点回显示密码, events={:?}",
             out.platform_output.events
+        );
+    }
+
+    /// 本轮修复: 窗口被用户缩小到 420×480 时, scroll_limit 把滚动区上限随
+    /// 窗口收缩, 底部"测试连接并保存"按钮仍须留在窗口范围内可点
+    /// (旧实现把 min_scrolled_height 钉死在 520, 矮窗口下会把按钮挤出屏外,
+    /// 对位安卓 heightIn(max=…) 随可用高度变小的行为)。
+    #[test]
+    fn android_webdav_settings_dialog_confirm_button_stays_within_short_window() {
+        let mut app = backup_app();
+        install_webdav_mock(&mut app, vec![]);
+        let c = egui::Context::default();
+        install_fonts(&c);
+        click_backup_text(&c, &mut app, "WebDAV 备份", 0);
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let window_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(420.0, 480.0));
+        let input = egui::RawInput {
+            screen_rect: Some(window_rect),
+            ..Default::default()
+        };
+        // Area 首帧 sizing pass, 两帧热身取稳态(同
+        // android_webdav_settings_dialog_content_scroll_capped_520)。
+        let mut out = c.run_ui(input.clone(), |ui| {
+            app.paint_mine_route(ui, MineRoute::Backup, &scheme, style);
+        });
+        out.textures_delta.clear();
+        let mut out = c.run_ui(input, |ui| {
+            app.paint_mine_route(ui, MineRoute::Backup, &scheme, style);
+        });
+        out.textures_delta.clear();
+        let confirm_text = resolve_string("webdav_test_and_save");
+        let confirm_pos = out
+            .shapes
+            .iter()
+            .filter_map(|cl| match &cl.shape {
+                egui::Shape::Text(t) if t.galley.job.text == confirm_text => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .next()
+            .unwrap_or_else(|| panic!("找不到确认按钮文案 {confirm_text}"));
+        assert!(
+            window_rect.contains(confirm_pos),
+            "矮窗口(420×480)下确认按钮应留在窗口内, 实际位置 {confirm_pos:?}, 窗口 {window_rect:?}"
         );
     }
 

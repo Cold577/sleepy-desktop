@@ -27,6 +27,7 @@ pub mod peek;
 pub mod period_edit;
 pub mod return_scope;
 pub mod school_select;
+pub mod scroll_limit;
 pub mod sdf_direction;
 pub mod segmented;
 pub mod settings;
