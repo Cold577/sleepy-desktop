@@ -7,6 +7,7 @@ pub mod appearance;
 pub mod display;
 pub mod general;
 pub mod holiday;
+pub mod holiday_transfer_card;
 pub mod layout;
 pub mod reminder;
 pub mod table_reminder;
