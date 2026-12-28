@@ -5299,31 +5299,22 @@ impl ShellApp {
                             );
                             // JwImportActivity.kt:897-907 教务导入依次显示开始日期、总周数和课表名。
                             // 文件导入先显示课表名，再显示开始日期。
-                            let mut table_name_field = |ui: &mut egui::Ui| {
-                                let outlined_label = resolve_string("import_table_name");
-                                sleepy_app::render::filled_text_field::filled_text_field(
+                            use sleepy_app::render::filled_text_field::{filled_text_field, FilledTextFieldOptions};
+                            let field = |ui: &mut egui::Ui, key: &str, value: &mut String| {
+                                filled_text_field(
                                     ui,
                                     scheme,
-                                    &mut self.confirmed_table_name,
-                                    sleepy_app::render::filled_text_field::FilledTextFieldOptions {
-                                        label: Some(&outlined_label),
+                                    value,
+                                    FilledTextFieldOptions {
+                                        label: Some(&resolve_string(key)),
                                         ..Default::default()
                                     },
                                 );
                             };
                             if !is_jw_source {
-                                table_name_field(ui);
+                                field(ui, "import_table_name", &mut self.confirmed_table_name);
                             }
-                            let outlined_label = resolve_string("import_week_start");
-                            sleepy_app::render::filled_text_field::filled_text_field(
-                                ui,
-                                scheme,
-                                &mut self.confirmed_start_date,
-                                sleepy_app::render::filled_text_field::FilledTextFieldOptions {
-                                    label: Some(&outlined_label),
-                                    ..Default::default()
-                                },
-                            );
+                            field(ui, "import_week_start", &mut self.confirmed_start_date);
                             if self.jw_dated_rebase_state.is_some() {
                                 // jw-shsmu-rebase 批: 对位 :894-896——有
                                 // `datedCourseOrigin` 时起始日期输入框下方的
@@ -5336,9 +5327,8 @@ impl ShellApp {
                                 );
                             }
                             if is_jw_source {
-                                ui.label(resolve_string("edit_table_max_week"));
-                                ui.add(egui::TextEdit::singleline(&mut self.confirmed_weeks_text));
-                                table_name_field(ui);
+                                field(ui, "edit_table_max_week", &mut self.confirmed_weeks_text);
+                                field(ui, "import_table_name", &mut self.confirmed_table_name);
                             }
                             if let Some(err) = &self.confirm_error {
                                 styled_label(ui, err, TypeToken::BodySmall, scheme.error);

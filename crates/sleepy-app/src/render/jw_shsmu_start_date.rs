@@ -18,6 +18,7 @@
 
 use egui::{Align2, Area, Color32, Frame, Margin};
 
+use crate::render::filled_text_field::{filled_text_field, FilledTextFieldOptions};
 use crate::render::import::{dialog_action_buttons, DialogButton};
 use crate::render::strings::resolve_string_locale;
 use crate::theme::palette::WakeUpColorScheme;
@@ -96,28 +97,23 @@ pub fn show_jw_shsmu_start_date(
                     };
                     styled_label(ui, &field_label, TypeToken::BodySmall, label_color);
                     ui.add_space(4.0);
-                    let border_color = if *is_error {
-                        scheme.error
-                    } else {
-                        scheme.surface_container_highest
-                    };
-                    Frame::new()
-                        .stroke(egui::Stroke::new(1.0, border_color))
-                        .corner_radius(corner_radius(ShapeToken::Medium))
-                        .inner_margin(Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
-                            ui.set_width(content_width - 24.0);
-                            let mut edit = egui::TextEdit::singleline(value)
-                                .frame(egui::Frame::NONE)
-                                .hint_text("yyyy-MM-dd")
-                                .desired_width(f32::INFINITY);
-                            if *is_error {
-                                edit = edit.text_color(scheme.error);
-                            }
-                            if ui.add(edit).changed() {
-                                *is_error = false;
-                            }
-                        });
+                    let mut field_scheme = *scheme;
+                    if *is_error {
+                        field_scheme.on_surface = scheme.error;
+                    }
+                    let field = filled_text_field(
+                        ui,
+                        &field_scheme,
+                        value,
+                        FilledTextFieldOptions {
+                            hint: Some("yyyy-MM-dd"),
+                            error: *is_error,
+                            ..Default::default()
+                        },
+                    );
+                    if field.text.changed() {
+                        *is_error = false;
+                    }
                     ui.add_space(DIALOG_BUTTON_TOP_DP);
                     let cancel = resolve_string_locale("cancel", locale);
                     let confirm = resolve_string_locale("import_confirm", locale);

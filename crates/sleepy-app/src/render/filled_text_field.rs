@@ -55,6 +55,8 @@ pub struct TrailingIcon<'a> {
 pub struct FilledTextFieldOptions<'a> {
     /// 标签文案;为空则不画标签,占位逻辑退化为空框。
     pub label: Option<&'a str>,
+    /// 空值时的格式提示，标签占据输入区时暂时隐藏。
+    pub hint: Option<&'a str>,
     /// 是否可编辑;false 时不接受输入焦点(视觉与正常态一致,见模块文档)。
     pub enabled: bool,
     /// 是否按出错态着色(标签/光标描述色/supporting text 均用 error)。
@@ -77,6 +79,7 @@ impl<'a> Default for FilledTextFieldOptions<'a> {
     fn default() -> Self {
         Self {
             label: None,
+            hint: None,
             enabled: true,
             error: false,
             password: false,
@@ -205,6 +208,9 @@ pub fn filled_text_field(
             .font(text_format(TypeToken::BodyLarge).font_id)
             .text_color(scheme.on_surface)
             .interactive(options.enabled);
+        if let Some(hint) = options.hint.filter(|_| !has_label || is_floating) {
+            text_edit = text_edit.hint_text(hint);
+        }
         if options.password {
             text_edit = text_edit.password(true);
         }
