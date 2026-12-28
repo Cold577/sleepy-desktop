@@ -20,6 +20,7 @@ pub mod jw_glass_paint;
 pub mod jw_glass_toolbar_motion;
 pub mod jw_import_capture_bar;
 pub mod jw_shsmu_start_date;
+pub mod jw_update_confirm;
 pub mod manage;
 pub mod measure;
 pub mod nav;
