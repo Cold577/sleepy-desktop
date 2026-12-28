@@ -12,6 +12,7 @@ pub mod holiday_fetch_pipeline;
 pub mod holiday_network;
 pub mod holiday_reminder_adapter;
 pub mod instance_wiring;
+pub mod jw_capture_dispatch;
 pub mod jw_fetch;
 pub mod jw_fetch_runtime;
 pub mod jw_fetch_session;
