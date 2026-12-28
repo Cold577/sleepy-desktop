@@ -88,21 +88,30 @@ const BUTTON_SIZE_DP: f32 = 40.0;
 const ICON_SIZE_DP: f32 = 22.0;
 const H_PADDING_DP: f32 = 12.0;
 const ITEM_GAP_DP: f32 = 4.0;
+/// 次要动作(刷新/切换UA/切换入口)收起后, 地址区至少保留的宽度——
+/// 低于这个宽度就整体收起次要动作(功能错误#2 建议"窄窗收起次要
+/// 动作"), 保证地址区不会被挤没、也不会让按钮热区互相重叠。
+const MIN_ADDRESS_WIDTH_DP: f32 = 48.0;
 
 /// 绘制登录页顶部工具条, 返回本帧点击动作(调用方据此驱动
 /// `LoginHost`/编辑态/`sgAdapterDialog` 等既有状态机, 本函数本身不触发
 /// 任何副作用)。`rect` 为分配给工具条的整块区域(main.rs 已把高度钳到
 /// `ui.available_rect_before_wrap()` 的实际可用高度, 见该处调用点),
-/// `density` = `pixels_per_point`(dp→px 换算), `glass` 决定底板填色,
+/// `rect` 与本函数内部的全部几何常量统一用点(dp)布局——egui 已经自己
+/// 按 `pixels_per_point` 把点换算成物理像素, 这里不应再乘一次像素比,
+/// 否则高分屏下按钮/间距被放大两次, 窄窗 + 高缩放时地址区会被挤到
+/// 零宽、相邻热区还会重叠(功能错误#2); `glass` 决定底板填色,
 /// 经典/玻璃按钮两处图标来源不同(`Icons.Outlined.*`/`Icons.Rounded.*`,
 /// 对位安卓同一套经典/玻璃图标分支选择), 其余尺寸与点击几何一致——与
 /// `jw_import_capture_bar.rs` 同一惯例, 不为两套主题另造两套几何规范。
+/// 编辑网址态下(体验问题#13)以及窗口窄到放不下全部动作时, 刷新/
+/// 切换UA/切换入口三个次要动作整体收起, 把宽度还给地址/输入框, 与
+/// 安卓经典工具条 :541-581 仅在非编辑态展示这些动作一致。
 pub fn paint_jw_login_toolbar(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     locale: &str,
     rect: Rect,
-    density: f32,
     glass: bool,
     state: &mut JwLoginToolbarState<'_>,
 ) -> JwLoginToolbarAction {
@@ -121,11 +130,23 @@ pub fn paint_jw_login_toolbar(
     ui.painter()
         .rect_filled(rect, CornerRadius::same(corner as u8), fill);
 
-    let button_size = BUTTON_SIZE_DP * density;
-    let icon_size = ICON_SIZE_DP * density;
-    let h_pad = H_PADDING_DP * density;
-    let item_gap = ITEM_GAP_DP * density;
+    let button_size = BUTTON_SIZE_DP;
+    let icon_size = ICON_SIZE_DP;
+    let h_pad = H_PADDING_DP;
+    let item_gap = ITEM_GAP_DP;
     let button_y = rect.center().y - button_size / 2.0;
+
+    // 次要动作是否展示: 编辑网址态下一律隐藏(体验问题#13); 非编辑态下
+    // 按当前可用宽度算——左侧返回簇 + 右侧"编辑/提交"簇是硬性必留区,
+    // 再加上展示全部次要动作所需宽度后, 留给地址区的宽度仍 >=
+    // `MIN_ADDRESS_WIDTH_DP` 才展示, 否则整体收起(功能错误#2)。
+    let secondary_button_count = 2 + if state.show_adapter { 1 } else { 0 };
+    let back_cluster_width = h_pad + button_size + item_gap;
+    let edit_only_right_width = h_pad + button_size;
+    let secondary_right_width =
+        edit_only_right_width + secondary_button_count as f32 * (button_size + item_gap);
+    let show_secondary = !state.editing_url
+        && rect.width() - back_cluster_width - secondary_right_width >= MIN_ADDRESS_WIDTH_DP;
 
     let icon_button = |ui: &mut egui::Ui,
                        x: f32,
@@ -571,5 +592,28 @@ mod tests {
             mid_max_x - mid_min_x > 0.0,
             "窄窗口收起次要动作后地址区宽度应大于 0"
         );
+    }
+
+    /// 体验问题#13: 编辑网址时隐藏刷新/切换UA/切换入口, 宽度还给输入框。
+    #[test]
+    fn editing_url_hides_secondary_actions_and_returns_width_to_address() {
+        let ctx = app_ctx();
+        let mut draft = "https://half-typed".to_string();
+        let mut state = JwLoginToolbarState {
+            current_url: "https://jw.example.edu.cn/portal",
+            url_draft: &mut draft,
+            editing_url: true,
+            show_adapter: false,
+            desktop_ua: false,
+        };
+        // 原切换UA按钮的位置编辑态下已经不是任何控件——次要动作整体
+        // 隐藏, 不止是暂时不可点。
+        let none_action = run_once(&ctx, click_at(TOGGLE_UA_CENTER), &mut state, false);
+        assert_eq!(none_action, JwLoginToolbarAction::None);
+        // 提交按钮贴右边界(原刷新按钮的坐标, 现在是提交按钮的坐标)——
+        // 宽度已经还给地址输入框, 与安卓经典工具条仅在非编辑态展示这些
+        // 动作一致(登录页 :541-581)。
+        let action = run_once(&ctx, click_at(REFRESH_CENTER), &mut state, false);
+        assert_eq!(action, JwLoginToolbarAction::SubmitUrl);
     }
 }
