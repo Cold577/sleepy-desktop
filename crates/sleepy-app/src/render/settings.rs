@@ -31,6 +31,7 @@ use crate::screens::mine::settings::layout::{
     disabled_alpha, group_corner_dp, preference_row_height, preference_row_vertical_padding,
     section_top_pad, SettingsStyle, SECTION_GAP_DP,
 };
+use crate::screens::mine::settings::reminder::{DateRuleChoices, ReminderGatesSnapshot};
 use crate::theme::mode::alpha;
 use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
@@ -1201,34 +1202,57 @@ fn reminder_sub_divider(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, style: Se
     }
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-    let rgba = scheme.outline.to_srgba_unmultiplied();
     ui.painter().rect_filled(
         rect,
         0.0,
-        Color32::from_rgba_unmultiplied(
-            rgba[0],
-            rgba[1],
-            rgba[2],
-            (alpha::HAIRLINE * 255.0).round() as u8,
-        ),
+        crate::render::theme::with_alpha(scheme.outline, alpha::HAIRLINE),
     );
 }
 
-/// 按日期设置提醒卡(ReminderScreen.kt:1087-1190): 容器同 reminder_master_card;
-/// 标题(headingStyle≈TitleSmall 加粗)+副标题(bodySmall onSurfaceVariant)+总开关;
-/// 关→reminder_date_rules_inactive 文案; 开→分隔线+advanced 副标题+四子开关(各自
-/// 真实设置读写)+整宽 advanced 按钮(SleepyGlassActionButton 桌面对应
-/// tonal_action_button)。返回 advanced 按钮是否被点击, 供宿主导航到节假日页。
+/// ReminderToggleRow 的经典行上下各留 8 dp，玻璃样式允许点击整行。
+fn reminder_choice_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    key: &str,
+    value: &mut bool,
+) {
+    let glass = style.is_glasmio();
+    let height = if glass {
+        list_row_min_height(style, false)
+    } else {
+        SWITCH_TRACK_H_DP + 16.0
+    };
+    let row = ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_height(height);
+            ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
+            let width = (ui.available_width() - SWITCH_TRACK_W_DP - CONTROL_GAP_DP).max(0.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, height),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(width);
+                    styled_label(ui, key, TypeToken::BodyMedium, scheme.on_surface);
+                },
+            );
+            material_switch(ui, scheme, value)
+        },
+    );
+    if glass && row.response.interact(egui::Sense::click()).clicked() && !row.inner.clicked() {
+        *value = !*value;
+    }
+}
+
+/// ReminderScreen.kt 1087–1190。总开关在本帧决定下方内容。
 fn reminder_date_rules_card(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     style: SettingsStyle,
-    title: &str,
     enabled: &mut bool,
-    public_holiday: &mut bool,
-    transfer_holiday: &mut bool,
-    makeup_workday: &mut bool,
-    ordinary_weekend: &mut bool,
+    choices: &mut DateRuleChoices,
 ) -> bool {
     use crate::screens::mine::settings::reminder::date_rules_card_rows;
     let outer_w = ui.available_width();
@@ -1239,16 +1263,24 @@ fn reminder_date_rules_card(
         .inner_margin(egui::Margin::same(REMINDER_CARD_PADDING_DP))
         .show(ui, |ui| {
             ui.set_width(outer_w - 2.0 * f32::from(REMINDER_CARD_PADDING_DP));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(
-                        (ui.available_width() - SWITCH_TRACK_W_DP - CONTROL_GAP_DP).max(0.0),
-                        0.0,
-                    ),
+                ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
+                let width = (ui.available_width() - SWITCH_TRACK_W_DP - CONTROL_GAP_DP).max(0.0);
+                let text = ui.allocate_ui_with_layout(
+                    egui::vec2(width, 0.0),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
+                        ui.set_width(width);
+                        ui.set_min_height(list_row_min_height(style, false) - 8.0);
                         ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
-                        styled_bold_label(ui, title, TypeToken::TitleSmall, scheme.on_surface);
+                        let title = "reminder_date_rules_title";
+                        if style.is_glasmio() {
+                            styled_label(ui, title, TypeToken::LabelLarge, scheme.on_surface);
+                        } else {
+                            styled_bold_label(ui, title, TypeToken::TitleSmall, scheme.on_surface);
+                        }
                         styled_label(
                             ui,
                             "reminder_date_rules_subtitle",
@@ -1257,38 +1289,56 @@ fn reminder_date_rules_card(
                         );
                     },
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    material_switch(ui, scheme, enabled);
-                });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(SWITCH_TRACK_W_DP, text.response.rect.height()),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        material_switch(ui, scheme, enabled);
+                    },
+                );
             });
+            ui.add_space(4.0);
             for row in date_rules_card_rows(*enabled).into_iter().skip(1) {
                 match row.key {
                     "reminder_date_rules_inactive" => {
                         ui.add_space(4.0);
                         styled_label(ui, row.key, TypeToken::BodySmall, scheme.on_surface_variant);
+                        ui.add_space(4.0);
                     }
                     "reminder_date_rules_advanced_subtitle" => {
                         reminder_sub_divider(ui, scheme, style);
-                        ui.add_space(4.0);
-                        styled_label(ui, row.key, TypeToken::BodySmall, scheme.on_surface_variant);
+                        egui::Frame::new().inner_margin(4).show(ui, |ui| {
+                            styled_label(
+                                ui,
+                                row.key,
+                                TypeToken::BodySmall,
+                                scheme.on_surface_variant,
+                            );
+                        });
                     }
                     "reminder_date_rules_public_holiday" => {
-                        settings_toggle_row(ui, scheme, style, row.key, None, public_holiday);
+                        reminder_choice_row(ui, scheme, style, row.key, &mut choices.public_holiday)
                     }
-                    "reminder_date_rules_transfer_holiday" => {
-                        settings_toggle_row(ui, scheme, style, row.key, None, transfer_holiday);
-                    }
+                    "reminder_date_rules_transfer_holiday" => reminder_choice_row(
+                        ui,
+                        scheme,
+                        style,
+                        row.key,
+                        &mut choices.transfer_holiday,
+                    ),
                     "reminder_date_rules_makeup_workday" => {
-                        settings_toggle_row(ui, scheme, style, row.key, None, makeup_workday);
+                        reminder_choice_row(ui, scheme, style, row.key, &mut choices.makeup_workday)
                     }
-                    "reminder_date_rules_ordinary_weekend" => {
-                        settings_toggle_row(ui, scheme, style, row.key, None, ordinary_weekend);
-                    }
+                    "reminder_date_rules_ordinary_weekend" => reminder_choice_row(
+                        ui,
+                        scheme,
+                        style,
+                        row.key,
+                        &mut choices.ordinary_weekend,
+                    ),
                     "reminder_date_rules_advanced_button" => {
                         ui.add_space(4.0);
-                        if tonal_action_button(ui, scheme, row.key) {
-                            advanced_clicked = true;
-                        }
+                        advanced_clicked = tonal_action_button(ui, scheme, row.key);
                     }
                     _ => {}
                 }
@@ -1302,21 +1352,16 @@ pub fn show_reminder_page(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     style: SettingsStyle,
-    gates: &crate::screens::mine::settings::reminder::ReminderGatesSnapshot,
+    gates: &mut ReminderGatesSnapshot,
     attention: bool,
-    master: &mut bool,
-    date_rules_enabled: &mut bool,
-    date_rules_public_holiday: &mut bool,
-    date_rules_transfer_holiday: &mut bool,
-    date_rules_makeup_workday: &mut bool,
-    date_rules_ordinary_weekend: &mut bool,
+    choices: &mut DateRuleChoices,
 ) -> Option<&'static str> {
     use crate::screens::mine::settings::reminder::{reminder_page_rows, ReminderPageRowKind};
     let mut clicked_key = None;
     for row in reminder_page_rows(gates, attention) {
         match row.kind {
             ReminderPageRowKind::MasterCard => {
-                reminder_master_card(ui, scheme, row.key, master);
+                reminder_master_card(ui, scheme, row.key, &mut gates.master_enabled);
                 ui.add_space(REMINDER_CARD_GAP_DP);
             }
             ReminderPageRowKind::AttentionBanner => {
@@ -1339,17 +1384,13 @@ pub fn show_reminder_page(
                     clicked_key = Some(row.key);
                 }
             }
-            ReminderPageRowKind::DateRulesCard { .. } => {
+            ReminderPageRowKind::DateRulesCard => {
                 if reminder_date_rules_card(
                     ui,
                     scheme,
                     style,
-                    "reminder_date_rules_title",
-                    date_rules_enabled,
-                    date_rules_public_holiday,
-                    date_rules_transfer_holiday,
-                    date_rules_makeup_workday,
-                    date_rules_ordinary_weekend,
+                    &mut gates.date_rules_enabled,
+                    choices,
                 ) {
                     clicked_key = Some("reminder_date_rules_advanced_button");
                 }

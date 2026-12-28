@@ -43,10 +43,7 @@ pub enum ReminderPageRowKind {
     },
     Card,
     Navigate,
-    /// 按日期设置提醒卡(:1087-1190), 恒在, 携带实时总开关态供宿主决定子行。
-    DateRulesCard {
-        date_rules_enabled: bool,
-    },
+    DateRulesCard,
 }
 
 /// 页行 (顶层 LazyColumn item 序)。
@@ -64,6 +61,15 @@ pub struct ReminderGatesSnapshot {
     pub fluid_enabled: bool,
     pub daily_enabled: bool,
     pub date_rules_enabled: bool,
+}
+
+/// 日期规则关闭时也保留四项选择。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DateRuleChoices {
+    pub public_holiday: bool,
+    pub transfer_holiday: bool,
+    pub makeup_workday: bool,
+    pub ordinary_weekend: bool,
 }
 
 /// 顶层行序: master → attention(条件) → TableReminderCard → master 门控双卡
@@ -97,9 +103,7 @@ pub fn reminder_page_rows(gates: &ReminderGatesSnapshot, attention: bool) -> Vec
     }
     rows.push(ReminderPageRow {
         key: "reminder_date_rules",
-        kind: ReminderPageRowKind::DateRulesCard {
-            date_rules_enabled: gates.date_rules_enabled,
-        },
+        kind: ReminderPageRowKind::DateRulesCard,
     });
     if gates.master_enabled {
         rows.push(ReminderPageRow {

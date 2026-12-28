@@ -1516,21 +1516,27 @@ fn paint_settings_page_frame(
                 );
             }
             SettingsRoute::Reminder => {
-                let gates = sleepy_app::screens::mine::settings::reminder::ReminderGatesSnapshot {
-                    master_enabled: true,
-                    before_class_enabled: true,
-                    fluid_enabled: true,
-                    daily_enabled: true,
-                    date_rules_enabled: true,
+                let mut gates =
+                    sleepy_app::screens::mine::settings::reminder::ReminderGatesSnapshot {
+                        master_enabled: true,
+                        before_class_enabled: true,
+                        fluid_enabled: true,
+                        daily_enabled: true,
+                        date_rules_enabled: true,
+                    };
+                let mut choices = sleepy_app::screens::mine::settings::reminder::DateRuleChoices {
+                    public_holiday: true,
+                    transfer_holiday: true,
+                    makeup_workday: true,
+                    ordinary_weekend: true,
                 };
-                let mut master = true;
                 let _ = sleepy_app::render::settings::show_reminder_page(
                     ui,
                     scheme,
                     style,
-                    &gates,
+                    &mut gates,
                     false,
-                    &mut master,
+                    &mut choices,
                 );
             }
             SettingsRoute::Widget => {

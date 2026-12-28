@@ -40,30 +40,18 @@ fn frame_with_date_rules(
         screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 1200.0))),
         ..Default::default()
     };
-    let mut master = true;
-    let mut date_rules = date_rules_enabled;
-    let mut public_holiday = true;
-    let mut transfer_holiday = true;
-    let mut makeup_workday = true;
-    let mut ordinary_weekend = true;
-    let mut g = gates();
-    g.date_rules_enabled = date_rules_enabled;
+    let mut gates = gates();
+    gates.date_rules_enabled = date_rules_enabled;
+    let mut choices = sleepy_app::screens::mine::settings::reminder::DateRuleChoices {
+        public_holiday: true,
+        transfer_holiday: true,
+        makeup_workday: true,
+        ordinary_weekend: true,
+    };
     let mut output = ctx.run_ui(input, |ui| {
         ui.scope_builder(egui::UiBuilder::new().max_rect(pane), |ui| {
             ui.set_clip_rect(pane);
-            show_reminder_page(
-                ui,
-                scheme,
-                CLASSIC,
-                &g,
-                attention,
-                &mut master,
-                &mut date_rules,
-                &mut public_holiday,
-                &mut transfer_holiday,
-                &mut makeup_workday,
-                &mut ordinary_weekend,
-            );
+            show_reminder_page(ui, scheme, CLASSIC, &mut gates, attention, &mut choices);
         });
     });
     output.textures_delta.clear();
@@ -253,7 +241,8 @@ fn date_rules_on_shows_four_toggles_and_advanced_button() {
     let tonal = rects_with_fill(&shapes, scheme.secondary_container);
     assert_eq!(tonal.len(), 1, "开启态应恰有一个 advanced 按钮底色");
     assert!(
-        (tonal[0].rect.width() - PANE_W).abs() < 1.0,
+        (tonal[0].rect.left() - 16.0).abs() < 1.0
+            && (tonal[0].rect.right() - (PANE_W - 16.0)).abs() < 1.0,
         "advanced 按钮应整宽"
     );
     assert!(
