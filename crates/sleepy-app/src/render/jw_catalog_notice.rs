@@ -212,6 +212,21 @@ mod tests {
         let ctx = app_ctx();
         let scheme = scheme();
 
+        // Area 首次使用的那一帧是量尺寸帧(隐形、不可交互), 真实尺寸要到
+        // 下一帧才确定——先垫一帧(同 settings.rs 语言菜单测试手法), 真正
+        // 用来定位按钮文字的是垫场之后的 frame1。
+        let mut primed = ctx.run_ui(base_input(), |ui| {
+            let _ = show_jw_catalog_notice(
+                ui.ctx(),
+                &scheme,
+                "某学校",
+                "jw_catalog_pending_message",
+                false,
+                "zh-CN",
+            );
+        });
+        primed.textures_delta.clear();
+
         let mut frame1 = ctx.run_ui(base_input(), |ui| {
             let _ = show_jw_catalog_notice(
                 ui.ctx(),
@@ -245,6 +260,19 @@ mod tests {
     fn may_try_confirm_button_click_returns_try_anyway() {
         let ctx = app_ctx();
         let scheme = scheme();
+
+        // 同上: 先垫一帧量尺寸帧, 再用下一帧定位按钮文字。
+        let mut primed = ctx.run_ui(base_input(), |ui| {
+            let _ = show_jw_catalog_notice(
+                ui.ctx(),
+                &scheme,
+                "某学校",
+                "jw_catalog_unverified_message",
+                true,
+                "zh-CN",
+            );
+        });
+        primed.textures_delta.clear();
 
         let mut frame1 = ctx.run_ui(base_input(), |ui| {
             let _ = show_jw_catalog_notice(
@@ -280,6 +308,19 @@ mod tests {
     fn may_try_dismiss_button_click_returns_dismissed() {
         let ctx = app_ctx();
         let scheme = scheme();
+
+        // 同上: 先垫一帧量尺寸帧, 再用下一帧定位按钮文字。
+        let mut primed = ctx.run_ui(base_input(), |ui| {
+            let _ = show_jw_catalog_notice(
+                ui.ctx(),
+                &scheme,
+                "某学校",
+                "jw_catalog_unverified_message",
+                true,
+                "zh-CN",
+            );
+        });
+        primed.textures_delta.clear();
 
         let mut frame1 = ctx.run_ui(base_input(), |ui| {
             let _ = show_jw_catalog_notice(
