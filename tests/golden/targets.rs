@@ -118,6 +118,15 @@ pub enum ComponentFamily {
     /// 不分支, 四主题沿用与 `JwGlassToolbarCollapsed`/`Expanded`一致的
     /// 既有做法: 同一调用只换 `scheme`, 不按主题跳过。
     JwGlassCaptureBar,
+    /// feat/edit-table-look 批次: 编辑课表页整页, 普通态(未展开节次卡,
+    /// 无错误, 有删除键)。
+    EditTableNormal,
+    /// 同上, 节次卡展开态(editor.slots_expanded = true)。
+    EditTableSlotsExpanded,
+    /// 同上, 日期校验错误态(error = edit_table_validation_error, 日期框高亮)。
+    EditTableError,
+    /// 同上, 新建态(pendingNew 会话态存在, 无删除键)。
+    EditTableNew,
 }
 
 impl ComponentFamily {
@@ -134,6 +143,10 @@ impl ComponentFamily {
             ComponentFamily::JwGlassToolbarCollapsed => "jw_glass_toolbar_collapsed",
             ComponentFamily::JwGlassToolbarExpanded => "jw_glass_toolbar_expanded",
             ComponentFamily::JwGlassCaptureBar => "jw_glass_capture_bar",
+            ComponentFamily::EditTableNormal => "edit_table_normal",
+            ComponentFamily::EditTableSlotsExpanded => "edit_table_slots_expanded",
+            ComponentFamily::EditTableError => "edit_table_error",
+            ComponentFamily::EditTableNew => "edit_table_new",
         }
     }
 }
@@ -867,6 +880,10 @@ fn component_family_from_id(id: &str) -> ComponentFamily {
         "jw_glass_toolbar_collapsed" => ComponentFamily::JwGlassToolbarCollapsed,
         "jw_glass_toolbar_expanded" => ComponentFamily::JwGlassToolbarExpanded,
         "jw_glass_capture_bar" => ComponentFamily::JwGlassCaptureBar,
+        "edit_table_normal" => ComponentFamily::EditTableNormal,
+        "edit_table_slots_expanded" => ComponentFamily::EditTableSlotsExpanded,
+        "edit_table_error" => ComponentFamily::EditTableError,
+        "edit_table_new" => ComponentFamily::EditTableNew,
         other => panic!("scenes.json 未知 component: {other}"),
     }
 }
@@ -1677,6 +1694,58 @@ fn paint_component_frame(
                     sleepy_app::render::jw_glass::GlassOffset::ZERO,
                     sleepy_app::render::jw_glass::GlassOffset::ZERO,
                     1.0,
+                );
+            }
+            ComponentFamily::EditTableNormal
+            | ComponentFamily::EditTableSlotsExpanded
+            | ComponentFamily::EditTableError
+            | ComponentFamily::EditTableNew => {
+                // feat/edit-table-look 批次: 整页编辑课表场景, 直接调用正式
+                // show_edit_table_form_with_editor, 固定种子表单(节次表只
+                // 一行), 日期固定不随真实时钟漂移(同 render_manage.rs
+                // edit_table_today 先例)。
+                use sleepy_app::screens::manage::edit_table::{
+                    EditTableForm, SchedulePolicy, TimeSlotEditorUiState,
+                };
+                let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 7).expect("valid date");
+                let mut form = EditTableForm {
+                    name: "大三上".to_owned(),
+                    start_date: "2026-09-07".to_owned(),
+                    max_week_text: "20".to_owned(),
+                    rows: vec![sleepy_core::time_table::TimeSlotRow {
+                        node: 1,
+                        start: "08:00".to_owned(),
+                        end: "08:45".to_owned(),
+                        edge_class: None,
+                    }],
+                    stored_config: None,
+                    baseline_time_json: String::new(),
+                    baseline_config_json: String::new(),
+                };
+                let mut editor = TimeSlotEditorUiState {
+                    slots_expanded: component == ComponentFamily::EditTableSlotsExpanded,
+                    ..Default::default()
+                };
+                let error_text = if component == ComponentFamily::EditTableError {
+                    Some(sleepy_app::render::strings::resolve_string(
+                        "edit_table_validation_error",
+                    ))
+                } else {
+                    None
+                };
+                let delete_visible = component != ComponentFamily::EditTableNew;
+                let _ = sleepy_app::render::manage::show_edit_table_form_with_editor(
+                    ui,
+                    scheme,
+                    &mut form,
+                    SchedulePolicy::None,
+                    delete_visible,
+                    glass,
+                    error_text.as_deref(),
+                    &mut editor,
+                    &[],
+                    None,
+                    today,
                 );
             }
         }
