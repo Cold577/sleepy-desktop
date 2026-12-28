@@ -1578,4 +1578,363 @@ mod tests {
             "无跳过计数(或非 THU)时不应产出覆盖文案, 由调用方落通用兜底"
         );
     }
+
+    /// jw-sg-asset 第 4 步点名: 从生产入口 `request_capture`(sg_asset
+    /// 单候选分支, 三峡大学在内嵌 manifest 只有一个适配器, 与
+    /// `sg_asset_with_single_candidate_queues_assembled_script_without_window`
+    /// 同一候选)走完整条单选弹窗路: 收到
+    /// `showSingleSelection`(`SgInteraction` 桥事件)请求 → 界面状态
+    /// 出现(`active_request()` 现出 `Selection` 与两个候选课表文案,
+    /// 对位安卓单选 `AlertDialog` 弹出)→ 用户选中并确认(`click_item`+
+    /// `click_positive`, 即 `paint_sg_interaction_dialog` 每帧据用户
+    /// 点击回写的同一组接口)→ 待注入脚本(`respond`)里带正确答案索引
+    /// → 确认回执(`SgInteractionAcknowledged` accepted=true)弹窗收起 →
+    /// 再收到最终课表结果(`WiseduResult`, sg_asset 信封外层直传
+    /// `coursesJson` 数组, 不含 `sgConfig` 字段, 即 :320-321 `else`
+    /// 分支直传 rawData)并解析成具体课程, 断言名称/星期/节次/周次
+    /// (样本为合成夹具, 字段取值对位 `JwSgAssetParser.kt`
+    /// `generateCourseList` 单段连续周次收拢成一条记录的既有行为, 本测试
+    /// 不新编解析规则)。
+    #[test]
+    fn sg_asset_single_selection_production_entry_resolves_specific_course() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "三峡大学".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-sg", "zh-CN")
+            .expect("sg_asset 单候选分支无窗口不应报错");
+        assert_eq!(host.session.runtime().sg_session_id(), Some("cap-sg"));
+
+        let request = serde_json::json!({
+            "sessionId": "cap-sg",
+            "requestId": 1,
+            "kind": "singleSelection",
+            "title": "选择课表",
+            "content": "检测到多份课表, 请选择",
+            "confirmText": "确定",
+            "tip": "",
+            "defaultText": "",
+            "items": ["高等代数B(1)", "高等代数B(2)"],
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::SgInteraction(request));
+        host.pump();
+
+        // 界面状态出现: 待答请求现出单选项与两个候选文案。
+        let active = host
+            .session
+            .runtime()
+            .sg_interaction()
+            .active_request()
+            .cloned()
+            .expect("单选请求入队后应立即展示");
+        assert_eq!(active.kind, SgInteractionKind::Selection);
+        assert_eq!(active.items, vec!["高等代数B(1)", "高等代数B(2)"]);
+        assert_eq!(*host.result(), LoginHostResult::Pending);
+
+        // 用户选中第 0 项并确认, 对位 paint_sg_interaction_dialog 每帧
+        // 回写的同一组接口(click_item/click_positive)。
+        {
+            let interaction = host.session.runtime_mut().sg_interaction_mut();
+            interaction.click_item(0);
+            interaction.click_positive();
+        }
+        let scripts = host.session.runtime().sg_interaction().scripts().to_vec();
+        assert_eq!(
+            scripts.last().map(String::as_str),
+            Some(
+                format!(
+                    "window.SleepySgShim.respond({},1,1,0);",
+                    sleepy_jw::parsers::sg_bridge::quote("cap-sg")
+                )
+                .as_str()
+            ),
+            "待注入脚本应带正确答案索引 0"
+        );
+
+        // 确认回执(宿主脚本桥真实会回传), 弹窗收起。
+        let ack = serde_json::json!({
+            "sessionId": "cap-sg",
+            "requestId": 1,
+            "attemptId": 1,
+            "accepted": true,
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::SgInteractionAcknowledged(ack));
+        host.pump();
+        assert!(
+            host.session
+                .runtime()
+                .sg_interaction()
+                .active_request()
+                .is_none(),
+            "确认回执后弹窗应收起"
+        );
+        assert_eq!(*host.result(), LoginHostResult::Pending);
+
+        // 最终课表结果: sg_asset 信封在无 sgConfig 时直传 rawData
+        // (:320-321), 本样本为合成夹具, 单段连续周次(1-10)收拢成一条
+        // 记录对位 JwSgAssetParser.kt generateCourseList 既有行为。
+        let courses_json = serde_json::json!([
+            {
+                "name": "高等代数B",
+                "day": 2,
+                "startSection": 3,
+                "endSection": 4,
+                "weeks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+                "teacher": "张三",
+                "position": "A101",
+            }
+        ])
+        .to_string();
+        let wisedu_json = serde_json::json!({
+            "ok": true,
+            "captureId": "cap-sg",
+            "data": courses_json,
+            "periods": [],
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::WiseduResult(wisedu_json));
+        host.pump();
+        let capture = match host.into_result() {
+            LoginHostResult::Parsed(capture) => *capture,
+            other => panic!("应解析成功, 实际 {other:?}"),
+        };
+        let outcome =
+            crate::screens::import::preview_chain::build_import_preview_from_capture(capture);
+        let result = match outcome {
+            crate::screens::import::preview_chain::PreviewOutcome::Parsed(result) => result,
+            other => panic!("应产出 Parsed 预览(可入库), 实际 {other:?}"),
+        };
+        assert_eq!(result.courses.len(), 1, "单段连续周次应收拢成一条记录");
+        let course = &result.courses[0];
+        assert_eq!(course.name, "高等代数B");
+        assert_eq!(course.day, 2);
+        assert_eq!(course.start_node, 3);
+        assert_eq!(course.end_node, 4);
+        assert_eq!(course.start_week, 1);
+        assert_eq!(course.end_week, 10);
+    }
+
+    /// showAlert 确认: 对位安卓 `AlertDialog` 的单按钮确认, `submit`
+    /// 对 `Kind::Alert` 恒回传 `RespondValue::Bool(true)`。
+    #[test]
+    fn sg_asset_alert_confirm_production_entry_queues_true_reply() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "三峡大学".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-sg", "zh-CN")
+            .expect("sg_asset 单候选分支无窗口不应报错");
+
+        let request = serde_json::json!({
+            "sessionId": "cap-sg",
+            "requestId": 7,
+            "kind": "alert",
+            "title": "提示",
+            "content": "本校需要额外确认",
+            "confirmText": "知道了",
+            "tip": "",
+            "defaultText": "",
+            "items": [],
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::SgInteraction(request));
+        host.pump();
+        assert_eq!(
+            host.session
+                .runtime()
+                .sg_interaction()
+                .active_request()
+                .map(|r| r.kind),
+            Some(SgInteractionKind::Alert)
+        );
+
+        host.session
+            .runtime_mut()
+            .sg_interaction_mut()
+            .click_positive();
+        let scripts = host.session.runtime().sg_interaction().scripts().to_vec();
+        assert_eq!(
+            scripts.last().map(String::as_str),
+            Some(
+                format!(
+                    "window.SleepySgShim.respond({},7,1,true);",
+                    sleepy_jw::parsers::sg_bridge::quote("cap-sg")
+                )
+                .as_str()
+            )
+        );
+    }
+
+    /// showPrompt 输入与校验失败: 用户输入文本后确认, 脚本带上输入原文
+    /// (`RespondValue::Text`); 适配脚本里的 validator 在页面侧执行,
+    /// 宿主只经既有 `SgInteractionAcknowledged`(accepted=false)通道收到
+    /// 校验失败回执, 错误文案落 `error_text`/`error_visible`, 弹窗保留
+    /// 等待重新提交(对位基线 :167-178 accepted=false 分支, 不重开新请求)。
+    #[test]
+    fn sg_asset_prompt_input_and_validation_failure_production_entry() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "三峡大学".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-sg", "zh-CN")
+            .expect("sg_asset 单候选分支无窗口不应报错");
+
+        let request = serde_json::json!({
+            "sessionId": "cap-sg",
+            "requestId": 3,
+            "kind": "prompt",
+            "title": "请输入学号",
+            "content": "",
+            "confirmText": "确定",
+            "tip": "学号",
+            "defaultText": "",
+            "items": [],
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::SgInteraction(request));
+        host.pump();
+        assert_eq!(
+            host.session
+                .runtime()
+                .sg_interaction()
+                .active_request()
+                .map(|r| r.kind),
+            Some(SgInteractionKind::Prompt)
+        );
+
+        {
+            let interaction = host.session.runtime_mut().sg_interaction_mut();
+            interaction.set_input_text("202012345");
+            interaction.click_positive();
+        }
+        let scripts = host.session.runtime().sg_interaction().scripts().to_vec();
+        assert_eq!(
+            scripts.last().map(String::as_str),
+            Some(
+                format!(
+                    "window.SleepySgShim.respond({},3,1,{});",
+                    sleepy_jw::parsers::sg_bridge::quote("cap-sg"),
+                    sleepy_jw::parsers::sg_bridge::quote("202012345"),
+                )
+                .as_str()
+            ),
+            "待注入脚本应带用户输入原文"
+        );
+
+        // 适配脚本里的 validator 校验失败回执。
+        let ack = serde_json::json!({
+            "sessionId": "cap-sg",
+            "requestId": 3,
+            "attemptId": 1,
+            "accepted": false,
+            "error": "学号格式不正确",
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::SgInteractionAcknowledged(ack));
+        host.pump();
+        let interaction = host.session.runtime().sg_interaction();
+        assert!(
+            interaction.active_request().is_some(),
+            "校验失败应保留弹窗等待重新提交, 不应收起"
+        );
+        assert!(interaction.error_visible());
+        assert_eq!(interaction.error_text(), "学号格式不正确");
+        assert!(
+            interaction.positive_enabled(),
+            "校验失败回执后应解除 submitting, 确认键恢复可点"
+        );
+    }
+
+    /// 取消: 用户点取消按钮(对位 `BTN_NEGATIVE`/返回键
+    /// `cancelFromDialog`), 单选/输入类回传 `null`, 会话整体取消,
+    /// 弹窗收起且不再有待答请求。
+    #[test]
+    fn sg_asset_cancel_from_dialog_production_entry_replies_null_and_closes_dialog() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "三峡大学".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-sg", "zh-CN")
+            .expect("sg_asset 单候选分支无窗口不应报错");
+
+        let request = serde_json::json!({
+            "sessionId": "cap-sg",
+            "requestId": 9,
+            "kind": "singleSelection",
+            "title": "选择课表",
+            "content": "",
+            "confirmText": "确定",
+            "tip": "",
+            "defaultText": "",
+            "items": ["方案甲", "方案乙"],
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::SgInteraction(request));
+        host.pump();
+        assert!(host.session.runtime().sg_interaction().dialog_showing());
+
+        host.session
+            .runtime_mut()
+            .sg_interaction_mut()
+            .click_negative();
+        let interaction = host.session.runtime().sg_interaction();
+        assert!(
+            !interaction.dialog_showing(),
+            "取消后弹窗应收起, 不再有待答请求"
+        );
+        assert_eq!(interaction.user_cancellations(), 1);
+        assert_eq!(
+            interaction.scripts().last().map(String::as_str),
+            Some(
+                format!(
+                    "window.SleepySgShim.respond({},9,1,null);",
+                    sleepy_jw::parsers::sg_bridge::quote("cap-sg")
+                )
+                .as_str()
+            ),
+            "单选取消应回传 null, 不是某个选中项"
+        );
+    }
+
+    /// 页面跳转收尾: 重新发起抓取(对位页面跳转/重新点击导入触发新一轮
+    /// `evaluateFetchWithTimeout`, :417 `cancelCapture` 前置)会先取消
+    /// 旧会话——旧弹窗若仍在等待, 应随之收起且不残留在新会话里, 与模块
+    /// 文档"换会话即重置 SgInteraction"一致, 不需要为页面跳转单独补
+    /// 收口代码。
+    #[test]
+    fn sg_asset_new_capture_resets_prior_interaction_on_page_turnaround() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "三峡大学".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-sg-1", "zh-CN")
+            .expect("sg_asset 单候选分支无窗口不应报错");
+
+        let request = serde_json::json!({
+            "sessionId": "cap-sg-1",
+            "requestId": 1,
+            "kind": "alert",
+            "title": "提示",
+            "content": "",
+            "confirmText": "好",
+            "tip": "",
+            "defaultText": "",
+            "items": [],
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::SgInteraction(request));
+        host.pump();
+        assert!(host.session.runtime().sg_interaction().dialog_showing());
+
+        // 用户在登录页跳转到新页面, 重新发起抓取(新一代 captureId)。
+        host.request_capture("cap-sg-2", "zh-CN")
+            .expect("sg_asset 单候选分支无窗口不应报错");
+        assert!(
+            !host.session.runtime().sg_interaction().dialog_showing(),
+            "新一轮抓取发起前应先取消旧会话, 旧弹窗不应残留"
+        );
+        assert_eq!(host.session.runtime().sg_session_id(), Some("cap-sg-2"));
+    }
 }
