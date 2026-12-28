@@ -5,8 +5,9 @@
 //! (G10-057 的证据之一)。
 //!
 //! 调休说明卡/映射卡/日期管理组/维护组(`:352-877`)属同一 `G10-057`
-//! 但分属 G10-060 起的后续条目, 本批不实现, 留白不画(不做比安卓多的
-//! 行为), 待后续批次按台账顺序补齐。
+//! 但分属 G10-060 起的后续条目, 本批(4/D)不实现, 留白不画(不做比安卓多
+//! 的行为), 待后续批次按台账顺序补齐——映射卡已于 E 批接入, 日期管理组
+//! 已于 F 批(plan_HOLIDAY_DATA.md)接入, 维护组仍留白待 G 批。
 //!
 //! parity100 批次 D(plan_HOLIDAY_DATA.md): 数据源卡与年份翻页卡改接
 //! `ShellApp::holiday_pipeline`(`host::holiday_fetch_pipeline::
@@ -31,6 +32,7 @@ use sleepy_app::screens::mine::settings::holiday::{
     DataSourceLine, DataSourceUiState, ExpansionState, MAX_YEAR, MIN_YEAR,
     SOURCE_ACTION_TOUCH_TARGET_DP,
 };
+use sleepy_app::screens::mine::settings::holiday_date_management::paint_date_management_group;
 use sleepy_app::screens::mine::settings::holiday_transfer_card::paint_transfer_card;
 use sleepy_app::screens::mine::settings::layout::{group_corner_dp, SettingsStyle, CARD_GAP_DP};
 use sleepy_app::theme::palette::WakeUpColorScheme;
@@ -45,6 +47,12 @@ fn year_id(ui: &egui::Ui) -> egui::Id {
 fn transfer_expansion_id(ui: &egui::Ui, year: i32, active_table_id: Option<i64>) -> egui::Id {
     ui.scope_id()
         .with(("holiday_settings_transfer_expansion", year, active_table_id))
+}
+
+/// 批次F: 日期管理组行点击/新增按钮产出的编辑目标暂存位(H 批接棒消费并清空,
+/// 本批不画弹窗)。
+fn editing_target_id(ui: &egui::Ui) -> egui::Id {
+    ui.scope_id().with("holiday_settings_editing_target")
 }
 
 /// 卡片外框 (SettingsLayout.groupShape)。
@@ -265,9 +273,12 @@ pub(crate) fn paint(
     ui.add_space(CARD_GAP_DP);
     paint_makeup_info_card(app, ui, scheme, settings_style, &string);
 
-    // parity100 批次E(plan_HOLIDAY_DATA.md): 放假日段映射卡 (:386-411 起卡,
-    // :634-708 HolidayTransferCard)。`merged` 就地重合并(覆盖+本年网络条目,
-    // 不重新走网络), 对位 :395 注释行为。
+    // parity100 批次E/F(plan_HOLIDAY_DATA.md): 放假日段映射卡 (:386-411 起卡,
+    // :634-708 HolidayTransferCard) 与日期管理组 (:413-455)。`merged` 就地重
+    // 合并(覆盖+本年网络条目, 不重新走网络), 对位 :395 注释行为。两者共用同一
+    // `expandedGroups` 展开集(:144-147 换年/换表重置), 不以 holidaySegments
+    // 是否为空为条件——安卓 :413 的日期管理组是 `merged != null` 下的平级块,
+    // 与 :398 的 `if (holidaySegments.isNotEmpty())` 互不嵌套。
     let active_table_id = app.pipeline.selected_table_id();
     let overrides = app.repo.prefs_mut().get_holiday_ranges();
     let user_range_ids: HashSet<String> = overrides.iter().map(|r| r.id.clone()).collect();
@@ -277,13 +288,13 @@ pub(crate) fn paint(
         .iter()
         .filter(|seg| seg.kind == TYPE_PUBLIC_HOLIDAY)
         .collect();
+    let expansion_id = transfer_expansion_id(ui, year, active_table_id);
+    let mut expansion = ui
+        .ctx()
+        .data(|d| d.get_temp::<ExpansionState>(expansion_id))
+        .unwrap_or_default();
     if !holiday_segments.is_empty() {
         let workday_dates = compute_workday_dates(&merged.active);
-        let expansion_id = transfer_expansion_id(ui, year, active_table_id);
-        let mut expansion = ui
-            .ctx()
-            .data(|d| d.get_temp::<ExpansionState>(expansion_id))
-            .unwrap_or_default();
         let transfers = app.pipeline.transfers().to_vec();
         let mut pick: Option<(String, chrono::NaiveDate, Option<chrono::NaiveDate>)> = None;
         for seg in &holiday_segments {
@@ -304,8 +315,6 @@ pub(crate) fn paint(
                 },
             );
         }
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(expansion_id, expansion));
         if let (Some(table_id), Some((segment_id, source_date, target_date))) =
             (active_table_id, pick)
         {
@@ -317,6 +326,28 @@ pub(crate) fn paint(
             );
             app.pipeline.refresh_transfers(app.repo.prefs_mut());
         }
+    }
+
+    // parity100 批次F: 日期管理组 (:413-455)。绘制始终接入, 点击行/新增按钮
+    // 产出的 `EditingTarget` 本批先落到临时态(`editing_target_id`), 弹窗绘制
+    // 留给 H 批(`holiday_edit_dialog.rs`)接棒消费, 本批不画弹窗(不做比安卓
+    // 多的行为)。
+    ui.add_space(CARD_GAP_DP);
+    let editing = paint_date_management_group(
+        ui,
+        scheme,
+        settings_style,
+        &string,
+        &mut expansion,
+        year,
+        &merged.active,
+        &user_range_ids,
+    );
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(expansion_id, expansion));
+    if let Some(target) = editing {
+        let id = editing_target_id(ui);
+        ui.ctx().data_mut(|d| d.insert_temp(id, target));
     }
 
     ui.ctx().data_mut(|d| d.insert_temp(year_id, year));
