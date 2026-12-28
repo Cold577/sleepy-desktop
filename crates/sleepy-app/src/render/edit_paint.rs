@@ -9,6 +9,8 @@ use crate::render::segmented::{show_segmented_at, SegmentOption};
 use crate::render::strings::resolve_string;
 use crate::screens::edit::course_editor::CourseEditor;
 use crate::screens::edit::save_dialogs::Question;
+use crate::theme::course_color::android_parse_color;
+use crate::theme::palette::color_from_argb;
 use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
 use crate::theme::type_scale::{text_format, TypeToken};
@@ -256,24 +258,18 @@ pub fn show_course_editor(
                 actions.extend(show_same_name_prompt(ui, scheme));
             }
             field(ui, scheme, "course_alias", &mut editor.course_alias);
-            // 组色节: 色块 + hex/自动 + 改组色/恢复默认。
+            // 组色节(安卓 2141-2199/2316-2333): 色块 + hex/自动 + 改组色/恢复默认。
             let source = editor.group_source_color_hex();
             let has_custom = crate::theme::course_color::has_custom_color_hex(&source);
-            ui.horizontal(|ui| {
-                ui.label(resolve_string("course_group_color"));
-                ui.label(if has_custom {
-                    source.clone()
-                } else {
-                    resolve_string("color_group_auto")
-                });
-                if has_custom && ui.button(resolve_string("reset_group_color")).clicked() {
-                    actions.push(CourseEditAction::ResetGroupColor);
-                }
-                if ui.button(resolve_string("change_group_color")).clicked() {
-                    // 修复轮 1 P1: 基线 :581-589 先 ColorPickerDialog 再全组确认, 禁直落常量。
-                    actions.push(CourseEditAction::OpenGroupPicker);
-                }
-            });
+            let (reset_clicked, change_clicked) =
+                group_color_section(ui, scheme, &source, has_custom);
+            if reset_clicked {
+                actions.push(CourseEditAction::ResetGroupColor);
+            }
+            if change_clicked {
+                // 修复轮 1 P1: 基线 :581-589 先 ColorPickerDialog 再全组确认, 禁直落常量。
+                actions.push(CourseEditAction::OpenGroupPicker);
+            }
         },
     );
     ui.add_space(14.0);
@@ -302,7 +298,15 @@ pub fn show_course_editor(
                 ui.colored_label(scheme.on_surface_variant, "◌ 原周次");
             }
         }
-        if ui.button(resolve_string("apply_to_all_slots")).clicked() {
+        if action_button(
+            ui,
+            scheme,
+            None,
+            &resolve_string("apply_to_all_slots"),
+            scheme.secondary_container,
+            scheme.on_secondary_container,
+            true,
+        ) {
             actions.push(CourseEditAction::ApplyWeeksToAll);
         }
     });
@@ -750,32 +754,82 @@ pub fn show_course_editor(
                         actions.push(CourseEditAction::BlockColorMode(id, mode));
                     }
                     if block.color_mode == sleepy_core::model::course_color_mode::GROUP {
-                        ui.label(
-                            if crate::theme::course_color::has_custom_color_hex(&source_hex) {
-                                source_hex.clone()
-                            } else {
-                                resolve_string("color_group_auto")
-                            },
-                        );
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let swatch_color =
+                                if crate::theme::course_color::has_custom_color_hex(&source_hex) {
+                                    android_parse_color(&source_hex)
+                                        .map(color_from_argb)
+                                        .unwrap_or(scheme.surface_variant)
+                                } else {
+                                    scheme.surface_variant
+                                };
+                            color_swatch(ui, 20.0, swatch_color);
+                            ui.add_space(8.0);
+                            styled_label(
+                                ui,
+                                &if crate::theme::course_color::has_custom_color_hex(&source_hex) {
+                                    source_hex.clone()
+                                } else {
+                                    resolve_string("color_group_auto")
+                                },
+                                TypeToken::LabelSmall,
+                                scheme.on_surface_variant,
+                            );
+                        });
                     } else {
-                        ui.horizontal(|ui| {
-                            if ui
-                                .selectable_label(
-                                    block.color_mode == sleepy_core::model::course_color_mode::AUTO,
-                                    "自",
-                                )
-                                .clicked()
-                            {
+                        // 自动色点(安卓 2493-2515)/自定义色点(安卓 2516-2541): 32dp 圆,
+                        // 自动点选中 primary_container 底+on_primary_container "自" 字,
+                        // 未选 surface_variant 底+on_surface_variant 字; 自定义点有色
+                        // 显示该色, 否则 surface_variant 底 + "＋"。
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let is_auto =
+                                block.color_mode == sleepy_core::model::course_color_mode::AUTO;
+                            if color_mode_dot(
+                                ui,
+                                is_auto,
+                                scheme.primary_container,
+                                scheme.on_primary_container,
+                                scheme.surface_variant,
+                                scheme.on_surface_variant,
+                                Some(&resolve_string("label_from")),
+                            ) {
                                 actions.push(CourseEditAction::BlockColorMode(
                                     id,
                                     sleepy_core::model::course_color_mode::AUTO,
                                 ));
                             }
-                            if ui.button("＋").clicked() {
+                            ui.add_space(10.0);
+                            let is_custom = block.color_mode
+                                == sleepy_core::model::course_color_mode::CUSTOM
+                                && !block.color.is_empty();
+                            let custom_fill = if is_custom {
+                                android_parse_color(&block.color)
+                                    .map(color_from_argb)
+                                    .unwrap_or(scheme.surface_variant)
+                            } else {
+                                scheme.surface_variant
+                            };
+                            if color_mode_dot(
+                                ui,
+                                true,
+                                custom_fill,
+                                scheme.on_surface_variant,
+                                custom_fill,
+                                scheme.on_surface_variant,
+                                if is_custom { None } else { Some("＋") },
+                            ) {
                                 actions.push(CourseEditAction::OpenBlockPicker(id));
                             }
-                            if !block.color.is_empty() {
-                                ui.label(&block.color);
+                            if is_custom {
+                                ui.add_space(10.0);
+                                styled_label(
+                                    ui,
+                                    &block.color,
+                                    TypeToken::LabelSmall,
+                                    scheme.on_surface_variant,
+                                );
                             }
                         });
                     }
@@ -790,25 +844,62 @@ pub fn show_course_editor(
         ui.add_space(12.0);
     }
     let _ = ids;
-    if ui.button(resolve_string("add_slot")).clicked() {
+    let add_slot_icon = if glass {
+        &crate::render::icons::ADD_ROUNDED
+    } else {
+        &crate::render::icons::ADD_OUTLINED
+    };
+    if action_button(
+        ui,
+        scheme,
+        Some(add_slot_icon),
+        &resolve_string("add_slot"),
+        scheme.secondary_container,
+        scheme.on_secondary_container,
+        true,
+    ) {
         actions.push(CourseEditAction::AddSlot);
     }
+    ui.add_space(8.0);
     let save_label = if editor.editing_course.is_some() {
         "save_course"
     } else {
         "create_course_btn"
     };
-    if ui
-        .add_enabled(
-            can_save && !editor.saving,
-            egui::Button::new(resolve_string(save_label)),
-        )
-        .clicked()
-    {
+    let check_icon = if glass {
+        &crate::render::icons::CHECK_ROUNDED
+    } else {
+        &crate::render::icons::CHECK_OUTLINED
+    };
+    if action_button(
+        ui,
+        scheme,
+        Some(check_icon),
+        &resolve_string(save_label),
+        scheme.primary,
+        scheme.on_primary,
+        can_save && !editor.saving,
+    ) {
         actions.push(CourseEditAction::Save);
     }
-    if editor.editing_course.is_some() && ui.button(resolve_string("delete_course")).clicked() {
-        actions.push(CourseEditAction::DeleteCourse);
+    if editor.editing_course.is_some() {
+        ui.add_space(8.0);
+        let delete_icon = if glass {
+            &crate::render::icons::DELETE_ROUNDED
+        } else {
+            &crate::render::icons::DELETE_OUTLINED
+        };
+        if action_button(
+            ui,
+            scheme,
+            Some(delete_icon),
+            &resolve_string("delete_course"),
+            scheme.error_container,
+            scheme.on_error_container,
+            true,
+        ) {
+            actions.push(CourseEditAction::DeleteCourse);
+        }
     }
     // 删除课程确认弹窗。
     if editor.delete_confirm {
@@ -1402,6 +1493,278 @@ fn switch_row(
     } else {
         None
     }
+}
+
+/// 圆形色块(GroupColorSwatch, 安卓 2316-2333): 直径 `diameter`, 只画图形不接点击。
+fn color_swatch(ui: &mut Ui, diameter: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(diameter, diameter), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .circle_filled(rect.center(), diameter / 2.0, color);
+    }
+}
+
+/// 颜色模式点(AutoColorDot/CustomColorDot 共用骨架, 安卓 2493-2541): 32dp 圆
+/// 套 48x48 命中区(IconButton 的 48dp 最小触达), 圆心可选文字字形(labelSmall);
+/// 点击返回 true。
+fn color_mode_dot(
+    ui: &mut Ui,
+    selected: bool,
+    selected_fill: Color32,
+    selected_text: Color32,
+    unselected_fill: Color32,
+    unselected_text: Color32,
+    glyph: Option<&str>,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let (fill, text_color) = if selected {
+            (selected_fill, selected_text)
+        } else {
+            (unselected_fill, unselected_text)
+        };
+        ui.painter().circle_filled(rect.center(), 16.0, fill);
+        if let Some(text) = glyph {
+            let mut format = text_format(TypeToken::LabelSmall);
+            format.color = text_color;
+            let galley = ui
+                .painter()
+                .layout_job(egui::text::LayoutJob::single_section(
+                    text.to_string(),
+                    format,
+                ));
+            let pos = rect.center() - galley.size() / 2.0;
+            ui.painter().galley(pos, galley, text_color);
+        }
+    }
+    response.clicked()
+}
+
+/// 药丸按钮(OutlinedButton/Button 共用骨架, 安卓 2141-2199 reset/change 两键):
+/// 圆角 Medium, 文字 labelMedium 居中, 宽高按文字+内边距量出; `fill` 为 None
+/// 画描边(outline 色), 否则画实心底。返回 (按钮矩形, 是否被点击)。
+fn pill_button(
+    ui: &mut Ui,
+    scheme: &WakeUpColorScheme,
+    label: &str,
+    fill: Option<Color32>,
+    content: Color32,
+) -> (egui::Rect, bool) {
+    const H_PAD: f32 = 16.0;
+    const V_PAD: f32 = 8.0;
+    let mut format = text_format(TypeToken::LabelMedium);
+    format.color = content;
+    let galley = ui
+        .painter()
+        .layout_job(egui::text::LayoutJob::single_section(
+            label.to_string(),
+            format,
+        ));
+    let size = galley.size() + egui::vec2(H_PAD * 2.0, V_PAD * 2.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        match fill {
+            Some(color) => {
+                ui.painter()
+                    .rect_filled(rect, corner_radius(ShapeToken::Medium), color);
+            }
+            None => {
+                ui.painter().rect_stroke(
+                    rect,
+                    corner_radius(ShapeToken::Medium),
+                    egui::Stroke::new(1.0, scheme.outline),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+        let pos = rect.center() - galley.size() / 2.0;
+        ui.painter().galley(pos, galley, content);
+    }
+    (rect, response.clicked())
+}
+
+/// 组色区(GroupColorSection, 安卓 2141-2199): 标题 labelLarge on_surface_variant;
+/// 下面左侧色块+8间距+labelSmall 文字, 右侧(有自定义色先 reset 描边键再
+/// change 实心键, 间距8); 一行放不下时右侧整组换到下一行, 行距8。
+/// 返回 (reset 被点, change 被点)。
+fn group_color_section(
+    ui: &mut Ui,
+    scheme: &WakeUpColorScheme,
+    source_hex: &str,
+    has_custom: bool,
+) -> (bool, bool) {
+    styled_label(
+        ui,
+        &resolve_string("course_group_color"),
+        TypeToken::LabelLarge,
+        scheme.on_surface_variant,
+    );
+    ui.add_space(8.0);
+
+    let swatch_color = if has_custom {
+        android_parse_color(source_hex)
+            .map(color_from_argb)
+            .unwrap_or(scheme.surface_variant)
+    } else {
+        scheme.surface_variant
+    };
+    let left_text = if has_custom {
+        source_hex.to_string()
+    } else {
+        resolve_string("color_group_auto")
+    };
+    let mut left_format = text_format(TypeToken::LabelSmall);
+    left_format.color = scheme.on_surface_variant;
+    let left_galley = ui
+        .painter()
+        .layout_job(egui::text::LayoutJob::single_section(
+            left_text.clone(),
+            left_format,
+        ));
+    let left_width = 20.0 + 8.0 + left_galley.size().x;
+
+    let reset_label = resolve_string("reset_group_color");
+    let change_label = resolve_string("change_group_color");
+    let button_text_width = |ui: &mut Ui, text: &str| -> f32 {
+        ui.painter()
+            .layout_job(egui::text::LayoutJob::single_section(
+                text.to_string(),
+                text_format(TypeToken::LabelMedium),
+            ))
+            .size()
+            .x
+            + 32.0 // pill_button 的左右内边距各 16。
+    };
+    let reset_width = if has_custom {
+        button_text_width(ui, &reset_label)
+    } else {
+        0.0
+    };
+    let change_width = button_text_width(ui, &change_label);
+    let right_width = reset_width + if has_custom { 8.0 } else { 0.0 } + change_width;
+
+    let available = ui.available_width();
+    let fits_one_row = left_width + 8.0 + right_width <= available;
+
+    let mut reset_clicked = false;
+    let mut change_clicked = false;
+    let paint_left = |ui: &mut Ui| {
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            color_swatch(ui, 20.0, swatch_color);
+            ui.add_space(8.0);
+            styled_label(
+                ui,
+                &left_text,
+                TypeToken::LabelSmall,
+                scheme.on_surface_variant,
+            );
+        });
+    };
+    let paint_right = |ui: &mut Ui, reset_clicked: &mut bool, change_clicked: &mut bool| {
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if has_custom {
+                *reset_clicked = pill_button(ui, scheme, &reset_label, None, scheme.outline).1;
+                ui.add_space(8.0);
+            }
+            *change_clicked = pill_button(
+                ui,
+                scheme,
+                &change_label,
+                Some(scheme.secondary_container),
+                scheme.on_secondary_container,
+            )
+            .1;
+        });
+    };
+    if fits_one_row {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            paint_left(ui);
+            ui.add_space((available - left_width - right_width).max(8.0));
+            paint_right(ui, &mut reset_clicked, &mut change_clicked);
+        });
+    } else {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            paint_left(ui);
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            paint_right(ui, &mut reset_clicked, &mut change_clicked);
+        });
+    }
+    (reset_clicked, change_clicked)
+}
+
+/// 整宽动作按钮(SleepyGlassActionButton/FilledTonalButton 落点共用, 安卓
+/// 895-960/829-840): 高度 48(Buttons.regularHeight), 圆角 Large(Buttons.shape);
+/// 图标(可选)与文字相距 8, 整体居中; `enabled=false` 时套 Material 禁用色
+/// (on_surface 12% 底/38% 字), 忽略传入的 fill/content。
+fn action_button(
+    ui: &mut Ui,
+    scheme: &WakeUpColorScheme,
+    icon: Option<&crate::render::icons::Icon>,
+    label: &str,
+    fill: Color32,
+    content: Color32,
+    enabled: bool,
+) -> bool {
+    const HEIGHT: f32 = 48.0;
+    const ICON_SIZE: f32 = 24.0;
+    const GAP: f32 = 8.0;
+    let size = egui::vec2(ui.available_width(), HEIGHT);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    if ui.is_rect_visible(rect) {
+        let (fill_color, text_color) = if enabled {
+            (fill, content)
+        } else {
+            (
+                Color32::from_rgba_unmultiplied(
+                    scheme.on_surface.r(),
+                    scheme.on_surface.g(),
+                    scheme.on_surface.b(),
+                    (0.12 * 255.0).round() as u8,
+                ),
+                Color32::from_rgba_unmultiplied(
+                    scheme.on_surface.r(),
+                    scheme.on_surface.g(),
+                    scheme.on_surface.b(),
+                    (crate::render::date_time_pickers::DISABLED_ALPHA * 255.0).round() as u8,
+                ),
+            )
+        };
+        ui.painter()
+            .rect_filled(rect, corner_radius(ShapeToken::Large), fill_color);
+        let mut format = text_format(TypeToken::LabelLarge);
+        format.color = text_color;
+        let galley = ui
+            .painter()
+            .layout_job(egui::text::LayoutJob::single_section(
+                label.to_string(),
+                format,
+            ));
+        let content_width = icon.map_or(0.0, |_| ICON_SIZE + GAP) + galley.size().x;
+        let mut x = rect.center().x - content_width / 2.0;
+        if let Some(icon) = icon {
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(x + ICON_SIZE / 2.0, rect.center().y),
+                egui::vec2(ICON_SIZE, ICON_SIZE),
+            );
+            crate::render::icons::paint_icon(ui.painter(), icon, icon_rect, text_color);
+            x += ICON_SIZE + GAP;
+        }
+        let text_pos = egui::pos2(x, rect.center().y - galley.size().y / 2.0);
+        ui.painter().galley(text_pos, galley, text_color);
+    }
+    enabled && response.clicked()
 }
 
 fn field(ui: &mut Ui, scheme: &WakeUpColorScheme, label_key: &str, value: &mut String) {

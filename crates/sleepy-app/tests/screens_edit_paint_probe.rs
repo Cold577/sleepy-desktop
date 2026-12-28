@@ -811,3 +811,97 @@ fn delete_icon_click_emits_only_remove_block() {
         "点删除叉只应发一个 RemoveBlock, 不触发折叠: {actions:?}"
     );
 }
+
+// ---- 组色区/底部按钮(render/edit_paint.rs 第 4 步) ----
+
+/// 同 `click_course_text`, 但 `can_save` 可由调用方控制(默认帮助函数固定
+/// 传 true), 用于测试保存按钮禁用态点击不发射。
+fn click_course_text_with_can_save(
+    c: &Context,
+    ed: &mut CourseEditor,
+    max_week: i32,
+    can_save: bool,
+    text: &str,
+) -> Vec<CourseEditAction> {
+    let scheme = light_scheme();
+    let base = base_input();
+    let paint = |input: RawInput, ed: &mut CourseEditor, actions: &mut Vec<CourseEditAction>| {
+        let out = c.run_ui(input, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    *actions = show_course_editor(
+                        ui,
+                        &scheme,
+                        ed,
+                        can_save,
+                        false,
+                        "",
+                        DEFAULT_TIME_JSON,
+                        max_week,
+                        false,
+                    );
+                });
+        });
+        out
+    };
+    let mut discard = Vec::new();
+    let mut warm = paint(base.clone(), ed, &mut discard);
+    warm.textures_delta.clear();
+    let mut first = paint(base.clone(), ed, &mut discard);
+    first.textures_delta.clear();
+    let pos = text_pos(&first, text);
+    let press = RawInput {
+        events: vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+        ],
+        ..base.clone()
+    };
+    let mut mid = paint(press, ed, &mut discard);
+    mid.textures_delta.clear();
+    let release = RawInput {
+        events: vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }],
+        ..base
+    };
+    let mut actions = Vec::new();
+    let mut out = paint(release, ed, &mut actions);
+    out.textures_delta.clear();
+    actions
+}
+
+#[test]
+fn save_button_disabled_click_emits_no_action() {
+    let c = ctx();
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    let actions = click_course_text_with_can_save(&c, &mut ed, 16, false, "创建课程");
+    assert!(
+        actions.is_empty(),
+        "保存按钮 can_save=false 时点击不应发任何动作: {actions:?}"
+    );
+}
+
+#[test]
+fn group_color_reset_button_hidden_without_custom_color() {
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    assert_eq!(ed.saved_group_color_hex, "", "新建课无自定义组色");
+    let texts = paint_course_texts(&mut ed);
+    assert!(
+        !texts.iter().any(|t| t == "恢复默认"),
+        "没有自定义组色时不应出现重置按钮: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "改组色"),
+        "改组色按钮应始终存在: {texts:?}"
+    );
+}
