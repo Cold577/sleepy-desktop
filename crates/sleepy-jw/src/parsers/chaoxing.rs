@@ -14,6 +14,12 @@ use crate::course::Course;
 
 use super::common as c;
 
+/// `JwWebViewLoginScreen.kt:1660-1803` `CHAOXING_FETCH_JS`(Kotlin 三引号原文,
+/// 逐字节移植, 夹具锁)。`TYPE_CHAOXING` 分支 `onCapturePage` 直接
+/// `evaluateFetchWithTimeout(wv, CHAOXING_FETCH_JS)`, 不含会话态参数。
+pub const FETCH_JS: &str =
+    include_str!("../../../../tests/fixtures/android/jw/fixtures/chaoxing_fetch.js");
+
 /// Jsoup.parseBodyFragment(s).text().trim()(core-4 compat html 已收口)。
 fn strip_html(s: &str) -> String {
     sleepy_core::wakeup::compat::html::parse_text(s)

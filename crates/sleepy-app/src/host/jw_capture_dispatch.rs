@@ -24,6 +24,7 @@ pub fn script_template_for_route(route: CaptureRoute) -> Option<&'static str> {
     match route {
         CaptureRoute::ChaoxingShare => Some(sleepy_jw::parsers::chaoxing_share::FETCH_JS),
         CaptureRoute::Neu => Some(sleepy_jw::draft::NEU_FETCH_JS),
+        CaptureRoute::Chaoxing => Some(sleepy_jw::parsers::chaoxing::FETCH_JS),
         _ => None,
     }
 }
@@ -114,11 +115,23 @@ mod tests {
     fn protocols_without_desktop_script_fall_back_to_frame() {
         for ty in [
             "fstvc", "sustech", "buaa", "ustc", "fdu", "sues", "wisedu", "seu", "nuit", "kust",
-            "yethan", "cqu", "cf_new", "whut", "chaoxing", "boya_pp", "qz_app", "bjtu",
+            "yethan", "cqu", "cf_new", "whut", "boya_pp", "qz_app", "bjtu",
         ] {
             let d = dispatch_capture(Some(ty), "https://x.example", false, "");
             assert_eq!(d, CaptureDispatch::Frame, "type={ty}");
         }
+    }
+
+    #[test]
+    fn chaoxing_dispatches_script() {
+        let d = dispatch_capture(Some("chaoxing"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::chaoxing::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
     }
 
     #[test]
