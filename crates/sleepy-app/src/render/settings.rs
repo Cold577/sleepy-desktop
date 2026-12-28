@@ -2676,10 +2676,12 @@ pub fn show_about_page(
         // (AboutScreen.kt:551-594); 按钮点开 ABOUT_AUTHOR_GITHUB_URL, 打开外链的平台
         // 调用需宿主(main.rs)接线, 本批只到按钮可点并回传动作为止。
         if card.key == "about_author" {
-            // 只有尾部外链图标按钮(48dp 触达区、20dp 视觉, 与反馈卡/QQ 卡尾部图标
-            // 同口径)可点, 前导图标/标题/作者名/卡片空白都不可点
+            // 只有尾部外链图标按钮可点, 前导图标/标题/作者名/卡片空白都不可点
             // (AboutScreen.kt:551-594 只有 IconButton 包住 OpenInNew, 外层 Row
-            // 无 clickable 修饰; 订正前桌面整卡可点)。
+            // 无 clickable 修饰; 订正前桌面整卡可点)。基线 IconButton 触达区是
+            // 48dp, 但桌面反馈卡/QQ 卡尾部按钮现有写法都只分配 20dp(视觉尺寸同
+            // 触达区, 未单独放大触达区), 本处同口径跟随现有写法, 没有做出 48dp
+            // 触达区——注释按实际实现订正, 不声称 48dp。
             let mut link_clicked = false;
             info_card(ui, scheme, style, |ui| {
                 let text_w = (ui.available_width()

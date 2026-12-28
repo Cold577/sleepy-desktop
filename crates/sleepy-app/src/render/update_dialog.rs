@@ -47,8 +47,13 @@ pub enum UpdateDialogOutcome {
     Primary,
 }
 
-fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32) {
+/// `bold` = true 时字体族换 `bold_family()`(安卓 `FontWeight.Bold`), 字号/行高
+/// 不变(:63 titleLarge 加粗标题, MarkdownChangelog 的 1/2/3 级标题同款)。
+fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32, bold: bool) {
     let mut format = text_format(token);
+    if bold {
+        format.font_id.family = bold_family();
+    }
     format.color = color;
     ui.label(egui::text::LayoutJob::single_section(
         text.to_string(),
@@ -105,23 +110,37 @@ fn inline_job(
 /// titleLarge/titleMedium/titleSmall(上 10 下 2); 列表项左 6 上下 2, 圆点
 /// 主色, 圆点与文字间距 8; 段落上下 2。
 fn paint_changelog(ui: &mut egui::Ui, markdown: &str, text_color: Color32, accent_color: Color32) {
+    // 默认竖排 item_spacing.y(4.0)会叠加到块间手写的 add_space(2.0)/(10.0)上,
+    // 清零后间距只由各块自己的 add_space 决定。
+    ui.spacing_mut().item_spacing.y = 0.0;
     for block in markdown_parse(markdown) {
         match block {
             MarkdownBlock::Heading(level, text) => {
                 ui.add_space(10.0);
-                styled_label(ui, &text, heading_token(level), text_color);
+                styled_label(ui, &text, heading_token(level), text_color, true);
                 ui.add_space(2.0);
             }
             MarkdownBlock::Bullet(items) => {
                 for item in items {
                     ui.add_space(2.0);
-                    ui.horizontal(|ui| {
+                    // 圆点与文字顶端对齐(horizontal_top); 行内 item_spacing.x 清零,
+                    // 左缩进/圆点-文字间距一律按手写 add_space(6.0)/add_space(8.0)
+                    // 走, 不叠加默认 8.0(AboutScreen.kt 列表项左 6 上下 2, 圆点与
+                    // 文字间距 8)。文字占满剩余宽度并换行, 续行回到文字首行左缘而
+                    // 不是圆点下方——用嵌套 ui.vertical 把宽度钉在剩余宽, 再对
+                    // Label 显式 .wrap()(订正前裸放进横排会把长条目撑出弹窗)。
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
                         ui.add_space(6.0);
-                        styled_label(ui, "\u{2022}", TypeToken::BodySmall, accent_color);
+                        styled_label(ui, "\u{2022}", TypeToken::BodySmall, accent_color, false);
                         ui.add_space(8.0);
+                        let text_w = ui.available_width();
                         let job =
                             inline_job(&markdown_parse_inline(&item), text_color, accent_color);
-                        ui.label(job);
+                        ui.vertical(|ui| {
+                            ui.set_width(text_w);
+                            ui.add(egui::Label::new(job).wrap());
+                        });
                     });
                     ui.add_space(2.0);
                 }
@@ -182,16 +201,20 @@ pub fn paint_update_dialog(
     } else {
         resolve_string("update_download")
     };
-    let modal = egui::Modal::new(egui::Id::new("about_update_dialog"))
+    let modal = egui::Modal::new(egui::Id::unique("about_update_dialog"))
         .frame(dialog_frame)
         .show(ctx, |ui| {
             ui.set_width(content_width);
             ui.vertical(|ui| {
-                styled_label(ui, &title, TypeToken::TitleLarge, scheme.on_surface);
+                // 标题→正文→按钮行的间距按手写 add_space 数值为准, 不叠加默认
+                // 竖排 item_spacing.y(4.0)。
+                ui.spacing_mut().item_spacing.y = 0.0;
+                styled_label(ui, &title, TypeToken::TitleLarge, scheme.on_surface, true);
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical()
                     .max_height(CHANGELOG_MAX_HEIGHT_DP)
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         if let Some(message) = &view.fail_message {
                             styled_label(
                                 ui,
@@ -199,6 +222,7 @@ pub fn paint_update_dialog(
                                     .replacen("%1$s", message, 1),
                                 TypeToken::BodyMedium,
                                 scheme.error,
+                                false,
                             );
                             ui.add_space(8.0);
                         }
@@ -428,6 +452,55 @@ mod tests {
             .expect("Failed 态应有主按钮(重试, primary 底色)");
         let outcome = click_at(&ctx, &scheme, &state, primary_rect.center());
         assert_eq!(outcome, UpdateDialogOutcome::Primary);
+    }
+
+    /// 步骤5: 窄视口(360)下一条很长的列表项不应把弹窗内容撑宽超过设定宽度,
+    /// 且应折成两行以上(订正前裸放进横排不换行, 会把长条目冲出弹窗)。
+    #[test]
+    fn long_bullet_item_wraps_without_exceeding_dialog_width() {
+        let ctx = app_ctx();
+        let scheme = light_scheme();
+        let state = UpdateUiState::UpdateAvailable {
+            version: "9.9.9".into(),
+            changelog: "- 这是一条非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常长的更新日志列表项, 用来验证窄视口下文字会换行而不是把弹窗撑宽"
+                .into(),
+            url: "https://example.invalid/app.apk".into(),
+        };
+        let narrow_input = |events: Vec<egui::Event>| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(360.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        let mut warm = ctx.run_ui(narrow_input(vec![]), |ui| {
+            let _ = paint_update_dialog(ui.ctx(), &scheme, &state);
+        });
+        warm.textures_delta.clear();
+        let mut settled = ctx.run_ui(narrow_input(vec![]), |ui| {
+            let _ = paint_update_dialog(ui.ctx(), &scheme, &state);
+        });
+        settled.textures_delta.clear();
+
+        let dialog_rect = find_rect_by_fill(&settled, scheme.surface_container_high)
+            .expect("UpdateAvailable 态应画出弹窗底色矩形");
+        let expected_max_width = 360.0_f32.clamp(DIALOG_MIN_WIDTH_DP, DIALOG_MAX_WIDTH_DP);
+        assert!(
+            dialog_rect.width() <= expected_max_width + 0.5,
+            "弹窗宽 {} 不应超过设定宽度 {expected_max_width}",
+            dialog_rect.width()
+        );
+
+        let bullet_rows = settled
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.rows.len() > 1 => Some(t.galley.rows.len()),
+                _ => None,
+            })
+            .max();
+        assert!(
+            bullet_rows.is_some_and(|rows| rows >= 2),
+            "长列表项应排成两行以上, 实际: {bullet_rows:?}"
+        );
     }
 
     #[test]

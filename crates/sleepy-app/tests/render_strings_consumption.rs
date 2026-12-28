@@ -134,6 +134,7 @@ fn about_page_paints_zh_labels_and_version_slots() {
             &mut sleepy_app::render::settings::AboutUpdateUi {
                 update_version: None,
                 update_check_enabled: true,
+                checking: false,
             },
         );
     });

@@ -1885,6 +1885,7 @@ fn paint_settings_page_frame(
                 let mut update = sleepy_app::render::settings::AboutUpdateUi {
                     update_version: None,
                     update_check_enabled: true,
+                    checking: false,
                 };
                 let _ = sleepy_app::render::settings::show_about_page(
                     ui,
