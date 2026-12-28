@@ -1096,6 +1096,11 @@ struct ShellApp {
     /// 生产默认 `host::external_open::open_external`(用系统默认程序打开 URL),
     /// 测试换成记录闭包断言目标串, 不真的拉起浏览器。
     external_opener: sleepy_app::host::external_open::ExternalOpener,
+    /// C06b: 反馈邮件无邮箱 / QQ 拉起失败与成功的提示文案独立槽
+    /// (与 import_toast/edit_toast 同口径, 绘制复用
+    /// `sleepy_app::render::import::show_import_message`)。
+    about_toast: Option<String>,
+    about_toast_until: Option<f64>,
 }
 
 /// 教务更新请求(SleepyNavHost onUpdateFromJw → JwImportActivity
@@ -1372,6 +1377,8 @@ impl ShellApp {
             row_pinch: Default::default(),
             schedule_week_content_description: None,
             external_opener: Box::new(sleepy_app::host::external_open::open_external),
+            about_toast: None,
+            about_toast_until: None,
         }
     }
 
@@ -3902,6 +3909,7 @@ impl eframe::App for ShellApp {
             }
         }
         self.paint_import_message(ui, scheme);
+        self.paint_about_toast(ui, scheme);
         // 帧末落盘(安卓 edit().apply() 对位): JsonFilePrefs 内部 dirty 哨兵
         // 挡在序列化之前, 本帧没有任何 set_xxx 时这里是零 IO 的空操作。
         self.persist_prefs_frame_end();
@@ -4516,11 +4524,12 @@ impl ShellApp {
     /// (AppPrefs.setUpdateNoticeDismissedVersion) + :434 关检查 → clearCache。
     fn handle_about_page_action(
         &mut self,
+        ctx: &egui::Context,
         action: Option<sleepy_app::render::settings::AboutPageAction>,
     ) {
         use sleepy_app::render::settings::AboutPageAction;
         if let Some(action) = &action {
-            route_seam::mine_about::dispatch(self, action);
+            route_seam::mine_about::dispatch(self, ctx, action);
         }
         match action {
             Some(AboutPageAction::DismissUpdate) => {
@@ -6433,6 +6442,30 @@ impl ShellApp {
         sleepy_app::render::import::show_import_message(ui.ctx(), scheme, message);
     }
 
+    /// C06b: 反馈邮件无邮箱 / QQ 拉起成功失败的短提示, 绘制复用
+    /// `show_import_message`(与 import_toast 同款 4 秒超时口径), 独立槽
+    /// 避免与导入提示互相覆盖。
+    fn show_about_toast(&mut self, message: String) {
+        self.about_toast = Some(message);
+        self.about_toast_until = None;
+    }
+
+    fn paint_about_toast(&mut self, ui: &egui::Ui, scheme: &WakeUpColorScheme) {
+        let Some(message) = self.about_toast.as_deref() else {
+            return;
+        };
+        let now = ui.input(|input| input.time);
+        let until = *self.about_toast_until.get_or_insert(now + 4.0);
+        if now >= until {
+            self.about_toast = None;
+            self.about_toast_until = None;
+            return;
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+        sleepy_app::render::import::show_import_message(ui.ctx(), scheme, message);
+    }
+
     /// D5: 悬浮小窗逐帧绘制 — 每实例 show_viewport_immediate(独立原生子视口),
     /// 帧内按 family 分发 widgets_paint 五形态生产消费。本机禁开窗口:
     /// egui Context 默认 embed_viewports=true 时走内嵌(纯 CPU 探针可跑),
@@ -7949,6 +7982,7 @@ mod host_data_wiring {
         // UpdateNotifier.dismiss(version)(AppPrefs.setUpdateNoticeDismissedVersion)
         // + :434 关检查 → clearCache。桌面宿主 match AboutPageAction 消费。
         let mut app = wired_app();
+        let ctx = app_ctx();
         let info = sleepy_app::screens::mine::update::UpdateInfo {
             version: "9.9.9".into(),
             changelog: String::new(),
@@ -7958,9 +7992,10 @@ mod host_data_wiring {
         app.update_notice.apply_result(info);
         assert!(app.update_notice.visible());
         // 真实生产路径: 渲染发 DismissUpdate → 宿主 handler 消费。
-        app.handle_about_page_action(Some(
-            sleepy_app::render::settings::AboutPageAction::DismissUpdate,
-        ));
+        app.handle_about_page_action(
+            &ctx,
+            Some(sleepy_app::render::settings::AboutPageAction::DismissUpdate),
+        );
         assert_eq!(
             app.repo.prefs().get_update_notice_dismissed_version(),
             "9.9.9",
@@ -7979,9 +8014,10 @@ mod host_data_wiring {
             });
         assert!(app.update_notice.visible());
         // 真实生产路径: 渲染发 UpdateCheckChanged(false) → 宿主 handler 消费。
-        app.handle_about_page_action(Some(
-            sleepy_app::render::settings::AboutPageAction::UpdateCheckChanged(false),
-        ));
+        app.handle_about_page_action(
+            &ctx,
+            Some(sleepy_app::render::settings::AboutPageAction::UpdateCheckChanged(false)),
+        );
         assert!(!app.update_notice.visible(), "关检查立即消失");
         assert!(!app.repo.prefs().is_update_check_enabled());
     }
@@ -7991,6 +8027,7 @@ mod host_data_wiring {
         // 基线 AboutScreen.kt:307-311: banner 主体点击浏览器开主站
         // releases tag 页, 地址用 "v${updateAvailable.version}"。
         let mut app = wired_app();
+        let ctx = app_ctx();
         app.update_notice
             .apply_result(sleepy_app::screens::mine::update::UpdateInfo {
                 version: "9.9.9".into(),
@@ -8004,9 +8041,10 @@ mod host_data_wiring {
             recorded.borrow_mut().push(target.to_owned());
             Ok(())
         });
-        app.handle_about_page_action(Some(
-            sleepy_app::render::settings::AboutPageAction::OpenUpdatePage,
-        ));
+        app.handle_about_page_action(
+            &ctx,
+            Some(sleepy_app::render::settings::AboutPageAction::OpenUpdatePage),
+        );
         assert_eq!(
             opened.borrow().as_slice(),
             ["https://github.com/lingion/sleepy/releases/tag/v9.9.9"]
@@ -8017,15 +8055,17 @@ mod host_data_wiring {
     fn about_open_update_page_is_noop_without_available_update() {
         // 没有可用更新时, 横幅本不会画出, 点击动作也不应打开任何链接。
         let mut app = wired_app();
+        let ctx = app_ctx();
         let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
         let recorded = opened.clone();
         app.external_opener = Box::new(move |target| {
             recorded.borrow_mut().push(target.to_owned());
             Ok(())
         });
-        app.handle_about_page_action(Some(
-            sleepy_app::render::settings::AboutPageAction::OpenUpdatePage,
-        ));
+        app.handle_about_page_action(
+            &ctx,
+            Some(sleepy_app::render::settings::AboutPageAction::OpenUpdatePage),
+        );
         assert!(opened.borrow().is_empty());
     }
 
@@ -8034,6 +8074,7 @@ mod host_data_wiring {
         // 作者卡(:589 固定字面量)与三条外链(:670-712 source/privacy/license,
         // 与 `about_external_links` 同名 key 的 destination 对齐)。
         let mut app = wired_app();
+        let ctx = app_ctx();
         let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
         let recorded = opened.clone();
         app.external_opener = Box::new(move |target| {
@@ -8047,7 +8088,7 @@ mod host_data_wiring {
             "about_privacy",
             "about_license_title",
         ] {
-            app.handle_about_page_action(Some(AboutPageAction::Card(key)));
+            app.handle_about_page_action(&ctx, Some(AboutPageAction::Card(key)));
         }
         assert_eq!(
             opened.borrow().as_slice(),
@@ -8065,6 +8106,7 @@ mod host_data_wiring {
         // 版本卡/反馈卡/QQ 卡等非外链 Card(key) 不应触发任何打开调用
         // (纯本地状态动作, 不在 route_seam::mine_about::open_action_target 命中)。
         let mut app = wired_app();
+        let ctx = app_ctx();
         let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
         let recorded = opened.clone();
         app.external_opener = Box::new(move |target| {
@@ -8072,8 +8114,129 @@ mod host_data_wiring {
             Ok(())
         });
         use sleepy_app::render::settings::AboutPageAction;
-        app.handle_about_page_action(Some(AboutPageAction::Card("about_version_detail")));
+        app.handle_about_page_action(&ctx, Some(AboutPageAction::Card("about_version_detail")));
         assert!(opened.borrow().is_empty());
+    }
+
+    #[test]
+    fn about_feedback_github_card_opens_issue_url_with_desktop_diagnostics() {
+        // AboutScreen.kt:134-152, diagnostic() 桌面口径(desktop_diagnostic)。
+        let mut app = wired_app();
+        let ctx = app_ctx();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(900.0, 1400.0),
+            )),
+            ..Default::default()
+        };
+        let mut warm = ctx.run_ui(input, |_ui| {});
+        warm.textures_delta.clear();
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let recorded = opened.clone();
+        app.external_opener = Box::new(move |target| {
+            recorded.borrow_mut().push(target.to_owned());
+            Ok(())
+        });
+        use sleepy_app::render::settings::AboutPageAction;
+        app.handle_about_page_action(&ctx, Some(AboutPageAction::Card("about_feedback_github")));
+        let diag = sleepy_app::screens::mine::about::Diagnostic {
+            version_name: sleepy_app::screens::mine::about::VERSION_NAME.to_owned(),
+            version_code: sleepy_app::screens::mine::about::VERSION_CODE,
+            android_version: std::env::consts::OS.to_owned(),
+            brand: std::env::consts::OS.to_owned(),
+            model: std::env::consts::ARCH.to_owned(),
+            resolution: "900x1400".to_owned(),
+            locale: sleepy_app::render::strings::current_ui_locale(),
+            is_debug: cfg!(debug_assertions),
+        };
+        let expected = sleepy_app::screens::mine::about::github_issue_url(
+            "[Sleepy] ",
+            "请描述你遇到的问题或建议：",
+            &diag,
+            Some("bug_report.yml"),
+        );
+        assert_eq!(opened.borrow().as_slice(), [expected]);
+    }
+
+    #[test]
+    fn about_feedback_email_card_opens_mailto_and_toasts_when_no_mail_app() {
+        // AboutScreen.kt:154-165: resolveActivity 失败(桌面无默认邮件程序关联
+        // mailto) → snackbar `about_feedback_no_mail_app`。
+        let mut app = wired_app();
+        let ctx = app_ctx();
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let recorded = opened.clone();
+        app.external_opener = Box::new(move |target| {
+            recorded.borrow_mut().push(target.to_owned());
+            Err("no mailto handler".to_owned())
+        });
+        use sleepy_app::render::settings::AboutPageAction;
+        app.handle_about_page_action(&ctx, Some(AboutPageAction::Card("about_feedback_email")));
+        assert!(
+            opened.borrow()[0].starts_with("mailto:lingion@hrbeu.edu.cn?subject="),
+            "应打开 mailto URI: {:?}",
+            opened.borrow()
+        );
+        assert_eq!(
+            app.about_toast,
+            Some(sleepy_app::render::strings::resolve_string(
+                "about_feedback_no_mail_app"
+            ))
+        );
+    }
+
+    #[test]
+    fn about_qq_cards_copy_group_number_and_toast_on_success_and_failure() {
+        // AboutScreen.kt:167-201: joinQqGroup 先复制群号再拉起降级链,
+        // 桌面降级链末端 = qq_web_fallback_uri; 成功提示 about_qq_copied,
+        // 失败提示 about_qq_no_qq。Card("about_qq_group")/Card("about_qq_copy")
+        // 动作相同。
+        use sleepy_app::render::settings::AboutPageAction;
+        let group_number = sleepy_app::render::strings::resolve_string("about_qq_group_number");
+        let expected_target = sleepy_app::screens::mine::about::qq_web_fallback_uri(&group_number);
+
+        let mut app = wired_app();
+        let ctx = app_ctx();
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let recorded = opened.clone();
+        app.external_opener = Box::new(move |target| {
+            recorded.borrow_mut().push(target.to_owned());
+            Ok(())
+        });
+        app.handle_about_page_action(&ctx, Some(AboutPageAction::Card("about_qq_group")));
+        assert_eq!(opened.borrow().as_slice(), [expected_target.clone()]);
+        assert_eq!(
+            app.about_toast,
+            Some(sleepy_app::render::strings::resolve_string(
+                "about_qq_copied"
+            ))
+        );
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(900.0, 1400.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |_ui| {});
+        output.textures_delta.clear();
+        assert!(
+            output.platform_output.commands.iter().any(
+                |cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if *text == group_number)
+            ),
+            "点 QQ 卡后 platform_output 应有复制群号命令"
+        );
+
+        app.about_toast = None;
+        app.external_opener = Box::new(|_target| Err("qq open failed".to_owned()));
+        app.handle_about_page_action(&ctx, Some(AboutPageAction::Card("about_qq_copy")));
+        assert_eq!(
+            app.about_toast,
+            Some(sleepy_app::render::strings::resolve_string(
+                "about_qq_no_qq"
+            ))
+        );
     }
 
     #[test]

@@ -32,7 +32,7 @@ pub(crate) fn paint(
         update_check_enabled: app.repo.prefs().is_update_check_enabled(),
     };
     let about_action = show_about_page(ui, scheme, settings_style, &version, &mut update_ui);
-    app.handle_about_page_action(about_action);
+    app.handle_about_page_action(ui.ctx(), about_action);
 }
 
 /// C06a: 关于页点击出口的用系统打开链接分派——仅决策"点哪打开哪",
@@ -74,10 +74,97 @@ pub(crate) fn open_action_target(
     }
 }
 
+/// 桌面诊断信息(FeedbackComposer.kt diagnostic() 对位, 基线 AboutScreen.kt:138-147):
+/// 版本真源沿用 about.rs 常量; 桌面没有 Android Build/Configuration, 按口径
+/// androidVersion/brand 填 `std::env::consts::OS`(拿不到系统版本号, 只填系统名),
+/// model 填 `std::env::consts::ARCH`; resolution 取窗口逻辑尺寸 "宽x高";
+/// locale 取当前界面语言代码; isDebug = `cfg!(debug_assertions)`。
+fn desktop_diagnostic(ctx: &egui::Context) -> sleepy_app::screens::mine::about::Diagnostic {
+    let rect = ctx.viewport_rect();
+    sleepy_app::screens::mine::about::Diagnostic {
+        version_name: sleepy_app::screens::mine::about::VERSION_NAME.to_owned(),
+        version_code: sleepy_app::screens::mine::about::VERSION_CODE,
+        android_version: std::env::consts::OS.to_owned(),
+        brand: std::env::consts::OS.to_owned(),
+        model: std::env::consts::ARCH.to_owned(),
+        resolution: format!(
+            "{}x{}",
+            rect.width().round() as i64,
+            rect.height().round() as i64
+        ),
+        locale: sleepy_app::render::strings::current_ui_locale(),
+        is_debug: cfg!(debug_assertions),
+    }
+}
+
+/// C06b: 反馈按钮/QQ 群卡接线。基线:
+/// - `Card("about_feedback_github")`: AboutScreen.kt:134-152, `github_issue_url`
+///   取固定 title/body/template, diag 取 `desktop_diagnostic`。
+/// - `Card("about_feedback_email")`: :154-165, `mailto_uri` 取
+///   `about_feedback_email_subject`/`about_feedback_email_body`; 打开失败
+///   (桌面无默认邮件程序关联 mailto) 提示 `about_feedback_no_mail_app`。
+/// - `Card("about_qq_group")`/`Card("about_qq_copy")`: :167-201, 两者动作相同
+///   (整行点击与尾部复制按钮共用 joinQqGroup)——先复制群号到剪贴板
+///   (`ctx.copy_text`), 再打开 `qq_web_fallback_uri`(桌面无手机 QQ 跳转协议,
+///   直接走网页加群兜底); 成功提示 `about_qq_copied`, 失败提示
+///   `about_qq_no_qq`。
+fn dispatch_feedback_and_qq(
+    app: &mut ShellApp,
+    ctx: &egui::Context,
+    action: &sleepy_app::render::settings::AboutPageAction,
+) -> bool {
+    use sleepy_app::render::settings::AboutPageAction;
+    use sleepy_app::render::strings::resolve_string;
+    use sleepy_app::screens::mine::about::{github_issue_url, mailto_uri, qq_web_fallback_uri};
+    match action {
+        AboutPageAction::Card("about_feedback_github") => {
+            let diag = desktop_diagnostic(ctx);
+            let target = github_issue_url(
+                "[Sleepy] ",
+                "请描述你遇到的问题或建议：",
+                &diag,
+                Some("bug_report.yml"),
+            );
+            let _ = (app.external_opener)(&target);
+            true
+        }
+        AboutPageAction::Card("about_feedback_email") => {
+            let diag = desktop_diagnostic(ctx);
+            let subject = resolve_string("about_feedback_email_subject");
+            let body = resolve_string("about_feedback_email_body");
+            let target = mailto_uri(&subject, &body, &diag);
+            if (app.external_opener)(&target).is_err() {
+                app.show_about_toast(resolve_string("about_feedback_no_mail_app"));
+            }
+            true
+        }
+        AboutPageAction::Card("about_qq_group") | AboutPageAction::Card("about_qq_copy") => {
+            let group_number = resolve_string("about_qq_group_number");
+            ctx.copy_text(group_number.clone());
+            let target = qq_web_fallback_uri(&group_number);
+            if (app.external_opener)(&target).is_ok() {
+                app.show_about_toast(resolve_string("about_qq_copied"));
+            } else {
+                app.show_about_toast(resolve_string("about_qq_no_qq"));
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
 /// 真正执行打开: 取目标串后交给 `app.external_opener`; 失败只落决策层静默
 /// (平台面归 CI/用户机, 与 `OpenUpdatePage` 注释"真实浏览器唤起平台面归 CI"
-/// 同口径, 本层不弹 UI 提示)。
-pub(crate) fn dispatch(app: &mut ShellApp, action: &sleepy_app::render::settings::AboutPageAction) {
+/// 同口径, 本层不弹 UI 提示)。反馈/QQ 三张卡走独立分支(诊断串拼装/剪贴板/
+/// 成败提示), 其余沿用 `open_action_target` 的静态目标查表。
+pub(crate) fn dispatch(
+    app: &mut ShellApp,
+    ctx: &egui::Context,
+    action: &sleepy_app::render::settings::AboutPageAction,
+) {
+    if dispatch_feedback_and_qq(app, ctx, action) {
+        return;
+    }
     if let Some(target) = open_action_target(app, action) {
         let _ = (app.external_opener)(target.as_ref());
     }
