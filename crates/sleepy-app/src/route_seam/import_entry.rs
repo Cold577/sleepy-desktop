@@ -14,6 +14,9 @@ pub(crate) fn paint_import_entry(
     // 连跳两相导致宣布帧不上屏。
     if ui.ctx().current_pass_index() == 0 {
         app.pump_diag_dump();
+        // 义务 8c(续五): 选择窗口后台结果帧泵(与诊断包同口径, 多 pass 帧
+        // 只在首 pass 推进)。
+        app.pump_import_file_pick();
     }
     let adding = app.import_adding_courses;
     if app.import_state.is_none() {
@@ -93,6 +96,15 @@ pub(crate) fn paint_import_entry(
         ))
     {
         app.open_existing_tables_dialog();
+    }
+    // app-closeout 义务 8c(续六): File 行(ImportSheet.kt:512-520)消费 ——
+    // 后台线程打开系统选择文件窗口, 结果走帧泵 pump_import_file_pick。
+    if action
+        == Some(sleepy_app::render::import::EntryPaintAction::Row(
+            sleepy_app::screens::import::entry::EntryKind::File,
+        ))
+    {
+        app.open_import_file_picker();
     }
     // app-closeout 义务 8c(续): AiPrompt 行(ImportSheet.kt:484-497,1090-1094)
     // 消费 —— 把 AI 转换提示词写入系统剪贴板, 复用既有 import_toast 短条

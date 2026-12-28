@@ -966,6 +966,13 @@ struct ShellApp {
     /// schedule_undo_none/schedule_redo_none; 真实 Toast 平台面 CI)。
     schedule_toast: Option<String>,
     import_transport: Option<sleepy_app::desktop::wakeup_client::ReqwestTransport>,
+    /// File 行(ImportSheet.kt:262-283/:512-520)选择窗口接缝: 生产走 rfd,
+    /// 测试注入假现(不弹真窗口)。Arc 供后台线程 clone。
+    import_file_picker: std::sync::Arc<dyn sleepy_app::desktop::file_picker::ImportFilePicker>,
+    /// 选择窗口后台线程 → mpsc 回帧泵(`None` 之外的收件 = 取消或未选中,
+    /// 对位 :263-264 `uri?.let`); `Some` 期间入口页各行走既有
+    /// `is_loading` 判据不可点(:267 `isLoading = true`)。
+    import_file_pick_rx: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
     // host-runtime 义务 2: 单实例通道宿主接线(等待线程 → mpsc → 帧 drain)。
     instance_wiring: sleepy_app::host::instance_wiring::InstanceWiring,
     channel_rx:
@@ -1299,6 +1306,10 @@ impl ShellApp {
             // 基线 Android HttpURLConnection 构造无对位失败分支; None 时
             // ParseText 走 ReadFailed 报"网络客户端初始化失败"(桌面新增面)。
             import_transport: sleepy_app::desktop::wakeup_client::ReqwestTransport::new().ok(),
+            import_file_picker: std::sync::Arc::new(
+                sleepy_app::desktop::file_picker::RfdFilePicker,
+            ),
+            import_file_pick_rx: None,
             instance_wiring: sleepy_app::host::instance_wiring::InstanceWiring::new(),
             channel_rx: None,
             pending_backup_bytes: None,
@@ -1415,6 +1426,7 @@ impl ShellApp {
         self.confirm_rows.clear();
         self.pure_period_name.clear();
         self.import_existing_tables_open = false;
+        self.import_file_pick_rx = None;
         let has_target = target > 0 && self.repo.get_table(target).is_some();
         self.import_adding_courses = adding_courses;
         self.import_target_table_id = target;
@@ -5090,6 +5102,85 @@ impl ShellApp {
     /// ExistingTables 入口行点击(ImportSheet.kt:400-406 onClick): 打开弹窗。
     pub(crate) fn open_existing_tables_dialog(&mut self) {
         self.import_existing_tables_open = true;
+    }
+
+    /// File 入口行点击(ImportSheet.kt:512-520 onClick): 后台线程打开选择
+    /// 窗口(真实弹窗/测试假现由 `import_file_picker` 决定), 结果走 mpsc
+    /// 回帧泵; 重复点击(已有未完成选择)直接忽略, 不重开第二个窗口。
+    pub(crate) fn open_import_file_picker(&mut self) {
+        if self.import_file_pick_rx.is_some() {
+            return;
+        }
+        let picker = self.import_file_picker.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(picker.pick_file());
+        });
+        self.import_file_pick_rx = Some(rx);
+        if let Some(state) = self.import_state.as_mut() {
+            state.set_loading(true);
+        }
+    }
+
+    /// 帧泵: 选择窗口后台结果到达即消费并清管道(对位 `drain_update_check`
+    /// 同款折算)。取消/未选中(`Ok(None)`)与线程异常断开都原状恢复、不报错
+    /// (:263-264 `uri?.let` 对 null 直接跳过)。
+    pub(crate) fn pump_import_file_pick(&mut self) {
+        let Some(rx) = &self.import_file_pick_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Some(path)) => {
+                self.import_file_pick_rx = None;
+                self.handle_import_file_picked(path);
+            }
+            Ok(None) => {
+                self.import_file_pick_rx = None;
+                if let Some(state) = self.import_state.as_mut() {
+                    state.set_loading(false);
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.import_file_pick_rx = None;
+                if let Some(state) = self.import_state.as_mut() {
+                    state.set_loading(false);
+                }
+            }
+        }
+    }
+
+    /// 选中文件(:264-278): UTF-8 读取(坏字节替换而非失败, 对位
+    /// `bufferedReader` 默认 UTF-8 宽容解码), 交同一
+    /// `buildImportPreview`/`acceptPreview` 入口(:276, 与粘贴解析复用
+    /// `run_import_parse` 单点)。读取失败按 read_failed 文案报错, 保持
+    /// 页面不收(:279-282 catch 不关对话, 预览弹窗仅在有 preview 态时出现)。
+    fn handle_import_file_picked(&mut self, path: std::path::PathBuf) {
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                self.import_text = String::from_utf8_lossy(&bytes).into_owned();
+                if let Some(transport) = self.import_transport.clone() {
+                    self.run_import_parse(&transport);
+                } else if let Some(state) = self.import_state.as_mut() {
+                    state.set_loading(false);
+                    // desktop_new (修复轮 1 F4) 同一报错面: reqwest client
+                    // 构造失败, 与 ParseText 分支复用同一条文案, 不新造一条。
+                    state.report_error(
+                        sleepy_app::screens::import::entry::ImportError::ReadFailed,
+                        "网络客户端初始化失败",
+                    );
+                }
+            }
+            Err(e) => {
+                if let Some(state) = self.import_state.as_mut() {
+                    state.set_loading(false);
+                    state.report_error(
+                        sleepy_app::screens::import::entry::ImportError::ReadFailed,
+                        &e.to_string(),
+                    );
+                }
+            }
+        }
     }
 
     /// ExistingTables 弹窗绘制与动作分发(:766-826)。
@@ -11977,6 +12068,113 @@ mod host_import_preview_wiring {
             .expect("非空课表应进入勾选预览");
         assert_eq!(2, staged.parse_result.courses.len(), "课程数应与源课表一致");
         assert_eq!(app.import_target_table_id, staged.target_table_id);
+    }
+
+    /// File 行测试用假选择窗口: 固定返回一个配置好的路径/`None`(取消),
+    /// 不弹真窗口(:1-4 条纪律, 本机/CI 零 GUI)。
+    struct FakeFilePicker(std::sync::Mutex<Option<std::path::PathBuf>>);
+
+    impl sleepy_app::desktop::file_picker::ImportFilePicker for FakeFilePicker {
+        fn pick_file(&self) -> Option<std::path::PathBuf> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    /// 后台线程 + mpsc 的测试助手: 轮询帧泵直到管道清空(选中/取消/失败任一
+    /// 收尾), 超时视为测试失败(不无限等待)。
+    fn drain_file_pick_until_done(app: &mut ShellApp) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.pump_import_file_pick();
+            if app.import_file_pick_rx.is_none() {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "选择窗口后台结果超时未到达"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn file_row_valid_selection_enters_preview() {
+        let mut app = import_app();
+        app.push_import_entry(false);
+        let path = std::env::temp_dir().join(format!(
+            "sleepy_import_test_valid_{}_{}.json",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::write(&path, NEW_TABLE_JSON).unwrap();
+        app.import_file_picker =
+            std::sync::Arc::new(FakeFilePicker(std::sync::Mutex::new(Some(path.clone()))));
+        app.open_import_file_picker();
+        assert!(
+            app.import_state
+                .as_ref()
+                .unwrap()
+                .rows()
+                .iter()
+                .all(|r| !r.enabled),
+            "选择窗口等待期间各行应不可点"
+        );
+        drain_file_pick_until_done(&mut app);
+        assert!(app.import_preview.is_some(), "有效文件应进入预览");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_row_cancel_then_reclick_opens_new_picker() {
+        let mut app = import_app();
+        app.push_import_entry(false);
+        app.import_file_picker = std::sync::Arc::new(FakeFilePicker(std::sync::Mutex::new(None)));
+        app.open_import_file_picker();
+        drain_file_pick_until_done(&mut app);
+        assert!(app.import_file_pick_rx.is_none());
+        assert!(
+            app.import_state
+                .as_ref()
+                .unwrap()
+                .rows()
+                .iter()
+                .all(|r| r.enabled),
+            "取消选择应恢复原状, 新建模式各行恒可点"
+        );
+        assert!(app.import_preview.is_none(), "取消不产生预览, 也不报错");
+        assert!(app.import_state.as_ref().unwrap().error_message().is_none());
+        app.open_import_file_picker();
+        assert!(
+            app.import_file_pick_rx.is_some(),
+            "取消后应能再次点击打开选择窗口"
+        );
+    }
+
+    #[test]
+    fn file_row_missing_file_reports_read_failed() {
+        let mut app = import_app();
+        app.push_import_entry(false);
+        let missing = std::env::temp_dir().join(format!(
+            "sleepy_import_test_missing_{}_{}.json",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_file(&missing);
+        app.import_file_picker =
+            std::sync::Arc::new(FakeFilePicker(std::sync::Mutex::new(Some(missing))));
+        app.open_import_file_picker();
+        drain_file_pick_until_done(&mut app);
+        let err = app
+            .import_state
+            .as_ref()
+            .unwrap()
+            .error_message()
+            .expect("读取失败应报错");
+        assert!(
+            err.starts_with("读取失败: "),
+            "应走 read_failed 文案: {err}"
+        );
+        assert!(app.import_preview.is_none());
     }
 
     #[test]
