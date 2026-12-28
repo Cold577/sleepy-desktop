@@ -130,7 +130,7 @@ impl NotificationSink for ThreadedNotifySink {
     fn show(&mut self, notification: &DesktopNotification) -> Result<(), String> {
         let notification = notification.clone();
         std::thread::spawn(move || {
-            if let Err(e) = NotifyRustSink::default().show(&notification) {
+            if let Err(e) = NotifyRustSink.show(&notification) {
                 eprintln!("sleepy: 系统通知发送失败: {e}");
             }
         });
@@ -140,7 +140,7 @@ impl NotificationSink for ThreadedNotifySink {
     fn show_muted(&mut self, notification: &DesktopNotification) -> Result<(), String> {
         let notification = notification.clone();
         std::thread::spawn(move || {
-            if let Err(e) = NotifyRustSink::default().show_muted(&notification) {
+            if let Err(e) = NotifyRustSink.show_muted(&notification) {
                 eprintln!("sleepy: 系统通知发送失败(静音): {e}");
             }
         });
