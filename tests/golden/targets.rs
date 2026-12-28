@@ -1123,17 +1123,27 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
     };
     // "scroll_bottom" 要把滚动钉在真实底部, 但下面这次 ctx.run_ui 是本次 compose
     // 唯一要留用的一帧, 画的时候还不知道内容多高。这里先用同一个 ctx 多跑一遍
-    // 量高专用帧(偏移取默认值 0, 输出整帧丢弃不用), 量出的真实偏移由
-    // paint_settings_page_frame 写进 ctx 临时数据; 下面真正那次 run_ui 再从
-    // ctx 读出它, 不借助任何任意大数。
+    // 量高专用帧(偏移取默认值 0), 量出的真实偏移由 paint_settings_page_frame
+    // 写进 ctx 临时数据; 下面真正那次 run_ui 再从 ctx 读出它, 不借助任何任意
+    // 大数。量高帧的输出图元丢弃, 但它的字体贴图增量仍是正式帧要用的字形,
+    // 不能一并丢弃, 否则正式帧会缺字形; 存成 Option, 等正式帧跑完后并进去。
+    let mut pending_measure_textures_delta: Option<egui::TexturesDelta> = None;
     if target.header_variant == "scroll_bottom" {
-        let _ = ctx.run_ui(make_input(), &paint);
+        let mut measure_output = ctx.run_ui(make_input(), &paint);
+        pending_measure_textures_delta = Some(std::mem::take(&mut measure_output.textures_delta));
     }
-    let output = ctx.run_ui(make_input(), &paint);
+    let mut output = ctx.run_ui(make_input(), &paint);
     let primitives = ctx.tessellate(output.shapes, 1.0);
+    let textures_delta = if let Some(mut measure_delta) = pending_measure_textures_delta {
+        // 量高帧在前, 正式帧在后: 以量高帧增量为底, 把正式帧增量追加进去。
+        measure_delta.append(std::mem::take(&mut output.textures_delta));
+        measure_delta
+    } else {
+        std::mem::take(&mut output.textures_delta)
+    };
     ComposedFrame {
         primitives,
-        textures_delta: output.textures_delta,
+        textures_delta,
     }
 }
 
