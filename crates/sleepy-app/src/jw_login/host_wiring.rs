@@ -709,6 +709,18 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     /// 环境)时只更新内部记账, 不触及平台调用。
     pub fn set_web_area(&mut self, rect: egui::Rect, pixels_per_point: f32) {
         let Some(bounds) = egui_rect_to_webview_bounds(rect, pixels_per_point) else {
+            // 功能错误#11: 区域换算后无效(宽或高不足 1 物理像素, 例如
+            // 窗口被缩到比工具条+导入条还矮)时, 不能留着旧 `web_bounds`
+            // 不管——`sync_webview_visibility` 只看"区域是否下发过"
+            // (`web_bounds.is_some()`), 留着旧值会让它继续判定"区域
+            // 已就绪"而显示网页, 原生网页因此会盖住被挤占空间后上移的
+            // 导入条。这里清空缓存, 调用方紧随其后的
+            // `sync_webview_visibility`(main.rs 同一帧调用, 测试里也要
+            // 紧跟着调)会据此算出"未下发"从而隐藏——显隐判定统一留在
+            // 那一处, 这里不直接调用 `set_visible`。区域恢复有效后
+            // `web_bounds` 从 `None` 重新变化, 上面的"相同则跳过"判断
+            // 不会再把"曾经有效"误当成"现在仍有效", 会重新下发。
+            self.web_bounds = None;
             return;
         };
         if self.web_bounds == Some(bounds) {
@@ -3014,6 +3026,50 @@ mod tests {
         // 相同可见状态不重复下发。
         host.sync_webview_visibility(false);
         assert_eq!(host.test_dispatched_visible().len(), 1);
+    }
+
+    /// 功能错误#11: 正常显示后区域变得无效(高度归零, 如窗口被缩到比
+    /// 工具条+导入条还矮)应立即清空缓存并隐藏, 不能让旧 `web_bounds`
+    /// 继续满足"已下发过"而让网页盖住上移后的导入条; 区域恢复有效后
+    /// 应重新下发并再次显示——覆盖正常、零高、恢复三个连续帧。
+    #[test]
+    fn webview_visibility_clears_cache_and_hides_on_invalid_area_then_restores() {
+        let mut host = LoginHost::new_without_window(fake_school(), || 0);
+
+        // 正常: 区域有效, 显示。
+        let normal_rect =
+            egui::Rect::from_min_size(egui::pos2(0.0, 64.0), egui::vec2(800.0, 400.0));
+        host.set_web_area(normal_rect, 1.0);
+        host.sync_webview_visibility(false);
+        assert_eq!(host.test_dispatched_visible(), [true]);
+
+        // 零高: `egui_rect_to_webview_bounds` 对零高返回 `None`,
+        // `set_web_area` 应清空 `web_bounds`, 紧随其后的显隐判定因此
+        // 应隐藏, 而不是继续认为区域已就绪。
+        let zero_height_rect =
+            egui::Rect::from_min_size(egui::pos2(0.0, 64.0), egui::vec2(800.0, 0.0));
+        host.set_web_area(zero_height_rect, 1.0);
+        host.sync_webview_visibility(false);
+        assert_eq!(
+            host.test_dispatched_visible(),
+            [true, false],
+            "区域失效后旧 web_bounds 不应继续满足显示条件"
+        );
+
+        // 恢复: 区域重新有效, `web_bounds` 已经是 `None`, 新 bounds 与
+        // 它必然不同, 应重新下发并再次显示。
+        host.set_web_area(normal_rect, 1.0);
+        host.sync_webview_visibility(false);
+        assert_eq!(
+            host.test_dispatched_visible(),
+            [true, false, true],
+            "区域恢复有效后应重新下发并恢复显示"
+        );
+        assert_eq!(
+            host.test_dispatched_bounds().len(),
+            2,
+            "零高帧不应下发 set_bounds, 恢复帧应重新下发一次"
+        );
     }
 
     #[test]
