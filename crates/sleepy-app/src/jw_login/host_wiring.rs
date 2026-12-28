@@ -40,13 +40,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use wry::raw_window_handle::HasWindowHandle;
 use wry::{WebContext, WebView};
 
+use crate::host::jw_capture_dispatch;
 use crate::host::jw_fetch_runtime::JwFetchRuntime;
 use crate::host::jw_fetch_session::{JwFetchSession, JwFetchSessionAction};
 use crate::jw_login::capture_bridge::{bridge_capture, CaptureBridgeError, ParsedCapture};
 use crate::jw_login::runtime::{NavigationUrlState, ViewportTimer};
 use crate::jw_login::shell::{
-    drain_login_shell_commands, open_login_webview, LoginCaptureState, LoginShellCommand,
-    LoginShellConfig, LoginShellEvent,
+    drain_login_shell_commands, open_login_webview, request_frame_capture, LoginCaptureState,
+    LoginShellCommand, LoginShellConfig, LoginShellEvent,
 };
 use sleepy_jw::catalog::School;
 
@@ -200,6 +201,47 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
         }
     }
 
+    /// onCapturePage(:601-833) 判定链入口对位("导入此页"点击接线落点)。
+    /// 先经 `jw_capture_dispatch::dispatch_capture` 路由(`jw_capture_router`
+    /// 的纯判定 + 桌面脚本落地情况二次过滤), 桌面已有静态脚本模板的分支
+    /// (ChaoxingShare/Neu)走 `JwFetchRuntime::evaluate_fetch_with_timeout`
+    /// 注入脚本, 经既有命令通道排队 evaluate; 其余分支(含 sg_asset, 见
+    /// `jw_capture_dispatch` 模块头注记的已知缺口)落回既有 Frame 抓取
+    /// (`shell::request_frame_capture`), 不编造脚本、不产生比安卓多的
+    /// 行为。`capture_id` 由调用方生成(对位安卓 `UUID.randomUUID()`,
+    /// 仅 sg_asset 分支消费, 本批两个已接线分支均不走该参数)。
+    ///
+    /// Script 分支不碰真实 WebView, 可在 `new_without_window` 场景下
+    /// 单测; Frame 分支内部调用 `request_frame_capture`, 无窗口时原样
+    /// 跳过(与 `pump` 对真实窗口的依赖一致, 测试不应触发该分支)。
+    pub fn request_capture(&mut self, capture_id: &str) -> wry::Result<()> {
+        let school = self.session.runtime().school().clone();
+        let current_url = self.session.runtime().current_url().to_string();
+        match jw_capture_dispatch::dispatch_capture(
+            school.ty.as_deref(),
+            &current_url,
+            school.enable_fetch,
+            &school.url,
+        ) {
+            jw_capture_dispatch::CaptureDispatch::Script { js, timeout_ms } => {
+                let script = self
+                    .session
+                    .runtime_mut()
+                    .evaluate_fetch_with_timeout(js, timeout_ms, capture_id, false);
+                let _ = self
+                    .commands_tx
+                    .send(LoginShellCommand::EvaluateScript(script));
+                Ok(())
+            }
+            jw_capture_dispatch::CaptureDispatch::Frame => {
+                let Some(webview) = &self.webview else {
+                    return Ok(());
+                };
+                request_frame_capture(webview, school.ty.as_deref(), self.events.clone())
+            }
+        }
+    }
+
     /// 关闭登录窗口 (对位用户返回/划走登录页)。真实 `WebView` 交给 drop
     /// 析构销毁 (wry 语义); 仍 `Pending` 时落 `Closed`, 已有终态结果保留
     /// 不覆盖 (见模块文档末段)。
@@ -259,6 +301,33 @@ mod tests {
     #[test]
     fn host_starts_pending_with_no_window() {
         let host = LoginHost::new_without_window(fake_school(), || 0);
+        assert_eq!(*host.result(), LoginHostResult::Pending);
+    }
+
+    /// request_capture Script 分支(ChaoxingShare/Neu 桌面已有静态脚本)
+    /// 不碰真实 WebView: 分派结果经命令通道排队为 EvaluateScript, `pump`
+    /// 无真实 WebView 时原样 drain 丢弃(本测试只断言排队不 panic、不误
+    /// 落终态结果——该分支不产出 `WiseduResult`/`Error`, 结果仍是
+    /// `Pending`, 直到桥回传)。
+    #[test]
+    fn request_capture_neu_queues_script_without_window() {
+        let mut school = fake_school();
+        school.ty = Some("neu".to_string());
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-1")
+            .expect("no real webview involved");
+        assert_eq!(*host.result(), LoginHostResult::Pending);
+    }
+
+    /// request_capture Frame 分支(桌面无对应脚本, 例如 wisedu/sg_asset)
+    /// 在无真实窗口场景下原样跳过, 不 panic、不误落终态结果。
+    #[test]
+    fn request_capture_falls_back_to_frame_without_window() {
+        let mut school = fake_school();
+        school.ty = Some("wisedu".to_string());
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-1")
+            .expect("no-window frame fallback is a no-op");
         assert_eq!(*host.result(), LoginHostResult::Pending);
     }
 
