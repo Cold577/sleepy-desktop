@@ -62,6 +62,18 @@ struct OtherPickerState {
     picker: DatePickerState,
 }
 
+impl Default for OtherPickerState {
+    fn default() -> Self {
+        // 仅用于满足 `IdTypeMap::remove_temp` 的 `Default` 约束占位,
+        // 该值不会被实际读取: 调用处总是先 take() 判断 Some 才使用。
+        let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).expect("valid epoch date");
+        Self {
+            source_date: epoch,
+            picker: DatePickerState::new(epoch),
+        }
+    }
+}
+
 /// 候选项展示文案 (:793/:794 noMappingLabel/pickOtherLabel): `dropdown_candidates`
 /// 是纯函数无 locale 上下文, none/other 两项按 id 覆盖成调用方传入的已本地化
 /// 文案, 其余候选沿用纯函数给出的日期标签原样。
