@@ -96,6 +96,7 @@ pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorS
         &mut app.edit_editor_state,
         &period_options,
         app.edit_pending_bind,
+        app.data_now().date(),
     );
     // P2-2: SmartPeriodEditor 拒收 Toast(SmartPeriodEditor.kt:93
     // updateConfig 拒收即 Toast, 编辑页当场可见)— 独立

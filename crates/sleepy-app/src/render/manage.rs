@@ -1542,6 +1542,11 @@ pub fn show_edit_table_form(
     delete_visible: bool,
 ) -> Option<EditTableAction> {
     let mut editor = TimeSlotEditorUiState::default();
+    // 无会话态调用方占位 today: 本委托入口无真实时钟来源, 仅影响日期
+    // 弹窗"今天"描边, 取 1970-01-01 占位(同
+    // screens/mine/settings/holiday_edit_dialog.rs `DatePopup::default` 的
+    // epoch 占位先例, 不会被实际读取)。
+    let today = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("valid epoch date");
     show_edit_table_form_with_editor(
         ui,
         scheme,
@@ -1553,6 +1558,7 @@ pub fn show_edit_table_form(
         &mut editor,
         &[],
         None,
+        today,
     )
 }
 
@@ -1622,14 +1628,106 @@ fn card_title_label(ui: &mut egui::Ui, text: &str, color: Color32) {
     )));
 }
 
+/// 开始日期弹窗帧间记忆态(同 render/time_picker_field.rs `DialogMemory`
+/// 先例): 是否打开 + 当前编辑中的日期选择器状态。
+#[derive(Clone, Debug, Default, PartialEq)]
+struct StartDatePickerMemory {
+    open: bool,
+    state: Option<crate::render::date_time_pickers::DatePickerState>,
+}
+
+/// 弹窗宽度 clamp(同 render/time_picker_field.rs 算法, 下限改用
+/// `date_time_pickers::PANEL_MIN_W_DP`, paint_date_dialog 自身容器最窄即此值)。
+const START_DATE_DIALOG_MAX_WIDTH_DP: f32 = 560.0;
+
+/// 开始日期字段 + 弹窗接线(DateTimePickers.kt `DatePickerField` 对照):
+/// `open_now` 为真时用当前 `form.start_date` 定位弹窗展示月份, 但不预选
+/// 日期(安卓语义: 刚打开直接点确定只关弹窗不写值, `DatePickerState.selected`
+/// 可表达未选态, 故不必借当前输入值兜底初选); 确认写回 yyyy-MM-dd,
+/// 取消/点遮罩/Esc 均不改值。弹窗外壳 = egui::Modal(带遮罩、
+/// Order::Foreground, 同 time_dialog_for_field 先例), paint_date_dialog
+/// 自己画容器(底色/圆角/内边距), 本层 Frame 不重复画, 只负责限宽。
+fn paint_start_date_picker_dialog(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    glass: bool,
+    form: &mut EditTableForm,
+    today: chrono::NaiveDate,
+    open_now: bool,
+) {
+    use crate::render::date_time_pickers::{
+        paint_date_dialog, DatePickerOutcome, DatePickerState, PANEL_MIN_W_DP,
+    };
+    let id = ui.make_persistent_id("edit_table_start_date_dialog");
+    let mut memory: StartDatePickerMemory = ui.memory(|m| m.data.get_temp(id)).unwrap_or_default();
+
+    if open_now {
+        let mut state = DatePickerState::from_value(&form.start_date, today);
+        state.selected = None;
+        memory.open = true;
+        memory.state = Some(state);
+    }
+
+    if memory.open {
+        let mut state = memory
+            .state
+            .clone()
+            .unwrap_or_else(|| DatePickerState::from_value(&form.start_date, today));
+        let mut keep_open = true;
+        let style = if glass {
+            UiStyle::LiquidGlass
+        } else {
+            UiStyle::Classic
+        };
+        let modal = egui::Modal::new(id.with("modal"))
+            .frame(egui::Frame::NONE)
+            .show(ui.ctx(), |ui| {
+                let dialog_width = ui
+                    .ctx()
+                    .viewport_rect()
+                    .width()
+                    .clamp(PANEL_MIN_W_DP, START_DATE_DIALOG_MAX_WIDTH_DP);
+                ui.set_width(dialog_width);
+                paint_date_dialog(ui, scheme, &mut state, style, false, &|_| true)
+            });
+        match modal.inner {
+            DatePickerOutcome::Confirm(text) => {
+                form.start_date = text;
+                keep_open = false;
+            }
+            DatePickerOutcome::Cancel => {
+                keep_open = false;
+            }
+            DatePickerOutcome::None => {
+                if modal.should_close() {
+                    keep_open = false;
+                }
+            }
+        }
+        memory.open = keep_open;
+        memory.state = if keep_open { Some(state) } else { None };
+    } else {
+        memory.state = None;
+    }
+
+    ui.memory_mut(|m| m.data.insert_temp(id, memory));
+}
+
 /// 基础信息卡(CardSection edit_table_basic_info): 标题下 12 间距, 三个输入框
-/// 间距 12, 输入框本身不改。
+/// 间距 12, 输入框本身不改, 开始日期行外加日历图标按钮与弹窗。出错态
+/// (EditTableScreen.kt 错误分流): 周数错误只高亮周数框, 其余错误只高亮
+/// 日期框, 课表名框恒不出错。
 fn paint_basic_info_card(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     glass: bool,
     form: &mut EditTableForm,
+    error: Option<&str>,
+    today: chrono::NaiveDate,
 ) {
+    let week_count_error_text = crate::render::strings::resolve_string("edit_table_max_week_error");
+    let week_count_error = error == Some(week_count_error_text.as_str());
+    let date_error = error.is_some() && !week_count_error;
     egui::Frame::new()
         .fill(scheme.surface_container)
         .corner_radius(form_card_corner(glass))
@@ -1649,17 +1747,47 @@ fn paint_basic_info_card(
                     ..Default::default()
                 },
             );
+            // 开始日期行(安卓一横排竖直居中: 填充框占满剩余宽 + 4dp 间距 +
+            // 48dp 图标按钮, 图标在框外非 trailing_icon)。item_spacing.x 清零
+            // 避免默认间距叠加 add_space(4) 导致双倍间隙。
             let start_date_label = crate::render::strings::resolve_string("edit_table_start_date");
-            crate::render::filled_text_field::filled_text_field(
-                ui,
-                scheme,
-                &mut form.start_date,
-                crate::render::filled_text_field::FilledTextFieldOptions {
-                    label: Some(&start_date_label),
-                    id_salt: Some("edit_table_start_date"),
-                    ..Default::default()
-                },
-            );
+            let select_date_label = crate::render::strings::resolve_string("select_date");
+            let mut date_icon_clicked = false;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let field_width = (ui.available_width() - 4.0 - ACTION_TOUCH_TARGET_DP).max(0.0);
+                crate::render::filled_text_field::filled_text_field(
+                    ui,
+                    scheme,
+                    &mut form.start_date,
+                    crate::render::filled_text_field::FilledTextFieldOptions {
+                        label: Some(&start_date_label),
+                        id_salt: Some("edit_table_start_date"),
+                        error: date_error,
+                        width: Some(field_width),
+                        ..Default::default()
+                    },
+                );
+                ui.add_space(4.0);
+                let (rect, response) = ui.allocate_exact_size(
+                    egui::vec2(ACTION_TOUCH_TARGET_DP, ACTION_TOUCH_TARGET_DP),
+                    egui::Sense::click(),
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, select_date_label.clone())
+                });
+                let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(24.0, 24.0));
+                paint_icon(
+                    ui.painter(),
+                    &crate::render::icons::CALENDAR_MONTH_OUTLINED,
+                    icon_rect,
+                    scheme.primary,
+                );
+                if response.clicked() {
+                    date_icon_clicked = true;
+                }
+            });
+            paint_start_date_picker_dialog(ui, scheme, glass, form, today, date_icon_clicked);
             let max_week_label = crate::render::strings::resolve_string("edit_table_max_week");
             form.max_week_text.retain(|ch| ch.is_ascii_digit());
             crate::render::filled_text_field::filled_text_field(
@@ -1669,6 +1797,7 @@ fn paint_basic_info_card(
                 crate::render::filled_text_field::FilledTextFieldOptions {
                     label: Some(&max_week_label),
                     id_salt: Some("edit_table_max_week"),
+                    error: week_count_error,
                     ..Default::default()
                 },
             );
@@ -1893,13 +2022,14 @@ pub fn show_edit_table_form_with_editor(
     editor: &mut TimeSlotEditorUiState,
     period_options: &[(i64, String, i32)],
     selected_bind: Option<i64>,
+    today: chrono::NaiveDate,
 ) -> Option<EditTableAction> {
     let mut action = None;
     egui::Frame::new()
         .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
-            paint_basic_info_card(ui, scheme, glass, form);
+            paint_basic_info_card(ui, scheme, glass, form, error, today);
             if let Some(editor_action) = paint_time_slots_card(
                 ui,
                 scheme,

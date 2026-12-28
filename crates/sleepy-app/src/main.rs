@@ -4460,6 +4460,8 @@ impl ShellApp {
     /// 按 prefs/default 自动解析。回退选表(fallback ?: default ?: first)只属
     /// pendingNew 丢弃路径 discardNewTableAndAwait(:707-717), 由 tables::
     /// fallback_table_after_discard 供该入口消费(入口归 app-closeout 批)。
+    /// 删除成功后末步(基线 EditTableScreen onDeleted 回首页): 切首页 tab
+    /// (今日优先开则今日, 否则课表), 只在删除成功走此分支, 保存/返回零改动。
     fn confirm_delete_table(&mut self, tid: i64) {
         self.repo.delete_table(tid);
         self.pipeline.reset_manual_selection();
@@ -4469,6 +4471,8 @@ impl ShellApp {
         self.edit_prev_default = None;
         self.reload_data();
         self.close_subpage();
+        let home = self.host.session().home();
+        self.host.session_mut().select(home);
     }
 
     fn paint_mine_route(
@@ -11151,6 +11155,56 @@ mod host_detail_wiring {
         );
         assert_eq!(app.repo.get_default_table().map(|t| t.id), default_before);
         let _ = current;
+    }
+
+    /// 删除课表末步(基线 EditTableScreen onDeleted finish 回首页): 今日
+    /// 优先关 → 回课表 tab; 删除前先切到其他 tab, 验证确为删除动作所致。
+    #[test]
+    fn delete_table_switches_to_schedule_tab_when_today_first_off() {
+        let (mut app, a, _b) = detail_app();
+        let tid = a.table_id;
+        assert_eq!(
+            app.host.session().home(),
+            Tab::Schedule,
+            "出厂默认今日优先关"
+        );
+        app.host.session_mut().select(Tab::Mine);
+        app.confirm_delete_table(tid);
+        assert_eq!(
+            app.host.session().selected(),
+            Tab::Schedule,
+            "今日优先关 → 删除成功后回课表 tab"
+        );
+    }
+
+    /// 同上, 今日优先开 → 回今日 tab。
+    #[test]
+    fn delete_table_switches_to_today_tab_when_today_first_on() {
+        let conn = sleepy_core::db::open_memory().unwrap();
+        let mut prefs = AppPrefs::new(JsonFilePrefs::in_memory());
+        prefs.set_start_view("today");
+        let mut app = ShellApp::with_repo(
+            sleepy_app::host::repo::Repo::new(conn, prefs, || 1_700_000_000_000),
+            None,
+        );
+        let tid = app
+            .repo
+            .insert_table(TimeTable {
+                name: "甲".to_owned(),
+                start_date: "2026-09-07".to_owned(),
+                max_week: 20,
+                ..TimeTable::default()
+            })
+            .unwrap();
+        app.reload_data();
+        assert_eq!(app.host.session().home(), Tab::Today, "今日优先开");
+        app.host.session_mut().select(Tab::Mine);
+        app.confirm_delete_table(tid);
+        assert_eq!(
+            app.host.session().selected(),
+            Tab::Today,
+            "今日优先开 → 删除成功后回今日 tab"
+        );
     }
 
     #[test]

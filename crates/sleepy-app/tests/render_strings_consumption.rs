@@ -7,6 +7,12 @@ use sleepy_app::render::choice_menu::ChoiceSession;
 use sleepy_app::theme::fonts::install_fonts;
 use sleepy_app::theme::palette::light_scheme;
 
+/// 批次固定"今天", 仅影响开始日期弹窗的"今天"描边, 与
+/// render/date_time_pickers.rs 模块文档所述金像夹具基准同值。
+fn edit_table_today() -> chrono::NaiveDate {
+    chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()
+}
+
 /// 裸键形态判定: ASCII 蛇形键(含下划线, 全小写字母数字)。
 /// 中文文案/版本串/数据面名称都不命中。
 fn is_bare_key(t: &str) -> bool {
@@ -305,6 +311,7 @@ fn edit_table_form_pending_banner_modify_click_returns_modify_policy_action() {
                         editor,
                         &[],
                         None,
+                        edit_table_today(),
                     );
                 });
         });
