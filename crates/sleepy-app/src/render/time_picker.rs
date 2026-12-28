@@ -11,8 +11,9 @@
 //!   圆形药丸、`primary` 12% 底、内容色 `primary`、17sp 居中、高度 ≥48dp。
 //!
 //! 表盘几何取自 Material3 1.5.0 `TimePickerTokens`（本机 gradle 缓存字节码核对）：
-//! 表盘 256dp、选择手柄 48dp 圆、轨道 2dp、中心点 8dp；文字 16sp bodyLarge，
-//! 未选中 `onSurface`、选中 `onPrimary`；表盘底 `surfaceContainerHighest`。
+//! 表盘 256dp、外圈半径 101dp、内圈半径 69dp、内外圈命中分界 74dp、选择手柄 48dp 圆、
+//! 轨道 2dp、中心点 8dp；文字 16sp bodyLarge，数字离手柄中心 <24dp（被手柄盖住）用
+//! `onPrimary`，否则 `onSurface`；表盘底 `surfaceContainerHighest`。
 //!
 //! 交互状态机与绘制分离：`TimePickerState` 是可单测的纯数据，绘制函数只消费它。
 
@@ -28,8 +29,12 @@ use sleepy_core::prefs::store::UiStyle;
 pub const DIAL_DIAMETER_DP: f32 = 256.0;
 /// 选择手柄直径（ClockDialSelectorHandleContainerSize 48dp）。
 pub const HANDLE_DIAMETER_DP: f32 = 48.0;
-/// 手柄外沿命中半径（256/2 = 128dp）。
-pub const HANDLE_RADIUS_DP: f32 = 128.0;
+/// 外圈半径（Material3 TimePicker `OuterCircleToSizeRatio` = 101dp / 256dp）。
+pub const OUTER_RADIUS_DP: f32 = 101.0;
+/// 内圈半径（Material3 TimePicker `InnerCircleToSizeRatio` = 69dp / 256dp）。
+pub const INNER_RADIUS_DP: f32 = 69.0;
+/// 内外圈命中判定分界（Material3 TimePicker `MaxDistance` = 74dp）。
+pub const RING_SPLIT_DP: f32 = 74.0;
 /// 中心点直径（ClockDialSelectorCenterContainerSize 8dp）。
 pub const CENTER_DOT_DP: f32 = 8.0;
 /// 轨道宽度（ClockDialSelectorTrackContainerWidth 2dp）。
@@ -118,7 +123,7 @@ pub fn dial_hour_minute(center: Pos2, point: Pos2, editing_hour: bool) -> (u8, u
         angle += 360.0;
     }
     if editing_hour {
-        let inner = radius < HANDLE_RADIUS_DP / 2.0;
+        let inner = radius < RING_SPLIT_DP;
         let base = ((angle / 30.0).round() as i32).rem_euclid(12) as u8;
         let hour = if inner {
             (base + 12).rem_euclid(24)
@@ -127,7 +132,7 @@ pub fn dial_hour_minute(center: Pos2, point: Pos2, editing_hour: bool) -> (u8, u
         };
         (hour, 0)
     } else {
-        let minute = (((angle / 6.0).round() as i32).rem_euclid(60) / 5 * 5) as u8;
+        let minute = ((((angle / 6.0 / 5.0).round() as i32) * 5).rem_euclid(60)) as u8;
         (0, minute)
     }
 }
@@ -142,6 +147,11 @@ pub fn dial_rect(outer: Rect) -> Rect {
 
 /// 当前时间在表盘上的手柄位置。
 pub fn handle_pos(center: Pos2, state: &TimePickerState) -> Pos2 {
+    let radius = if state.editing_hour && state.hour >= 12 {
+        INNER_RADIUS_DP
+    } else {
+        OUTER_RADIUS_DP
+    };
     let fraction = if state.editing_hour {
         let h = state.hour % 12;
         h as f32 / 12.0
@@ -150,8 +160,8 @@ pub fn handle_pos(center: Pos2, state: &TimePickerState) -> Pos2 {
     };
     let angle = fraction * std::f32::consts::TAU;
     Pos2::new(
-        center.x + HANDLE_RADIUS_DP * angle.sin(),
-        center.y - HANDLE_RADIUS_DP * angle.cos(),
+        center.x + radius * angle.sin(),
+        center.y - radius * angle.cos(),
     )
 }
 
@@ -192,7 +202,7 @@ pub fn paint_dial(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, state: &mut Tim
         }
         for h in 0..12u8 {
             let inner_angle = (h as f32 / 12.0) * std::f32::consts::TAU;
-            let r = HANDLE_RADIUS_DP / 2.0;
+            let r = INNER_RADIUS_DP;
             let pos = Pos2::new(
                 center.x + r * inner_angle.sin(),
                 center.y - r * inner_angle.cos(),
@@ -205,12 +215,14 @@ pub fn paint_dial(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, state: &mut Tim
             .map(|step| {
                 let m = step * 5;
                 let pos = handle_pos(center, &TimePickerState::new(0, m));
-                (format!("{m:02}"), pos, m == selected_label)
+                (format!("{m}"), pos, m == selected_label)
             })
             .collect()
     };
-    for (text, pos, selected) in labels {
-        let color = if selected {
+    for (text, pos, _selected) in labels {
+        // 数字离手柄中心足够近（<24dp）即视为被手柄盖住，换用 on_primary 保持可读。
+        let dist_to_handle = (pos - handle).length();
+        let color = if dist_to_handle < 24.0 {
             scheme.on_primary
         } else {
             scheme.on_surface
@@ -530,14 +542,86 @@ mod tests {
         let center = Pos2::new(128.0, 128.0);
         let zero = handle_pos(center, &TimePickerState::new(0, 0));
         assert!((zero.x - 128.0).abs() < 1e-3);
-        assert!((zero.y - 0.0).abs() < 1e-3);
+        assert!((zero.y - (128.0 - OUTER_RADIUS_DP)).abs() < 1e-3);
         let three = handle_pos(center, &TimePickerState::new(3, 0));
-        assert!((three.x - 256.0).abs() < 1e-3);
+        assert!((three.x - (128.0 + OUTER_RADIUS_DP)).abs() < 1e-3);
         assert!((three.y - 128.0).abs() < 1e-3);
         let mut minute_state = TimePickerState::new(0, 0);
         minute_state.toggle_field();
         minute_state.minute = 15;
         let fifteen = handle_pos(center, &minute_state);
-        assert!((fifteen.x - 256.0).abs() < 1e-3);
+        assert!((fifteen.x - (128.0 + OUTER_RADIUS_DP)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn handle_position_hour_15_uses_inner_radius_right() {
+        let center = Pos2::new(128.0, 128.0);
+        // 小时 15（下午 3 点）在正右方，走内圈半径 69。
+        let pos = handle_pos(center, &TimePickerState::new(15, 0));
+        assert!((pos.x - (center.x + INNER_RADIUS_DP)).abs() < 1e-3);
+        assert!((pos.y - center.y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn handle_position_hour_3_uses_outer_radius_right() {
+        let center = Pos2::new(128.0, 128.0);
+        // 小时 3（上午）在正右方，走外圈半径 101。
+        let pos = handle_pos(center, &TimePickerState::new(3, 0));
+        assert!((pos.x - (center.x + OUTER_RADIUS_DP)).abs() < 1e-3);
+        assert!((pos.y - center.y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn ring_split_distance_73_is_inner_75_is_outer() {
+        let center = Pos2::new(128.0, 128.0);
+        // 正上方，距离 73 落内圈 -> 12 点；距离 75 落外圈 -> 0 点。
+        assert_eq!(
+            dial_hour_minute(center, Pos2::new(128.0, 128.0 - 73.0), true).0,
+            12
+        );
+        assert_eq!(
+            dial_hour_minute(center, Pos2::new(128.0, 128.0 - 75.0), true).0,
+            0
+        );
+    }
+
+    #[test]
+    fn minute_angle_snaps_to_nearest_five() {
+        let center = Pos2::new(128.0, 128.0);
+        let point_at = |degrees: f32| {
+            let rad = degrees.to_radians();
+            Pos2::new(center.x + 100.0 * rad.sin(), center.y - 100.0 * rad.cos())
+        };
+        // 28 分 = 168 度，就近取到 30 分。
+        assert_eq!(dial_hour_minute(center, point_at(28.0 * 6.0), false).1, 30);
+        // 2 分 = 12 度，就近取到 0 分。
+        assert_eq!(dial_hour_minute(center, point_at(2.0 * 6.0), false).1, 0);
+        // 358 度，就近取到 0 分（对 60 取余）。
+        assert_eq!(dial_hour_minute(center, point_at(358.0), false).1, 0);
+    }
+
+    #[test]
+    fn handle_pos_round_trips_every_hour() {
+        let center = Pos2::new(128.0, 128.0);
+        for h in 0..24u8 {
+            let state = TimePickerState::new(h, 0);
+            let pos = handle_pos(center, &state);
+            let (hour, _) = dial_hour_minute(center, pos, true);
+            assert_eq!(hour, h, "hour {h} did not round-trip");
+        }
+    }
+
+    #[test]
+    fn handle_pos_round_trips_every_five_minute() {
+        let center = Pos2::new(128.0, 128.0);
+        for step in 0..12u8 {
+            let m = step * 5;
+            let mut state = TimePickerState::new(0, 0);
+            state.toggle_field();
+            state.minute = m;
+            let pos = handle_pos(center, &state);
+            let (_, minute) = dial_hour_minute(center, pos, false);
+            assert_eq!(minute, m, "minute {m} did not round-trip");
+        }
     }
 }
