@@ -112,6 +112,12 @@ where
     /// in-flight 调用; 桌面逐帧轮询式调用若不去重会比安卓更激进地重复
     /// 发起网络请求, 这里的去重是为了不超过安卓的请求频度, 不是额外加固)。
     pending: BTreeSet<i32>,
+    /// 批次D新增: 在途强制刷新年份集合(`refresh_year_entries` 不走
+    /// `pending` 去重, 需独立集合才能对调用方暴露"是否正在刷新"这一真实
+    /// 加载态——Android 侧对应 `HolidaySettingsScreen` 的 `isLoading` 局部
+    /// 变量在 loadJob 协程挂起期间为真, 本集合是其桌面等价物, 仅供
+    /// `is_year_loading` 读, 不参与取数/落槽判定)。
+    refreshing: BTreeSet<i32>,
     tx: Sender<YearFetchOutcome>,
     rx: Receiver<YearFetchOutcome>,
 }
@@ -128,6 +134,7 @@ where
             http,
             spawner,
             pending: BTreeSet::new(),
+            refreshing: BTreeSet::new(),
             tx,
             rx,
         }
@@ -143,6 +150,14 @@ where
         self.cache.is_year_fetch_failed(year)
     }
 
+    /// 批次D新增(桌面特有, Android 无对应导出函数——协程挂起点本身即是
+    /// "是否在等待"的天然信号, 桌面逐帧轮询需要显式暴露): 该年份是否仍有
+    /// 在途后台取数(初次取数 `pending` 或强制刷新 `refreshing` 任一命中)。
+    /// 供设置页数据源卡渲染"加载中"转圈态, 不影响取数/落槽逻辑。
+    pub fn is_year_loading(&self, year: i32) -> bool {
+        self.pending.contains(&year) || self.refreshing.contains(&year)
+    }
+
     /// 非阻塞取走后台线程已完成的取数结果并落槽(桌面特有收齐口, Android
     /// 无对应函数 — 协程挂起点本身就是"收齐", 桌面用帧驱动轮询代替)。
     /// 建议每帧调用一次(或在四个公开方法入口各自先调一次, 本文件四个
@@ -150,6 +165,7 @@ where
     pub fn drain_results<S: PrefsStore>(&mut self, prefs: &mut AppPrefs<S>) {
         while let Ok(outcome) = self.rx.try_recv() {
             self.pending.remove(&outcome.year);
+            self.refreshing.remove(&outcome.year);
             match outcome.kind {
                 FetchKind::Initial => {
                     self.apply_initial_outcome(prefs, outcome.year, outcome.result)
@@ -320,6 +336,7 @@ where
             self.cache.put_memory(year, entries.clone());
         }
         self.cache.clear_year_fetch_failed(year);
+        self.refreshing.insert(year);
         self.spawn_fetch(
             year,
             FetchKind::Refresh {

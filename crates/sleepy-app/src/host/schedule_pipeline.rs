@@ -28,7 +28,8 @@ use sleepy_core::prefs::holiday::HolidayTransferEntry;
 use sleepy_core::prefs::store::{AppPrefs, PrefsStore};
 use sleepy_core::time_table::sanitize_time_json_for_display;
 
-use crate::host::holiday_cache::cached_year_entries;
+use crate::host::holiday_fetch_pipeline::{FetchSpawner, HolidayFetchPipeline};
+use crate::host::holiday_network::HolidayHttp;
 use crate::host::repo::{resolve_selected_table_id, Repo};
 use crate::render::pages::ScheduleCardStyle;
 use crate::screens::mine::model::MineCourse;
@@ -510,13 +511,22 @@ impl SchedulePipeline {
     }
 
     /// SchedulePresentationCache.weekGreyDays(:112-148)。
-    /// 年份缓存 = getCachedYearEntries 磁盘分支(HolidayManager.kt:59-70):
-    /// loaded 标记与数据同写, 未加载年份 → 空条目; 零网络。
-    pub fn week_grey_days<S: PrefsStore, F: Fn() -> i64 + Clone>(
+    /// 批次D: 年份数据改经节假日取数管线(`HolidayFetchPipeline::get_year_entries`,
+    /// 对位 `HolidayManager.getYearEntries` 全链路——内存→磁盘→网络, 对位
+    /// `HolidayManager.kt:200-213`), 不再止步于磁盘只读分支(此前实现对位
+    /// `getCachedYearEntries` :97-104, 缺失网络兜底一环, 已在
+    /// plan_HOLIDAY_DATA.md "缺失一" 记录), 课表灰显/调休由此真正拿到网络
+    /// 数据而非永远空的磁盘缓存。
+    pub fn week_grey_days<S: PrefsStore, F: Fn() -> i64 + Clone, H, Sp>(
         &self,
         repo: &mut Repo<S, F>,
+        holiday_pipeline: &mut HolidayFetchPipeline<H, Sp>,
         week: i32,
-    ) -> BTreeSet<i32> {
+    ) -> BTreeSet<i32>
+    where
+        H: HolidayHttp + Clone,
+        Sp: FetchSpawner<H>,
+    {
         let start_date = self.current_table().map(|t| t.start_date.clone());
         let Some(start_date) = start_date else {
             return BTreeSet::new();
@@ -540,8 +550,12 @@ impl SchedulePipeline {
         for day in 1..=7 {
             dates_by_day.insert(day, date_of_week(&start_date, week, day));
         }
-        let year_entries =
-            cached_year_entries(repo.prefs(), dates_by_day.values().map(|d| d.year()));
+        let mut year_entries = BTreeMap::new();
+        for year in dates_by_day.values().map(|d| d.year()) {
+            year_entries
+                .entry(year)
+                .or_insert_with(|| holiday_pipeline.get_year_entries(repo.prefs_mut(), year));
+        }
         fast_compute_grey_days(
             &dates_by_day,
             grey_holiday,
