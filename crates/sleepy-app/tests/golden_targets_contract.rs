@@ -153,6 +153,7 @@ fn widget_targets_carry_16dp_pane_outline_and_theme_growth_direction() {
             | GoldenFamily::Picker
             | GoldenFamily::Component
             | GoldenFamily::SettingsPage
+            | GoldenFamily::WidgetScreen
             | GoldenFamily::WeekPage => assert!(meta.pane_outline.is_none(), "{}", t.id),
         }
         let expected = match t.theme {
@@ -315,8 +316,8 @@ fn scene_source_groups_p1_disabled_and_p0_count_matches() {
     }
     let total = golden_targets().len();
     assert_eq!(
-        total, 235,
-        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 组件24(含导入按钮空闲/抓取中两态×四主题 + G06-11 批五玻璃工具条折叠/展开两态×四主题) + G06-11 批六玻璃底部提示条与导入按钮2(仅 glass_light/glass_dark, 安卓该组件只在液态玻璃主题下存在, JwWebViewLoginScreen.kt:1090-1091) + 选择器8 + 课表头变体4 + 课表头无日期8(单栏/双栏×四主题) + 分段切换器4 + 下拉组件8 + 小组件编辑页2 + 设置子页18(G13H/B06: 六路由×三主题) + 提醒页滚动到底部3(三主题) + 周视图整页8(G13H/B06: 两宽度×四主题) + 教务脚本弹窗6(jw-sg-asset 批次2: 提示/输入/单选三场景×经典明暗两主题, 画法与经典/液态玻璃主题无关不拍 glass 两态)"
+        total, 247,
+        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 组件24(含导入按钮空闲/抓取中两态×四主题 + G06-11 批五玻璃工具条折叠/展开两态×四主题) + G06-11 批六玻璃底部提示条与导入按钮2(仅 glass_light/glass_dark, 安卓该组件只在液态玻璃主题下存在, JwWebViewLoginScreen.kt:1090-1091) + 选择器8 + 课表头变体4 + 课表头无日期8(单栏/双栏×四主题) + 分段切换器4 + 下拉组件8 + 小组件编辑页2 + 设置子页18(G13H/B06: 六路由×三主题) + 提醒页滚动到底部3(三主题) + 周视图整页8(G13H/B06: 两宽度×四主题) + 教务脚本弹窗6(jw-sg-asset 批次2: 提示/输入/单选三场景×经典明暗两主题, 画法与经典/液态玻璃主题无关不拍 glass 两态) + 小组件画廊/管理子页整页12(画廊折叠/展开+管理页空态/三行四场景×三主题, 与 settings 组同一套主题)"
     );
     // Cards / 导入预览 / 设置子页 P1 未接线, 不得出现在目标 id。
     for t in golden_targets() {
