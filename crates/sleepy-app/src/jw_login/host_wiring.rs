@@ -359,7 +359,20 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     /// `config`/`context`/`webview`/`sep_jar`/`timer` 理应同为 `None`
     /// (`open()`/`close()` 成对维护这五者的在场性), 任一缺失都按"当前
     /// 不具备重建条件"处理, 不 panic。
+    ///
+    /// 审查条目 7: 对位安卓 :559-563 `onToggleUa`——`cancelCapture()`
+    /// 恒在最前面调用, 不等重建结果。原先本方法完全没有调用取消, 导致
+    /// 脚本抓取后点切换、旧结果在点击后/新页面开始前排队时, `main.rs`
+    /// 仍先重建再消费事件, 实际抓取编号(`host/jw_fetch_runtime.rs` 的
+    /// `JwFetchBudget`)未取消, 旧结果仍能通过校验。经统一的
+    /// `cancel_capture` 同时清空整帧抓取的 `frame_host` 并自增
+    /// `frame_generation`, 按窗口代次过滤旧事件(审查条目 8 的同一防线)。
+    /// 取消动作与是否存在真实窗口无关, 故放在五元组解构之前——与安卓
+    /// 按钮点击时序一致(按钮本身 `enabled = webViewRef != null`, 无
+    /// 真实窗口时这条分支本就不会被触发, 这里提前执行不改变无窗口场景
+    /// 下的后续 `Ok(())` 早退行为)。
     pub fn toggle_desktop_ua<W: HasWindowHandle>(&mut self, parent: &W) -> wry::Result<()> {
+        self.cancel_capture();
         let (Some(mut config), Some(mut context), Some(old_webview), Some(sep_jar), Some(timer)) = (
             self.config.take(),
             self.context.take(),
@@ -571,8 +584,16 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     /// 下方 `paint_sg_adapter_dialog` 绘制逻辑)。候选不足两个时忽略
     /// (按钮本身按 `has_multiple_sg_adapters` 不会显示, 这里再保险一层
     /// 不弹出一个没有候选可选的空框)。
+    ///
+    /// 审查条目 6: 对位安卓 :214-220 `chooseSgAdapter` 开头就是
+    /// `cancelCapture()`——多入口学校正在抓取时点"切换教务入口", 必须
+    /// 先收口旧会话(脚本抓取的 `JwFetchBudget`/`sgSessionId` 以及整帧
+    /// 抓取的 `frame_host`), 否则旧抓取仍可能在选择框停留期间送达结果。
+    /// 候选不足两个(按钮不出现)时不弹框, 也不取消——与安卓同口径, 没有
+    /// 对应点击动作就没有取消动作。
     pub fn open_adapter_dialog(&mut self) {
         if self.sg_adapter_candidates.len() > 1 {
+            self.cancel_capture();
             self.sg_adapter_dialog_open = true;
         }
     }
@@ -634,11 +655,16 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     /// 选择, 再让登录视图打开所选项的 importUrl; `index` 越界(理论上
     /// 不会发生, `can_confirm` 已核验已选中且选项数不变)时静默不做
     /// 任何事, 不 panic。
+    ///
+    /// 审查条目 6: 对位安卓 :215-218 第二次 `cancelCapture()`(确认切换
+    /// 时再收口一次, 与打开对话框前那次各自独立, 均不可少)。经统一的
+    /// `cancel_capture` 调用, 同时清空整帧抓取的 `frame_host` 并自增
+    /// `frame_generation`(原先只取消 `JwFetchRuntime` 的脚本/sg 会话)。
     fn confirm_sg_adapter_selection(&mut self, index: i32) {
         let Some(entry) = self.sg_adapter_candidates.get(index as usize).cloned() else {
             return;
         };
-        self.session.runtime_mut().cancel_capture();
+        self.cancel_capture();
         self.session
             .runtime_mut()
             .set_sg_adapter_choice(Some(entry.clone()));
@@ -681,8 +707,21 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     /// 子集(脚本抓取会话态), 供顶部工具条"返回"/"刷新"两个按钮复用——
     /// 两者在安卓侧点击时都先 `cancelCapture()` 再各自收尾(:511 返回/
     /// :578 刷新), 桌面没有理由各自重写一遍同样的取消逻辑。
+    ///
+    /// 审查条目 6/7/8 落地统一面: 不只取消 `JwFetchRuntime` 的脚本/sg
+    /// 会话抓取(原有行为), 还一并清空整帧抓取状态机 `frame_host` 并把
+    /// `frame_generation` 自增一代——打开切换入口对话框、确认切换、
+    /// 切换标识、刷新、提交网址这五个动作都经由本方法或下方
+    /// `confirm_sg_adapter_selection`/`open_adapter_dialog`/
+    /// `toggle_desktop_ua` 调用它, 不各自重写一遍。`frame_host` 置空后
+    /// `handle_frame_snapshot`/`tick_frame_retry` 两处既有的"`frame_
+    /// host.as_mut()` 为空即原样返回"分支天然拦下旧代整帧快照与到期
+    /// 重试; 额外自增代次是按审查建议再加一层防线, 即使日后 `frame_
+    /// host` 重新在场也不会被旧代次号误认。
     pub fn cancel_capture(&mut self) {
         self.session.runtime_mut().cancel_capture();
+        self.frame_host = None;
+        self.frame_generation = self.frame_generation.wrapping_add(1);
     }
 
     /// jw-login-toolbar 批新增: 工具条切换 UA 按钮读取当前是桌面版还是
@@ -3374,5 +3413,123 @@ mod tests {
              缺一个 Some 就整体短路返回假成功"
         );
         assert_eq!(rebuilt, Err("boom"));
+    }
+
+    /// 审查条目 6/7/8 共用的无真实窗口测试桩: `toggle_desktop_ua` 的
+    /// 取消动作(新加的 `self.cancel_capture()`)排在五元组解构之前,
+    /// 五元组在 `new_without_window` 场景恒为 `None`, 早退分支不会
+    /// 碰 `parent.window_handle()`, 因此本桩的方法体允许 `unreachable!`
+    /// ——测试只需要满足 `HasWindowHandle` 约束, 不会真的被调用。
+    struct NoWindowStub;
+
+    impl wry::raw_window_handle::HasWindowHandle for NoWindowStub {
+        fn window_handle(
+            &self,
+        ) -> Result<wry::raw_window_handle::WindowHandle<'_>, wry::raw_window_handle::HandleError>
+        {
+            unreachable!("new_without_window 场景下 toggle_desktop_ua 应在取走窗口句柄前早退")
+        }
+    }
+
+    /// 审查条目 7: 切换标识前应先取消正在进行的脚本抓取(真实抓取编号,
+    /// `JwFetchRuntime::budget()`), 不是只取消 `shell.rs` 里那份未接线
+    /// 的 `LoginCaptureState`。无真实窗口时 `toggle_desktop_ua` 会在
+    /// 取消之后、五元组解构处早退 `Ok(())`, 但取消本身必须已经发生。
+    #[test]
+    fn toggle_desktop_ua_cancels_running_script_capture_before_rebuild_check() {
+        let mut school = fake_school();
+        school.ty = Some("neu".to_string());
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-1", "zh-CN")
+            .expect("no real webview involved");
+        assert!(host.is_capturing(), "发起抓取后应处于抓取中");
+
+        let result = host.toggle_desktop_ua(&NoWindowStub);
+
+        assert!(
+            result.is_ok(),
+            "无真实窗口场景应早退 Ok(()), 不应触碰窗口句柄"
+        );
+        assert!(
+            !host.is_capturing(),
+            "切换标识前必须先取消正在进行的抓取, 不能让旧结果在\
+             新页面开始前排队时仍通过校验"
+        );
+    }
+
+    /// 审查条目 8: 整帧抓取在刷新/提交网址/切换标识时必须清空
+    /// `frame_host` 并递增 `frame_generation`, 不能只取消脚本分支——
+    /// 否则换窗后旧快照、到期重试仍可能跨导航交付旧结果。三个动作
+    /// 共用同一条断言体, 分别覆盖审查条目 8 点名的三个入口。
+    #[test]
+    fn refresh_submit_and_toggle_ua_all_clear_stale_frame_capture() {
+        let actions: Vec<(&str, fn(&mut LoginHost<fn() -> i64>))> = vec![
+            ("refresh", |host| host.refresh()),
+            ("submit_url", |host| {
+                host.submit_url("https://new.example.edu.cn/")
+            }),
+            ("toggle_desktop_ua", |host| {
+                let _ = host.toggle_desktop_ua(&NoWindowStub);
+            }),
+        ];
+        for (name, action) in actions {
+            let mut school = fake_school();
+            school.ty = None; // 无静态脚本的学校走 Frame 分支。
+            let mut host = LoginHost::new_without_window(school, (|| 0) as fn() -> i64);
+            let gen1 = host.begin_frame_capture_for_test(None, "https://jw.example.edu/");
+            assert!(host.is_capturing(), "{name}: 发起整帧抓取后应处于抓取中");
+
+            action(&mut host);
+
+            assert!(
+                !host.is_capturing(),
+                "{name}: 动作后不应再处于抓取中(frame_host 应已清空)"
+            );
+
+            // 旧代次的迟到整帧快照(即使带着看起来能成功交付的课表 html)
+            // 必须被原样丢弃, 不得被当成新结果误判。
+            let success_html = r#"<table><tbody><tr><td>节次</td><td><div class='curriculum-item'><div><span>课程甲</span></div><div>张</div><div>1-2周[1-2节]</div><div>A</div></div></td><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody></table>"#;
+            host.push_event_for_test(LoginShellEvent::FrameSnapshot(
+                frame_snapshot_json(success_html),
+                gen1,
+            ));
+            host.pump();
+            assert!(
+                !host.is_capturing(),
+                "{name}: 旧代次迟到快照不应重新触发抓取中状态"
+            );
+            assert_eq!(
+                *host.result(),
+                LoginHostResult::Pending,
+                "{name}: 旧代次迟到快照不应把结果误判成终态"
+            );
+        }
+    }
+
+    /// 审查条目 6: 多入口学校(东北大学, 两个 sg_asset 适配器候选)已
+    /// 选定一个适配器并开始抓取后, 点"切换教务入口"打开选择框必须先
+    /// 取消这次正在进行的抓取(对位安卓 :214 `chooseSgAdapter` 开头的
+    /// `cancelCapture()`)——不是只到确认切换那一刻才取消(:607-615),
+    /// 否则旧抓取仍可能在选择框停留期间送达结果并被当前主循环接住。
+    #[test]
+    fn open_adapter_dialog_cancels_running_capture_before_reopening() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "东北大学".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.confirm_sg_adapter_selection(0); // 先选定本科适配, 关闭选择框。
+        host.sg_adapter_dialog_open = false;
+        host.request_capture("cap-1", "zh-CN")
+            .expect("sg_asset 已选择分支不触碰真实 webview");
+        assert!(host.is_capturing(), "已选定适配器后应已开始抓取");
+
+        host.open_adapter_dialog();
+
+        assert!(
+            !host.is_capturing(),
+            "打开切换入口对话框必须先取消正在进行的旧抓取, 不能等到\
+             确认切换那一刻才取消"
+        );
+        assert!(host.sg_adapter_dialog_open, "候选足够两个时应重新弹框");
     }
 }
