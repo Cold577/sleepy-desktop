@@ -670,6 +670,279 @@ fn smoke_scene_gtk_coexist() {
     std::process::exit(0);
 }
 
+// fix/jw-login-linux 线上冒烟: 正式的 shell::open_login_webview(wry
+// webkitgtk 子窗口)在真实 eframe 主窗存活期建窗、加载 about:blank、用
+// 正式的纯函数 host_wiring::egui_rect_to_webview_bounds 换算一次区域
+// 并 set_bounds, 回读 bounds() 断言宽高都大于 200(wry 0.58.2 默认
+// 200x200 左上角, 回读到的值必须明显大于默认值, 才说明是本次下发的
+// 区域生效而不是停留在默认值)。只验证"区域下发真的生效", 不验证
+// 页面内容/可见性(上一批 fix/jw-login-webview 已覆盖, 本批未改那部分
+// 逻辑)。子进程隔离 + 完成标记后直接 exit(0), 写法与 smoke_gtk_coexist
+// 一致(避免本文件已知的收尾阶段偶发卡死)。
+#[test]
+#[ignore = "CI only: Linux 教务登录网页建窗+区域回读冒烟 (子进程隔离, xvfb+WebKitGTK), 本机禁跑 GUI"]
+#[cfg(target_os = "linux")]
+fn smoke_jw_login_webview_linux_bounds() {
+    run_scene_subprocess(
+        "smoke_scene_jw_login_webview_linux_bounds",
+        "[smoke-scene-ok] jw_login_webview_linux_bounds",
+    );
+}
+
+/// 子进程场景体: Linux 教务登录网页建窗+区域回读。
+#[test]
+#[ignore = "CI only: 子进程场景体, 由父测试 spawn 执行"]
+#[cfg(target_os = "linux")]
+fn smoke_scene_jw_login_webview_linux_bounds() {
+    if std::env::var_os(CHILD_ENV).is_none() {
+        println!("[smoke-scene-skip] jw_login_webview_linux_bounds (仅子进程执行)");
+        return;
+    }
+    use sleepy_app::jw_login::cookie_bridge::ReqwestCookieJar;
+    use sleepy_app::jw_login::host_wiring::egui_rect_to_webview_bounds;
+    use sleepy_app::jw_login::runtime::{NavigationUrlState, ThreadViewportTimer};
+    use sleepy_app::jw_login::shell::{open_login_webview, LoginShellConfig};
+
+    #[derive(Default)]
+    struct Probe {
+        frames: u32,
+        context: Option<wry::WebContext>,
+        webview: Option<wry::WebView>,
+        bounds_ok: bool,
+        started: Option<Instant>,
+    }
+
+    impl Probe {
+        fn pump_gtk(&mut self) {
+            // 与生产 main.rs 同款非阻塞泵(单帧设上限), 场景体自己
+            // 同样需要推进 GTK 主循环, 否则建窗/区域下发可能收不到
+            // 平台层回执。
+            const MAX_GTK_ITERATIONS_PER_FRAME: u32 = 64;
+            for _ in 0..MAX_GTK_ITERATIONS_PER_FRAME {
+                if !gtk::events_pending() {
+                    break;
+                }
+                gtk::main_iteration_do(false);
+            }
+        }
+    }
+
+    impl eframe::App for Probe {
+        fn ui(&mut self, _ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+            let ctx = _ui.ctx().clone();
+            if self.frames == 0 {
+                self.started = Some(Instant::now());
+                gtk::init().expect("gtk::init failed (WebKit2GTK 4.1 missing?)");
+                let mut context = wry::WebContext::new(None);
+                let config = LoginShellConfig {
+                    url: "about:blank".to_string(),
+                    desktop_ua: false,
+                    recreate_key: 0,
+                    declared_type: None,
+                };
+                let events = Arc::new(Mutex::new(Vec::new()));
+                let (commands_tx, _commands_rx) = std::sync::mpsc::channel();
+                let timer: Arc<dyn sleepy_app::jw_login::runtime::ViewportTimer + Send + Sync> =
+                    Arc::new(ThreadViewportTimer);
+                let sep_jar: Arc<Mutex<dyn sleepy_app::jw_login::cookies::CookieJar + Send>> =
+                    Arc::new(Mutex::new(ReqwestCookieJar::new(Arc::new(
+                        reqwest::cookie::Jar::default(),
+                    ))));
+                let navigation = Arc::new(Mutex::new(NavigationUrlState::new("about:blank")));
+                let generation = Arc::new(AtomicU32::new(0));
+                let webview = open_login_webview(
+                    frame,
+                    &mut context,
+                    &config,
+                    events,
+                    commands_tx,
+                    timer,
+                    sep_jar,
+                    navigation,
+                    generation,
+                )
+                .expect("open_login_webview failed");
+                self.context = Some(context);
+                self.webview = Some(webview);
+            }
+            self.pump_gtk();
+            if !self.bounds_ok {
+                if let Some(webview) = &self.webview {
+                    let rect =
+                        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
+                    if let Some(bounds) = egui_rect_to_webview_bounds(rect, 1.0) {
+                        webview.set_bounds(bounds).expect("set_bounds failed");
+                        let readback = webview.bounds().expect("bounds() failed");
+                        let size: wry::dpi::PhysicalSize<u32> = readback.size.to_physical(1.0);
+                        println!(
+                            "[smoke-observe] jw login webview bounds readback: {}x{}",
+                            size.width, size.height
+                        );
+                        assert!(
+                            size.width > 200 && size.height > 200,
+                            "区域下发后回读宽高应明显大于 wry 默认的 200x200, 实得 {}x{}",
+                            size.width,
+                            size.height
+                        );
+                        self.bounds_ok = true;
+                    }
+                }
+            }
+            if self.bounds_ok {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                ctx.request_repaint();
+            }
+            let elapsed = self.started.map(|t| t.elapsed()).unwrap_or_default();
+            assert!(
+                elapsed < Duration::from_secs(30),
+                "jw login webview bounds smoke timed out (30s wall clock, bounds_ok={})",
+                self.bounds_ok
+            );
+            self.frames += 1;
+        }
+    }
+
+    let options = smoke_native_options();
+    let result = eframe::run_native(
+        "sleepy-smoke-jw-login-linux",
+        options,
+        Box::new(|_cc| Ok(Box::new(Probe::default()))),
+    );
+    assert!(result.is_ok(), "eframe run_native failed: {result:?}");
+    println!("[smoke-scene-ok] jw_login_webview_linux_bounds");
+    // fix/smoke-gtk-exit 同款收尾绕过(见 smoke_scene_gtk_coexist 注释):
+    // 断言全部已在上面完成, 这里只是跳过已知可能卡住的线程收尾阶段。
+    use std::io::Write as _;
+    let _ = std::io::stdout().flush();
+    std::process::exit(0);
+}
+
+// fix/jw-login-linux 线上冒烟(Windows 对照项): 同一套正式入口在
+// Windows(WebView2)上做同样的建窗+区域回读检查, 不涉及 GTK 泵循环
+// (WebView2 消息随 winit 事件循环本身推进)。
+#[test]
+#[ignore = "CI only: Windows 教务登录网页建窗+区域回读冒烟 (子进程隔离), 本机禁跑 GUI"]
+#[cfg(target_os = "windows")]
+fn smoke_jw_login_webview_windows_bounds() {
+    run_scene_subprocess(
+        "smoke_scene_jw_login_webview_windows_bounds",
+        "[smoke-scene-ok] jw_login_webview_windows_bounds",
+    );
+}
+
+/// 子进程场景体: Windows 教务登录网页建窗+区域回读。
+#[test]
+#[ignore = "CI only: 子进程场景体, 由父测试 spawn 执行"]
+#[cfg(target_os = "windows")]
+fn smoke_scene_jw_login_webview_windows_bounds() {
+    if std::env::var_os(CHILD_ENV).is_none() {
+        println!("[smoke-scene-skip] jw_login_webview_windows_bounds (仅子进程执行)");
+        return;
+    }
+    use sleepy_app::jw_login::cookie_bridge::ReqwestCookieJar;
+    use sleepy_app::jw_login::host_wiring::egui_rect_to_webview_bounds;
+    use sleepy_app::jw_login::runtime::{NavigationUrlState, ThreadViewportTimer};
+    use sleepy_app::jw_login::shell::{open_login_webview, LoginShellConfig};
+
+    #[derive(Default)]
+    struct Probe {
+        frames: u32,
+        context: Option<wry::WebContext>,
+        webview: Option<wry::WebView>,
+        bounds_ok: bool,
+        started: Option<Instant>,
+    }
+
+    impl eframe::App for Probe {
+        fn ui(&mut self, _ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+            let ctx = _ui.ctx().clone();
+            if self.frames == 0 {
+                self.started = Some(Instant::now());
+                let mut context = wry::WebContext::new(None);
+                let config = LoginShellConfig {
+                    url: "about:blank".to_string(),
+                    desktop_ua: false,
+                    recreate_key: 0,
+                    declared_type: None,
+                };
+                let events = Arc::new(Mutex::new(Vec::new()));
+                let (commands_tx, _commands_rx) = std::sync::mpsc::channel();
+                let timer: Arc<dyn sleepy_app::jw_login::runtime::ViewportTimer + Send + Sync> =
+                    Arc::new(ThreadViewportTimer);
+                let sep_jar: Arc<Mutex<dyn sleepy_app::jw_login::cookies::CookieJar + Send>> =
+                    Arc::new(Mutex::new(ReqwestCookieJar::new(Arc::new(
+                        reqwest::cookie::Jar::default(),
+                    ))));
+                let navigation = Arc::new(Mutex::new(NavigationUrlState::new("about:blank")));
+                let generation = Arc::new(AtomicU32::new(0));
+                let webview = open_login_webview(
+                    frame,
+                    &mut context,
+                    &config,
+                    events,
+                    commands_tx,
+                    timer,
+                    sep_jar,
+                    navigation,
+                    generation,
+                )
+                .expect("open_login_webview failed");
+                self.context = Some(context);
+                self.webview = Some(webview);
+            }
+            if !self.bounds_ok {
+                if let Some(webview) = &self.webview {
+                    let rect =
+                        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
+                    if let Some(bounds) = egui_rect_to_webview_bounds(rect, 1.0) {
+                        webview.set_bounds(bounds).expect("set_bounds failed");
+                        let readback = webview.bounds().expect("bounds() failed");
+                        let size: wry::dpi::PhysicalSize<u32> = readback.size.to_physical(1.0);
+                        println!(
+                            "[smoke-observe] jw login webview bounds readback: {}x{}",
+                            size.width, size.height
+                        );
+                        assert!(
+                            size.width > 200 && size.height > 200,
+                            "区域下发后回读宽高应明显大于 wry 默认的 200x200, 实得 {}x{}",
+                            size.width,
+                            size.height
+                        );
+                        self.bounds_ok = true;
+                    }
+                }
+            }
+            if self.bounds_ok {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                ctx.request_repaint();
+            }
+            let elapsed = self.started.map(|t| t.elapsed()).unwrap_or_default();
+            assert!(
+                elapsed < Duration::from_secs(30),
+                "jw login webview bounds smoke timed out (30s wall clock, bounds_ok={})",
+                self.bounds_ok
+            );
+            self.frames += 1;
+        }
+    }
+
+    let options = smoke_native_options();
+    let result = eframe::run_native(
+        "sleepy-smoke-jw-login-windows",
+        options,
+        Box::new(|_cc| Ok(Box::new(Probe::default()))),
+    );
+    assert!(result.is_ok(), "eframe run_native failed: {result:?}");
+    println!("[smoke-scene-ok] jw_login_webview_windows_bounds");
+    // 同款收尾绕过, 预防 WebView2/wry 线程收尾阶段偶发卡死(未在此
+    // repo 实证, 与 Linux GTK 同款风险按保守处理)。
+    use std::io::Write as _;
+    let _ = std::io::stdout().flush();
+    std::process::exit(0);
+}
+
 #[test]
 #[ignore = "CI only: Windows 互斥/命名管道真实行为观察 (instance.rs:218-255)"]
 #[cfg(target_os = "windows")]

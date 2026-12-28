@@ -532,12 +532,35 @@ fn main() -> eframe::Result {
         // 没有数据根目录, 或锁与通道都不可用: 降级单进程直启(不崩启动)。
         None => None,
     };
-    let options = eframe::NativeOptions {
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([420.0, 800.0])
             .with_title("Sleepy"),
         ..Default::default()
     };
+    // fix/jw-login-linux: 教务登录网页是 wry webkitgtk 后端, 其 new_x11
+    // 路径只接受 Xlib 窗口句柄, 且经 gdk::Display::default() 取 X11
+    // display; winit 默认在 Wayland 桌面优先选 Wayland 后端, GDK 也会
+    // 自行挑后端, 两边都可能选不中 X11, 登录窗就打不开。只在存在 X11
+    // display 时(DISPLAY 非空; 纯 Wayland 桌面经 XWayland 同样会有这个
+    // 变量)才强制 winit 和 GDK 走 X11, DISPLAY 为空(无 XWayland 或无
+    // 图形环境)时保持原样不动, 不影响不登录的用户正常启动。
+    #[cfg(target_os = "linux")]
+    {
+        let has_x11_display = std::env::var_os("DISPLAY")
+            .map(|v| !v.is_empty())
+            .unwrap_or(false);
+        if has_x11_display {
+            // 在 gtk::init (main.rs 打开登录网页前那次) 之前让 GDK 也走
+            // X11, 不改环境变量。
+            gtk::gdk::set_allowed_backends("x11");
+            options.event_loop_builder = Some(Box::new(|builder| {
+                use winit::platform::x11::EventLoopBuilderExtX11;
+                builder.with_x11();
+            }));
+        }
+    }
     let result = eframe::run_native(
         "Sleepy",
         options,
@@ -4327,6 +4350,24 @@ impl ShellApp {
                         host.set_web_area(web_rect, pixels_per_point);
                         host.sync_webview_visibility(login_error_present);
                     }
+                    // fix/jw-login-linux: webkitgtk 后端有自己的 GTK
+                    // 主循环, 不随 winit/egui 的事件循环自动推进, 不泵
+                    // 它网页就不刷新(甚至不显示)。登录页存在期间每帧
+                    // 非阻塞泵一轮(单帧设上限避免某一帧堆积事件把这一帧
+                    // 拖久), 并请求约 16ms 后重绘以持续驱动; 离开登录页
+                    // 后(本分支不再执行)不再请求, 自然停止泵循环。
+                    #[cfg(target_os = "linux")]
+                    {
+                        const MAX_GTK_ITERATIONS_PER_FRAME: u32 = 64;
+                        for _ in 0..MAX_GTK_ITERATIONS_PER_FRAME {
+                            if !gtk::events_pending() {
+                                break;
+                            }
+                            gtk::main_iteration_do(false);
+                        }
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(16));
+                    }
                 }
             }
             // C05a 续批: 打开失败(wry 建窗错误)的用户可见反馈, 复用教务
@@ -4479,6 +4520,20 @@ impl ShellApp {
         let Some(pending) = self.pending_login_open.take() else {
             return;
         };
+        // fix/jw-login-linux: wry webkitgtk 后端(new_x11)建窗前依赖 GTK
+        // 已初始化(否则 gdk::Display::default() 判 X11DisplayNotFound);
+        // 正式程序此前没有任何 gtk::init 调用点, 只在登录窗真正要打开时
+        // 才调用一次, 不登录的用户不受影响。已经初始化过时 gtk::init
+        // 本身是幂等的(内部用 GTK_INITED 标记短路), 这里不额外去重。
+        // 失败(例如缺 X11 display)走既有的打开失败提示, 不 panic。
+        #[cfg(target_os = "linux")]
+        if let Err(err) = gtk::init() {
+            let wry_err: wry::Error = err.into();
+            self.jw_login_open_error = Some(
+                sleepy_app::jw_login::open_request::open_failure_message(&wry_err),
+            );
+            return;
+        }
         let context = wry::WebContext::new(None);
         let timer: std::sync::Arc<dyn sleepy_app::jw_login::runtime::ViewportTimer + Send + Sync> =
             std::sync::Arc::new(sleepy_app::jw_login::runtime::ThreadViewportTimer);
