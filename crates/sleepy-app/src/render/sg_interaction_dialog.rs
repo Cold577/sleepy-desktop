@@ -246,7 +246,7 @@ pub fn show_sg_interaction_dialog(
                                     if !state.submitting {
                                         let interact = ui.interact(
                                             row_response.rect,
-                                            ui.id().with(("sg_interaction_item", index)),
+                                            ui.scope_id().with(("sg_interaction_item", index)),
                                             egui::Sense::click(),
                                         );
                                         if interact.clicked() {

@@ -474,7 +474,17 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             let Some(webview) = &self.webview else {
                 return Ok(());
             };
-            return request_frame_capture(webview, school.ty.as_deref(), self.events.clone());
+            self.frame_generation = self.frame_generation.wrapping_add(1);
+            let generation = self.frame_generation;
+            self.frame_declared_type = school.ty.clone();
+            let mut frame_host = JwFrameHost::new(self.now.clone(), &self.locale);
+            let script = frame_host.request_capture(school.ty.as_deref(), &school.url);
+            self.frame_host = Some(frame_host);
+            let result = request_frame_capture(webview, &script, generation, self.events.clone());
+            if result.is_err() {
+                self.frame_host = None;
+            }
+            return result;
         }
         match sg_bridge::bridge_js(
             SG_ASSET_DATA_DIR,
