@@ -16,13 +16,15 @@
 //!   Scroll 开关 + 确认流 / Appearance 透明度滑杆与色板;
 //! - 行为设置行: 标题 + 右侧开关(置顶/穿透/锁定位, desktop 新增标记不额外绘制)。
 
+use crate::render::icons;
 use crate::render::settings::{reminder_sub_divider, settings_toggle_row};
 use crate::screens::mine::settings::layout::{group_corner_dp, SettingsStyle};
 use crate::screens::widgets::create::{CreateRequest, PinOutcome};
 use crate::screens::widgets::edit::{
     build_alias_options, build_compact_options, build_schedule_options,
-    build_scroll_toggle_decision, marker_capsule_visible, opacity_slider_change, reset_appearance,
-    swatch_click, swatch_list, EditSection, EditState, ScrollToggleDecision,
+    build_scroll_toggle_decision, default_swatch_click, marker_capsule_visible,
+    opacity_slider_change, removable_hex, reset_appearance, swatch_click, swatch_list, EditSection,
+    EditState, ScrollToggleDecision,
 };
 use crate::screens::widgets::gallery::{
     card_enabled, gallery_click, GalleryClickOutcome, GalleryInteraction, GalleryRow,
@@ -50,6 +52,59 @@ fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: egui::Co
     )));
 }
 
+/// 字面量文案绘制(不经资源键解析), 用于十六进制色值等动态文本。
+fn plain_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: egui::Color32) {
+    let mut format = text_format(token);
+    format.color = color;
+    ui.add(egui::Label::new(egui::text::LayoutJob::single_section(
+        text.to_string(),
+        format,
+    )));
+}
+
+/// 带透明度的同色(:489 strokeColor.copy(alpha=0.6f) 同口径)。
+fn with_alpha(color: egui::Color32, alpha: f32) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(
+        color.r(),
+        color.g(),
+        color.b(),
+        (alpha * 255.0).round() as u8,
+    )
+}
+
+/// 虚线圆边(AddCustomColorButton:487-495 dashPathEffect(8f,6f) 同口径): 按弧长分段,
+/// 每段 dash_len 实线 + gap_len 间隔, 用折线近似弧段(egui 无内建虚线描边)。
+fn dashed_circle_stroke(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    stroke: egui::Stroke,
+    dash_len: f32,
+    gap_len: f32,
+) {
+    let circumference = std::f32::consts::TAU * radius;
+    if circumference <= 0.0 {
+        return;
+    }
+    let period = dash_len + gap_len;
+    let mut distance = 0.0f32;
+    while distance < circumference {
+        let dash_end = (distance + dash_len).min(circumference);
+        let steps = (((dash_end - distance) / 2.0).ceil() as usize).max(1);
+        let points: Vec<egui::Pos2> = (0..=steps)
+            .map(|i| {
+                let d = distance + (dash_end - distance) * (i as f32 / steps as f32);
+                let angle = d / radius;
+                egui::pos2(
+                    center.x + radius * angle.cos(),
+                    center.y + radius * angle.sin(),
+                )
+            })
+            .collect();
+        painter.add(egui::Shape::line(points, stroke));
+        distance += period;
+    }
+}
 /// 单选行: 20dp 环 + 选中内点, 行高 48dp(基线 RadioButton 触控档)。
 fn radio_row(
     ui: &mut egui::Ui,
@@ -675,6 +730,10 @@ pub enum EditPaintAction {
     SetCompactTodayFirst(bool),
     /// 滚动开关被拨动: ShowConfirm 时壳层弹确认, Write 时直接落盘。
     Scroll(ScrollToggleDecision),
+    /// 加号点击: 打开自定义取色弹窗(状态放壳层会话结构)。
+    OpenColorPicker,
+    /// 标题行关闭按钮点击: 移除该自定义底色。
+    RemoveCustomColor(String),
 }
 
 /// 编辑页接线: 分区序消费 build_edit_sections, 每分区真实控件。
@@ -767,35 +826,158 @@ fn edit_sections(
                         action = Some(EditPaintAction::SetAppearance(next));
                     }
                 }
+                reminder_sub_divider(ui, scheme, style);
+                // 标题行(:264-299): 左标题占满, 右十六进制或默认文案, 可删时再加关闭按钮。
+                let selected_hex = crate::widgets::appearance::normalize_hex(
+                    state.appearance.background_color_hex.as_deref(),
+                );
+                let removable = removable_hex(&state.appearance, &state.custom_background_colors);
+                let row_height = 28.0f32;
+                let desired = egui::vec2(ui.available_width(), row_height);
+                let (row_rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+                let mut remove_resp = None;
+                if ui.is_rect_visible(row_rect) {
+                    plain_label(
+                        ui,
+                        &crate::render::strings::resolve_string("widget_background_color"),
+                        TypeToken::BodyMedium,
+                        scheme.on_surface,
+                    );
+                    let mut right_x = row_rect.right();
+                    if removable.is_some() {
+                        let button_rect = egui::Rect::from_center_size(
+                            egui::pos2(right_x - 14.0, row_rect.center().y),
+                            egui::vec2(28.0, 28.0),
+                        );
+                        let resp = ui.interact(
+                            button_rect,
+                            ui.scope_id()
+                                .with(("widget-remove-custom-color", state.widget_id)),
+                            egui::Sense::click(),
+                        );
+                        let resp = resp.on_hover_text(crate::render::strings::resolve_string(
+                            "widget_remove_custom_color",
+                        ));
+                        let icon_rect = egui::Rect::from_center_size(
+                            button_rect.center(),
+                            egui::vec2(16.0, 16.0),
+                        );
+                        icons::paint_icon(
+                            ui.painter(),
+                            &icons::CLOSE_OUTLINED,
+                            icon_rect,
+                            scheme.on_surface_variant,
+                        );
+                        right_x -= 28.0;
+                        remove_resp = Some(resp);
+                    }
+                    let hex_text = selected_hex.clone().unwrap_or_else(|| {
+                        crate::render::strings::resolve_string("widget_background_color_default")
+                    });
+                    let galley = ui.painter().layout_no_wrap(
+                        hex_text,
+                        text_format(TypeToken::BodySmall).font_id,
+                        scheme.on_surface_variant,
+                    );
+                    let text_pos = egui::pos2(
+                        right_x - galley.size().x,
+                        row_rect.center().y - galley.size().y / 2.0,
+                    );
+                    ui.painter()
+                        .galley(text_pos, galley, scheme.on_surface_variant);
+                }
+                if let Some(resp) = remove_resp {
+                    if resp.clicked() {
+                        if let Some(hex) = removable.clone() {
+                            action = Some(EditPaintAction::RemoveCustomColor(hex));
+                        }
+                    }
+                }
+                // 色板流式排列(:300-341): 默认色块 + 预设/自定义色板 + 加号。
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                    let default_selected = selected_hex.is_none();
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::click());
+                    if ui.is_rect_visible(rect) {
+                        let center = rect.center();
+                        ui.painter()
+                            .circle_filled(center, 18.0, scheme.surface_container_highest);
+                        let icon_rect =
+                            egui::Rect::from_center_size(center, egui::vec2(18.0, 18.0));
+                        if default_selected {
+                            ui.painter().circle_stroke(
+                                center,
+                                18.0,
+                                egui::Stroke::new(2.0, scheme.primary),
+                            );
+                            icons::paint_icon(
+                                ui.painter(),
+                                &icons::CHECK_OUTLINED,
+                                icon_rect,
+                                scheme.primary,
+                            );
+                        } else {
+                            icons::paint_icon(
+                                ui.painter(),
+                                &icons::AUTO_AWESOME_OUTLINED,
+                                icon_rect,
+                                scheme.on_surface_variant,
+                            );
+                        }
+                    }
+                    if resp.clicked() {
+                        action = Some(EditPaintAction::SetAppearance(default_swatch_click(
+                            &state.appearance,
+                        )));
+                    }
                     for hex in swatch_list(&state.custom_background_colors) {
+                        let Some(argb) = crate::widgets::appearance::parse_hex_rgb(Some(&hex))
+                        else {
+                            continue;
+                        };
+                        let fill = egui::Color32::from_rgb(
+                            ((argb >> 16) & 0xFF) as u8,
+                            ((argb >> 8) & 0xFF) as u8,
+                            (argb & 0xFF) as u8,
+                        );
                         let selected = state
                             .appearance
                             .background_color_hex
                             .as_deref()
                             .is_some_and(|h| h.eq_ignore_ascii_case(&hex));
-                        let fill = crate::widgets::appearance::parse_hex_rgb(Some(&hex))
-                            .map(|argb| {
-                                egui::Color32::from_rgb(
-                                    ((argb >> 16) & 0xFF) as u8,
-                                    ((argb >> 8) & 0xFF) as u8,
-                                    (argb & 0xFF) as u8,
-                                )
-                            })
-                            .unwrap_or(scheme.surface_container);
-                        let resp = ui.add(
-                            egui::Button::new("")
-                                .fill(fill)
-                                .corner_radius(12.0f32)
-                                .min_size(egui::vec2(32.0, 32.0)),
-                        );
-                        if selected {
-                            ui.painter().rect_stroke(
-                                resp.rect.expand(2.0),
-                                14.0f32,
-                                egui::Stroke::new(2.0, scheme.primary),
-                                egui::StrokeKind::Outside,
-                            );
+                        let (rect, resp) =
+                            ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::click());
+                        if ui.is_rect_visible(rect) {
+                            let center = rect.center();
+                            ui.painter().circle_filled(center, 18.0, fill);
+                            if selected {
+                                ui.painter().circle_stroke(
+                                    center,
+                                    18.0,
+                                    egui::Stroke::new(2.0, scheme.primary),
+                                );
+                                let check_tint =
+                                    if crate::theme::course_color::luminance_color(fill) < 0.5 {
+                                        egui::Color32::WHITE
+                                    } else {
+                                        egui::Color32::BLACK
+                                    };
+                                let icon_rect =
+                                    egui::Rect::from_center_size(center, egui::vec2(18.0, 18.0));
+                                icons::paint_icon(
+                                    ui.painter(),
+                                    &icons::CHECK_OUTLINED,
+                                    icon_rect,
+                                    check_tint,
+                                );
+                            } else {
+                                ui.painter().circle_stroke(
+                                    center,
+                                    18.0,
+                                    egui::Stroke::new(1.0, scheme.outline_variant),
+                                );
+                            }
                         }
                         if resp.clicked() {
                             action = Some(EditPaintAction::SetAppearance(swatch_click(
@@ -803,6 +985,31 @@ fn edit_sections(
                                 &hex,
                             )));
                         }
+                    }
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::click());
+                    if ui.is_rect_visible(rect) {
+                        let center = rect.center();
+                        let stroke_color = with_alpha(scheme.on_surface_variant, 0.6);
+                        dashed_circle_stroke(
+                            ui.painter(),
+                            center,
+                            17.25,
+                            egui::Stroke::new(1.5, stroke_color),
+                            8.0,
+                            6.0,
+                        );
+                        let icon_rect =
+                            egui::Rect::from_center_size(center, egui::vec2(18.0, 18.0));
+                        icons::paint_icon(
+                            ui.painter(),
+                            &icons::ADD_OUTLINED,
+                            icon_rect,
+                            scheme.on_surface_variant,
+                        );
+                    }
+                    if resp.clicked() {
+                        action = Some(EditPaintAction::OpenColorPicker);
                     }
                 });
                 if marker_capsule_visible(state.receiver_simple_name.as_deref()) {
@@ -842,12 +1049,20 @@ fn edit_sections(
                         }));
                     }
                 }
-                if ui
-                    .button(crate::render::strings::resolve_string(
-                        "widget_appearance_reset",
-                    ))
-                    .clicked()
-                {
+                // 重置行(:378-387): 整行可点, 标题 primary 色, 无右箭头。
+                let reset_desired = egui::vec2(ui.available_width(), 48.0);
+                let (reset_rect, reset_resp) =
+                    ui.allocate_exact_size(reset_desired, egui::Sense::click());
+                if ui.is_rect_visible(reset_rect) {
+                    ui.painter().text(
+                        egui::pos2(reset_rect.left(), reset_rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        crate::render::strings::resolve_string("widget_reset_appearance"),
+                        text_format(TypeToken::BodyMedium).font_id,
+                        scheme.primary,
+                    );
+                }
+                if reset_resp.clicked() {
                     action = Some(EditPaintAction::SetAppearance(reset_appearance()));
                 }
             }
@@ -1001,11 +1216,11 @@ mod appearance_toggle_tests {
     use super::*;
     use egui::{Context, Event, Modifiers, PointerButton, RawInput, Shape};
 
-    fn style() -> SettingsStyle {
+    pub(super) fn style() -> SettingsStyle {
         SettingsStyle::resolve(false, false)
     }
 
-    fn base_input() -> RawInput {
+    pub(super) fn base_input() -> RawInput {
         RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
@@ -1015,7 +1230,7 @@ mod appearance_toggle_tests {
         }
     }
 
-    fn edit_state(receiver: &str) -> EditState {
+    pub(super) fn edit_state(receiver: &str) -> EditState {
         EditState {
             widget_id: 1,
             current_binding: None,
@@ -1045,7 +1260,12 @@ mod appearance_toggle_tests {
         })
     }
 
-    fn click(ctx: &Context, scheme: &WakeUpColorScheme, state: &EditState, pos: egui::Pos2) {
+    pub(super) fn click(
+        ctx: &Context,
+        scheme: &WakeUpColorScheme,
+        state: &EditState,
+        pos: egui::Pos2,
+    ) {
         let sections = crate::screens::widgets::edit::build_edit_sections(
             state.receiver_simple_name.as_deref(),
         );
@@ -1067,7 +1287,7 @@ mod appearance_toggle_tests {
         mid.textures_delta.clear();
     }
 
-    fn release(
+    pub(super) fn release(
         ctx: &Context,
         scheme: &WakeUpColorScheme,
         state: &EditState,
@@ -1188,5 +1408,102 @@ mod appearance_toggle_tests {
             switch_track_center(&out.shapes).is_none(),
             "WeekGrid 不应出现开关轨道"
         );
+    }
+}
+
+#[cfg(test)]
+mod background_color_tests {
+    use super::appearance_toggle_tests::{base_input, click, edit_state, release, style};
+    use super::*;
+    use egui::{Context, Shape};
+
+    /// 扫描圆形色板(半径 18, 对应 36 直径色块): 返回 (圆心, 填充色) 列表,
+    /// 按圆心 x 升序(与流式排列的绘制序一致)。
+    fn circle_swatches(shapes: &[egui::epaint::ClippedShape]) -> Vec<(egui::Pos2, egui::Color32)> {
+        let mut out: Vec<(egui::Pos2, egui::Color32)> = shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Circle(circle) if (circle.radius - 18.0).abs() < 0.5 => {
+                    Some((circle.center, circle.fill))
+                }
+                _ => None,
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.x.partial_cmp(&b.0.x).unwrap());
+        out
+    }
+
+    /// 默认色块点击只清底色, 其余字段不变。
+    #[test]
+    fn default_swatch_click_only_clears_background_color() {
+        let ctx = Context::default();
+        crate::theme::fonts::install_fonts(&ctx);
+        let scheme = crate::theme::palette::light_scheme();
+        let mut state = edit_state("TodayWidgetReceiver");
+        state.appearance.background_color_hex = Some("#E3EDF7".to_string());
+        let sections = crate::screens::widgets::edit::build_edit_sections(
+            state.receiver_simple_name.as_deref(),
+        );
+
+        let mut warm = ctx.run_ui(base_input(), |ui| {
+            let _ = show_edit_page(ui, &scheme, style(), &state, &sections);
+        });
+        warm.textures_delta.clear();
+        let mut probe = ctx.run_ui(base_input(), |ui| {
+            let _ = show_edit_page(ui, &scheme, style(), &state, &sections);
+        });
+        probe.textures_delta.clear();
+
+        let swatches = circle_swatches(&probe.shapes);
+        let default_center = swatches
+            .iter()
+            .find(|(_, fill)| *fill == scheme.surface_container_highest)
+            .map(|(center, _)| *center)
+            .expect("应能画出默认色块");
+
+        click(&ctx, &scheme, &state, default_center);
+        let action = release(&ctx, &scheme, &state, default_center);
+
+        let expected = TodayWidgetAppearance {
+            background_color_hex: None,
+            ..state.appearance.clone()
+        };
+        assert_eq!(action, Some(EditPaintAction::SetAppearance(expected)));
+    }
+
+    /// 加号色块(流式排列末位, 预设色板全无选中/自定义色时紧随最后一个预设)
+    /// 点击产生打开取色动作, 不直接改外观。
+    #[test]
+    fn add_button_click_opens_color_picker() {
+        let ctx = Context::default();
+        crate::theme::fonts::install_fonts(&ctx);
+        let scheme = crate::theme::palette::light_scheme();
+        let state = edit_state("TodayWidgetReceiver");
+        let sections = crate::screens::widgets::edit::build_edit_sections(
+            state.receiver_simple_name.as_deref(),
+        );
+
+        let mut warm = ctx.run_ui(base_input(), |ui| {
+            let _ = show_edit_page(ui, &scheme, style(), &state, &sections);
+        });
+        warm.textures_delta.clear();
+        let mut probe = ctx.run_ui(base_input(), |ui| {
+            let _ = show_edit_page(ui, &scheme, style(), &state, &sections);
+        });
+        probe.textures_delta.clear();
+
+        let swatches = circle_swatches(&probe.shapes);
+        // 每个色块都画 circle_filled(底色) + circle_stroke(选中/未选中边)两个
+        // 同心圆形状, 无自定义色时 = (默认色块 + 5 个预设) x 2; 加号紧随最后
+        // 一个色块, 同一行、按 36 直径 + 10 间距的节距右移一格。
+        let expected_count = 2 * (1 + crate::widgets::appearance::PRESET_BACKGROUND_HEXES.len());
+        assert_eq!(swatches.len(), expected_count, "应画出默认色块加全部预设");
+        let last = swatches.last().copied().expect("至少有一个色块");
+        let add_center = egui::pos2(last.0.x + 36.0 + 10.0, last.0.y);
+
+        click(&ctx, &scheme, &state, add_center);
+        let action = release(&ctx, &scheme, &state, add_center);
+
+        assert_eq!(action, Some(EditPaintAction::OpenColorPicker));
     }
 }

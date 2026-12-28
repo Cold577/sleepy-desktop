@@ -3,14 +3,18 @@ use std::collections::{BTreeMap, HashMap};
 
 use chrono::{Datelike, NaiveDate};
 use sleepy_app::host::float_runtime::FloatWidgetInstance;
+use sleepy_app::render::edit_paint::{show_color_picker, CourseEditAction};
 use sleepy_app::render::strings::resolve_string_locale;
+use sleepy_app::screens::edit::color_picker::ColorPickerState;
 use sleepy_app::screens::mine::settings::layout::SettingsStyle;
 use sleepy_app::screens::widgets::edit::{
-    appearance_store, build_edit_sections, build_edit_state, scroll_confirm, EditReloadInputs,
-    EditState, ScrollConfirmDecision, ScrollToggleDecision,
+    add_custom_color_effects, appearance_store, build_edit_sections, build_edit_state,
+    remove_custom_color_effects, scroll_confirm, EditReloadInputs, EditState,
+    ScrollConfirmDecision, ScrollToggleDecision,
 };
 use sleepy_app::screens::widgets::ui::{show_edit_page, EditPaintAction};
 use sleepy_app::theme::palette::WakeUpColorScheme;
+use sleepy_app::widgets::appearance::format_rgb_hex;
 use sleepy_app::widgets::cores::{compact_window, edit::display_binding, scroll};
 use sleepy_app::widgets::geometry::compact_window_dates;
 use sleepy_app::widgets::instance_data::{WidgetFormModels, WidgetWeekSource};
@@ -31,6 +35,8 @@ pub(crate) struct WidgetEdits {
     appearance: BTreeMap<String, PrefValue>,
     active: Option<EditState>,
     confirming: bool,
+    /// 自定义取色弹窗状态(:391-401 showColorPicker); 离开编辑页或换一个小组件时清掉。
+    color_picker: Option<ColorPickerState>,
 }
 
 impl WidgetEdits {
@@ -54,6 +60,7 @@ impl WidgetEdits {
         {
             self.active = None;
             self.confirming = false;
+            self.color_picker = None;
         }
     }
 
@@ -112,6 +119,7 @@ pub(crate) fn open(app: &mut ShellApp, id: i32) {
     }
     let edits = &mut app.widget_edits;
     edits.confirming = false;
+    edits.color_picker = None;
     edits.active = Some(build_edit_state(&EditReloadInputs {
         widget_id: id,
         tables: app
@@ -168,6 +176,30 @@ fn dispatch(app: &mut ShellApp, id: i32, action: EditPaintAction) {
             scroll::write(&mut edits.scroll, id, value);
             state.scroll_enabled = value;
         }
+        EditPaintAction::OpenColorPicker => {
+            // 无主题可用的兜底路径(直调 dispatch, 如测试): 取当前底色, 缺省交给
+            // ColorPickerState::new 自身的解析失败回落(:63-69 → 0xFF6750A4)。
+            // paint() 正常路径在调用本函数前已用 scheme.surface 截获同一动作,
+            // 本分支不会在真实绘制帧里触发。
+            let initial = state
+                .appearance
+                .background_color_hex
+                .clone()
+                .unwrap_or_default();
+            edits.color_picker = Some(ColorPickerState::new(&initial));
+            return;
+        }
+        EditPaintAction::RemoveCustomColor(hex) => {
+            let Some(effects) = remove_custom_color_effects(state, &hex) else {
+                return;
+            };
+            appearance_store::remove_custom_color(&mut edits.appearance, &hex);
+            if effects.appearance_write {
+                appearance_store::write(&mut edits.appearance, id, &effects.appearance);
+            }
+            state.custom_background_colors = effects.custom_colors;
+            state.appearance = appearance_store::read(&edits.appearance, id);
+        }
     }
     app.pipeline.request_widgets_refresh();
 }
@@ -180,6 +212,7 @@ pub(crate) fn paint(
     id: i32,
 ) {
     if app.subpages.last() != Some(&Subpage::WidgetEdit(id)) {
+        app.widget_edits.color_picker = None;
         return;
     }
     let Some(state) = app
@@ -188,12 +221,23 @@ pub(crate) fn paint(
         .as_ref()
         .filter(|s| s.widget_id == id)
     else {
+        app.widget_edits.color_picker = None;
         app.close_subpage();
         return;
     };
     let sections = build_edit_sections(state.receiver_simple_name.as_deref());
+    let picker_fallback_hex = state.appearance.background_color_hex.clone();
     if let Some(action) = show_edit_page(ui, scheme, settings_style, state, &sections) {
-        dispatch(app, id, action);
+        if matches!(action, EditPaintAction::OpenColorPicker) {
+            let initial = picker_fallback_hex.unwrap_or_else(|| {
+                let s = scheme.surface;
+                let argb = ((s.r() as u32) << 16) | ((s.g() as u32) << 8) | (s.b() as u32);
+                format_rgb_hex(argb)
+            });
+            app.widget_edits.color_picker = Some(ColorPickerState::new(&initial));
+        } else {
+            dispatch(app, id, action);
+        }
         ui.ctx().request_repaint();
     }
     if app.widget_edits.confirming {
@@ -227,6 +271,43 @@ pub(crate) fn paint(
             ui.ctx().request_repaint();
         }
     }
+    if let Some(mut picker) = app.widget_edits.color_picker.take() {
+        let locale = app.repo.prefs().get_language();
+        let title = resolve_string_locale("widget_background_color_custom", &locale);
+        let picked = show_color_picker(ui, scheme, &mut picker, &title);
+        match picked {
+            Some(CourseEditAction::PickerConfirm) => {
+                let hex = picker.current_hex();
+                if apply_custom_color_pick(app, id, &hex) {
+                    app.pipeline.request_widgets_refresh();
+                }
+                ui.ctx().request_repaint();
+            }
+            Some(CourseEditAction::PickerCancel) => {
+                ui.ctx().request_repaint();
+            }
+            _ => {
+                app.widget_edits.color_picker = Some(picker);
+            }
+        }
+    }
+}
+
+/// 取色确认落库(ColorPickerDialog.onConfirm → onAddCustomBackgroundColor):
+/// add_custom_color_effects 早退(normalize 失败) → false, 否则列表+外观都写回。
+fn apply_custom_color_pick(app: &mut ShellApp, id: i32, hex: &str) -> bool {
+    let edits = &mut app.widget_edits;
+    let Some(state) = edits.active.as_mut().filter(|s| s.widget_id == id) else {
+        return false;
+    };
+    let Some(effects) = add_custom_color_effects(state, hex) else {
+        return false;
+    };
+    appearance_store::add_custom_color(&mut edits.appearance, hex);
+    appearance_store::write(&mut edits.appearance, id, &effects.appearance);
+    state.custom_background_colors = effects.custom_colors;
+    state.appearance = appearance_store::read(&edits.appearance, id);
+    true
 }
 
 #[cfg(test)]
@@ -353,5 +434,76 @@ mod tests {
             resolve_string_locale(crate::subpage_title(Subpage::WidgetEdit(id)), "en"),
             "Edit Widget"
         );
+    }
+
+    /// 确认取色(onAddCustomBackgroundColor): 自定义色列表与外观底色都要写回,
+    /// 重开该小组件编辑页后仍能读到。
+    #[test]
+    fn confirming_custom_color_writes_list_and_appearance() {
+        let (mut app, _, id) = fixture("TodayWidgetReceiver");
+        open(&mut app, id);
+        let before = app.pipeline.refresh_widgets_requests();
+        assert!(apply_custom_color_pick(&mut app, id, "#112233"));
+        assert_eq!(app.pipeline.refresh_widgets_requests(), before);
+
+        let state = app.widget_edits.active.as_ref().unwrap();
+        assert_eq!(
+            state.appearance.background_color_hex.as_deref(),
+            Some("#112233")
+        );
+        assert!(state
+            .custom_background_colors
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case("#112233")));
+
+        app.close_subpage();
+        open(&mut app, id);
+        let restored = app.widget_edits.active.as_ref().unwrap();
+        assert_eq!(
+            restored.appearance.background_color_hex.as_deref(),
+            Some("#112233")
+        );
+        assert!(restored
+            .custom_background_colors
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case("#112233")));
+    }
+
+    /// 移除当前底色命中的自定义色: 底色清空、落库写回, 列表少一项。
+    #[test]
+    fn removing_current_custom_color_clears_background_and_shrinks_list() {
+        let (mut app, _, id) = fixture("TodayWidgetReceiver");
+        open(&mut app, id);
+        assert!(apply_custom_color_pick(&mut app, id, "#112233"));
+        let before_len = app
+            .widget_edits
+            .active
+            .as_ref()
+            .unwrap()
+            .custom_background_colors
+            .len();
+
+        dispatch(
+            &mut app,
+            id,
+            EditPaintAction::RemoveCustomColor("#112233".to_string()),
+        );
+
+        let state = app.widget_edits.active.as_ref().unwrap();
+        assert_eq!(state.appearance.background_color_hex, None);
+        assert_eq!(state.custom_background_colors.len(), before_len - 1);
+        assert!(!state
+            .custom_background_colors
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case("#112233")));
+
+        app.close_subpage();
+        open(&mut app, id);
+        let restored = app.widget_edits.active.as_ref().unwrap();
+        assert_eq!(restored.appearance.background_color_hex, None);
+        assert!(!restored
+            .custom_background_colors
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case("#112233")));
     }
 }
