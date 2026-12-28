@@ -4110,7 +4110,7 @@ impl ShellApp {
         use sleepy_app::render::jw_import_capture_bar::JwImportCaptureBarAction;
         if action == JwImportCaptureBarAction::Capture && !capturing {
             let capture_id = uuid::Uuid::new_v4().to_string();
-            let _ = host.request_capture(&capture_id);
+            let _ = host.request_capture(&capture_id, &locale);
         }
     }
 

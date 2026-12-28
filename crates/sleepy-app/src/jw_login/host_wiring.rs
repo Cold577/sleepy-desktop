@@ -46,14 +46,19 @@ use wry::{WebContext, WebView};
 use crate::host::jw_capture_dispatch;
 use crate::host::jw_fetch_runtime::JwFetchRuntime;
 use crate::host::jw_fetch_session::{JwFetchSession, JwFetchSessionAction};
+use crate::host::jw_frame_host::{FrameHostOutcome, JwFrameHost};
+use crate::host::jw_wisedu::WiseduCapture;
 use crate::jw_login::capture_bridge::{bridge_capture, CaptureBridgeError, ParsedCapture};
 use crate::jw_login::outcome::retryable_error_message;
+use crate::jw_login::parsers_wiring::RegistryFrameParsers;
 use crate::jw_login::runtime::{NavigationUrlState, ViewportTimer};
 use crate::jw_login::shell::{
     drain_login_shell_commands, open_login_webview, request_frame_capture, LoginCaptureState,
     LoginShellCommand, LoginShellConfig, LoginShellEvent,
 };
+use crate::screens::import::thu_warning::thu_parser_warning;
 use sleepy_jw::catalog::School;
+use sleepy_jw::registry::ParserOutput;
 
 /// 生产时钟: 系统时间毫秒 (测试一律传假时钟, 本函数只服务 `open` 生产路径)。
 pub fn system_now_millis() -> i64 {
@@ -99,6 +104,27 @@ pub struct LoginHost<F: Fn() -> i64 + Clone> {
     /// `LoginCaptureState` 创建逻辑与命令通道分散到两处。
     _capture: LoginCaptureState,
     session: JwFetchSession<F>,
+    /// jw-login-retry 批次续作任务 1/2 新增: 帧抓取(T7 DFS)自己的时钟副本
+    /// (与 `session` 内部 `JwFetchRuntime` 同一把, 仅供本结构判定
+    /// `frame_host` 的到期重试, 不改变 `session` 既有时间语义)。
+    now: F,
+    /// 整帧抓取(T7)进行中的一轮状态机, `None` = 未发起/已收口。`is_capturing`
+    /// 据此与 Script 分支的 `budget().capture_id()` 共同判定"进行中"
+    /// (对位安卓按钮 `enabled = webViewRef != null`——安卓本身不按"是否在抓"
+    /// 置灰按钮, 桌面选择置灰以避免并发重入, 见模块文档)。
+    frame_host: Option<JwFrameHost<F>>,
+    /// 当前/最近一次整帧抓取的代次号, 每次全新发起("导入此页"点击)递增,
+    /// 组内重试沿用同一代次。`LoginShellEvent::FrameSnapshot` 携带发起时
+    /// 的代次, 与本字段不符即判定为迟到的旧代回调, 原样丢弃。
+    frame_generation: u32,
+    /// 整帧抓取发起时的声明协议型与界面语言, `tick()` 到期重发脚本/
+    /// `handle_frame_snapshot` 产出错误文案时取用。
+    frame_declared_type: Option<String>,
+    /// 当前界面语言 (`request_capture` 发起整帧抓取时的入参快照, 供
+    /// `JwFrameHost` 的 WRONG_PAGE/THU/UCAS 覆盖文案与 `finalize_frame_
+    /// delivery` 的零课程兜底文案一致使用, 不跟随 `pump` 期间的语言切换
+    /// 重新取值——与基线同一帧内文案不中途变语言的语义一致)。
+    locale: String,
     webview: Option<WebView>,
     context: Option<WebContext>,
     result: LoginHostResult,
@@ -117,7 +143,12 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             commands_rx,
             navigation: Arc::new(Mutex::new(NavigationUrlState::new(""))),
             generation: Arc::new(AtomicU32::new(0)),
-            session: JwFetchSession::new(JwFetchRuntime::new(now, school)),
+            session: JwFetchSession::new(JwFetchRuntime::new(now.clone(), school)),
+            now,
+            frame_host: None,
+            frame_generation: 0,
+            frame_declared_type: None,
+            locale: "zh-CN".to_string(),
             webview: None,
             context: None,
             result: LoginHostResult::Pending,
@@ -157,7 +188,11 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     /// 推进计时(`tick`), 把待注入脚本经命令通道回灌(真实 WebView 场景经
     /// `drain_login_shell_commands` 消化), 会话产出终态动作时落
     /// `result` 并停止继续消费(会话层自身在终态后 `tick`/`on_shell_event`
-    /// 天然不再产出脚本, 见 `JwFetchSession` 文档)。
+    /// 天然不再产出脚本, 见 `JwFetchSession` 文档)。jw-login-retry 批次
+    /// 续作任务 1/2: 同一帧内额外消费 `FrameSnapshot` 事件(`handle_frame_
+    /// snapshot`, 按代次去重)并推进整帧抓取的 1500ms 到期重试
+    /// (`tick_frame_retry`, 对位基线 `wv.postDelayed`)——两者只在
+    /// `frame_host` 在场时才做事, 与 Script 分支互不干扰。
     pub fn pump(&mut self) {
         if !matches!(self.result, LoginHostResult::Pending) {
             return;
@@ -173,6 +208,15 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
                     nav.on_page_finished(Some(url.as_str()));
                 }
             }
+            if let LoginShellEvent::FrameSnapshot(raw, generation) = event {
+                self.handle_frame_snapshot(raw, *generation);
+                if !matches!(self.result, LoginHostResult::Pending) {
+                    // 已在本轮内收口(Deliver/Error), 其余待处理事件仍按
+                    // 既有语义继续过(与 Script 分支终态后行为一致), 但
+                    // 不必再喂 frame_host。
+                    continue;
+                }
+            }
             let effect = self.session.on_shell_event(event);
             scripts.extend(effect.scripts);
             self.apply_action(effect.action);
@@ -180,6 +224,9 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
         let tick_effect = self.session.tick();
         scripts.extend(tick_effect.scripts);
         self.apply_action(tick_effect.action);
+        if matches!(self.result, LoginHostResult::Pending) {
+            self.tick_frame_retry();
+        }
         for js in &scripts {
             let _ = self
                 .commands_tx
@@ -187,6 +234,115 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
         }
         if let Some(webview) = &self.webview {
             let _ = drain_login_shell_commands(&self.commands_rx, webview);
+        }
+    }
+
+    /// `LoginShellEvent::FrameSnapshot` 消费点 (基线 captureOnce 回调
+    /// :2951-2969 + captureWithRetry 决策 :2975-2997, 经 `JwFrameHost`
+    /// 纯状态机)。`generation` 与当前代不符即为迟到的旧代回调
+    /// (jw-login-retry 批次续作任务 2: 重新点击已发起新代, 旧代回调
+    /// 不得被当成新代结果), 原样丢弃, 不碰 `frame_host`/`result`。
+    fn handle_frame_snapshot(&mut self, raw: &str, generation: u32) {
+        if generation != self.frame_generation {
+            return;
+        }
+        let Some(frame_host) = self.frame_host.as_mut() else {
+            return;
+        };
+        let parsers = RegistryFrameParsers::new();
+        let outcome = frame_host.on_frame_snapshot(Some(raw), &parsers);
+        match outcome {
+            FrameHostOutcome::RetryScheduled(_ms) => {
+                // 仍在等 1500ms 到期重试, frame_host 保留在场, 不收口。
+            }
+            FrameHostOutcome::Deliver { html } => {
+                self.frame_host = None;
+                self.finalize_frame_delivery(html);
+            }
+            FrameHostOutcome::Error { hint, .. } => {
+                self.frame_host = None;
+                self.result = LoginHostResult::FetchError(hint);
+            }
+        }
+    }
+
+    /// 基线 `deliverPageCapture` 非 THU 直通段(:246-248 `onHtmlCaptured`)
+    /// + :1150-1163 空学期分支对位: 整帧抓取交付的 html 走与 Script 分支
+    /// 相同的协议判定/解析管线(`bridge_capture`), periods/startDate 同
+    /// 基线传空(THU 学期采集另一条异步分支不在本批, 已在模块文档记档)。
+    /// 零课程时先查 THU 跳过计数(`thu_parser_warning`, 桌面已有实现,
+    /// 对位基线 :1161-1164), 非 THU 或计数为零则落通用兜底文案
+    /// (`jw_err_empty_semester`, 对位 :1163——基线 T9 诊断分类/`DiagMapper`
+    /// 在桌面尚无消息映射落地, 不在本批新写整套分类, 差异记在回复里)。
+    fn finalize_frame_delivery(&mut self, html: String) {
+        let school = self.session.runtime().school().clone();
+        let capture = WiseduCapture {
+            data: html,
+            school: school.clone(),
+            periods: Vec::new(),
+            start_date: String::new(),
+            snackbars: Vec::new(),
+        };
+        let current_url = self
+            .navigation
+            .lock()
+            .map(|n| n.last_url().to_string())
+            .unwrap_or_default();
+        self.result = match bridge_capture(&capture, &current_url) {
+            Ok(parsed) if parsed.courses.is_empty() => {
+                let owned_attempts: Vec<(String, ParserOutput)> = parsed
+                    .attempts
+                    .iter()
+                    .map(|a| {
+                        (
+                            a.ty.clone().unwrap_or_default(),
+                            ParserOutput {
+                                courses: Vec::new(),
+                                confidence: a.confidence,
+                                matched_features: a.matched_features.clone(),
+                                exception: a.exception.clone(),
+                            },
+                        )
+                    })
+                    .collect();
+                let attempts_ref: Vec<(&str, ParserOutput)> = owned_attempts
+                    .iter()
+                    .map(|(ty, out)| (ty.as_str(), out.clone()))
+                    .collect();
+                match thu_parser_warning(
+                    Some(parsed.protocol_type.as_str()),
+                    &attempts_ref,
+                    &self.locale,
+                ) {
+                    Some(message) => LoginHostResult::FetchError(message),
+                    None => LoginHostResult::EmptyCourses,
+                }
+            }
+            Ok(parsed) => LoginHostResult::Parsed(Box::new(parsed)),
+            Err(err) => LoginHostResult::ParseError(err),
+        };
+    }
+
+    /// 基线 `captureWithRetry` 的 `wv.postDelayed(1500ms)` 对位: 到期把
+    /// `JwFrameHost::tick()` 产出的同一份脚本重发给真实 WebView(无窗口
+    /// 测试场景原样跳过, 与真实窗口依赖一致)。脚本 evaluate 失败视为
+    /// 无法继续等待(避免卡死——基线从不会在这一步失败, WebView 回调
+    /// 必达, 桌面这里只是兜底: evaluate 本身同步报错时直接收口为
+    /// `FetchError`, 不让 `is_capturing()` 永远卡住按钮)。
+    fn tick_frame_retry(&mut self) {
+        let Some(frame_host) = self.frame_host.as_mut() else {
+            return;
+        };
+        let Some(script) = frame_host.tick() else {
+            return;
+        };
+        let generation = self.frame_generation;
+        let Some(webview) = &self.webview else {
+            return;
+        };
+        if let Err(e) = request_frame_capture(webview, &script, generation, self.events.clone()) {
+            self.frame_host = None;
+            self.result = LoginHostResult::FetchError(format!("抓取脚本执行失败: {e}"));
         }
     }
 
@@ -224,7 +380,24 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     /// Script 分支不碰真实 WebView, 可在 `new_without_window` 场景下
     /// 单测; Frame 分支内部调用 `request_frame_capture`, 无窗口时原样
     /// 跳过(与 `pump` 对真实窗口的依赖一致, 测试不应触发该分支)。
-    pub fn request_capture(&mut self, capture_id: &str) -> wry::Result<()> {
+    ///
+    /// jw-login-retry 批次续作任务 1/2: `locale` 新增入参(界面语言,
+    /// Frame 分支文案需要); 方法顶部补一道 `is_capturing()` 去重闸——
+    /// 安卓按钮本身不因"抓取中"置灰(基线 `enabled = webViewRef != null`
+    /// 恒成立), 桌面选择置灰以避免并发重入, 绘制层已按同一查询面置灰,
+    /// 这里再加一层防止测试之外的意外重入(对位现有 Script 分支注释同一
+    /// 口径, 见 `paint_jw_import_capture_bar` 调用点注记), 不产生比安卓
+    /// 多的用户可见行为——只是防止同一次点击被处理两次。Frame 分支发起
+    /// 新一代整帧抓取: 代次 +1、`JwFrameHost` 重新构造(内部 retry_count
+    /// 归零), 首轮脚本经 `request_frame_capture` 评估; 评估本身同步报错
+    /// (真实窗口场景几乎不会发生)时立即收口为 `FetchError`, 不让
+    /// `frame_host` 悬空导致按钮永久置灰(基线无此并发点, 属桌面侧防卡死
+    /// 的专门处理, 在回复里说明)。
+    pub fn request_capture(&mut self, capture_id: &str, locale: &str) -> wry::Result<()> {
+        if self.is_capturing() {
+            return Ok(());
+        }
+        self.locale = locale.to_string();
         let school = self.session.runtime().school().clone();
         let current_url = self.session.runtime().current_url().to_string();
         match jw_capture_dispatch::dispatch_capture(
@@ -247,7 +420,20 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
                 let Some(webview) = &self.webview else {
                     return Ok(());
                 };
-                request_frame_capture(webview, school.ty.as_deref(), self.events.clone())
+                self.frame_generation = self.frame_generation.wrapping_add(1);
+                let generation = self.frame_generation;
+                self.frame_declared_type = school.ty.clone();
+                let mut frame_host = JwFrameHost::new(self.now.clone(), &self.locale);
+                let script = frame_host.request_capture(school.ty.as_deref(), &current_url);
+                self.frame_host = Some(frame_host);
+                let result =
+                    request_frame_capture(webview, &script, generation, self.events.clone());
+                if result.is_err() {
+                    // 评估同步失败(真实窗口场景极罕见): 不留悬空状态,
+                    // 立即收口, 按钮随之恢复可点(见方法文档"防卡死")。
+                    self.frame_host = None;
+                }
+                result
             }
         }
     }
@@ -286,7 +472,7 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     /// 结果”), 取自 `JwFetchRuntime::budget().capture_id()`, 不新增状态,
     /// 只是把已有字段暴露成布尔查询给绘制层用。
     pub fn is_capturing(&self) -> bool {
-        self.session.runtime().budget().capture_id().is_some()
+        self.session.runtime().budget().capture_id().is_some() || self.frame_host.is_some()
     }
 
     /// 断点 E: 取走终态结果, 宿主随之整体丢弃(登录 `WebView` 随 Drop 关闭,
@@ -302,6 +488,28 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     #[cfg(test)]
     fn push_event_for_test(&self, event: LoginShellEvent) {
         self.events.lock().unwrap().push(event);
+    }
+
+    /// 测试专用: 等价于 `request_capture` 的 Frame 分支在"有真实 WebView"
+    /// 时会做的事(代次 +1、构造 `frame_host`), 但跳过真实 `evaluate_
+    /// script_with_callback` 调用——`new_without_window` 场景没有真实
+    /// WebView, `request_capture` 本身在 Frame 分支会提前返回(见该方法
+    /// 文档), 无法单测整帧抓取状态机本身; 本方法只补这一条无窗口缝,
+    /// 不改变 `request_capture` 的生产语义。返回本轮代次号, 供测试构造
+    /// `LoginShellEvent::FrameSnapshot(raw, generation)`。
+    #[cfg(test)]
+    fn begin_frame_capture_for_test(
+        &mut self,
+        declared_type: Option<&str>,
+        current_url: &str,
+    ) -> u32 {
+        self.frame_generation = self.frame_generation.wrapping_add(1);
+        let generation = self.frame_generation;
+        self.frame_declared_type = declared_type.map(str::to_owned);
+        let mut frame_host = JwFrameHost::new(self.now.clone(), &self.locale);
+        let _ = frame_host.request_capture(declared_type, current_url);
+        self.frame_host = Some(frame_host);
+        generation
     }
 }
 
@@ -347,7 +555,7 @@ mod tests {
         let mut school = fake_school();
         school.ty = Some("neu".to_string());
         let mut host = LoginHost::new_without_window(school, || 0);
-        host.request_capture("cap-1")
+        host.request_capture("cap-1", "zh-CN")
             .expect("no real webview involved");
         assert_eq!(*host.result(), LoginHostResult::Pending);
     }
@@ -359,7 +567,7 @@ mod tests {
         let mut school = fake_school();
         school.ty = Some("sg_asset".to_string());
         let mut host = LoginHost::new_without_window(school, || 0);
-        host.request_capture("cap-1")
+        host.request_capture("cap-1", "zh-CN")
             .expect("no-window frame fallback is a no-op");
         assert_eq!(*host.result(), LoginHostResult::Pending);
     }
@@ -457,15 +665,16 @@ mod tests {
         school.ty = Some("cnu".to_string());
         let mut host = LoginHost::new_without_window(school, || 0);
         assert!(!host.is_capturing(), "未发起抓取前不应处于抓取中");
-        host.request_capture("cap-dedup")
+        host.request_capture("cap-dedup", "zh-CN")
             .expect("无窗口 Frame 兜底分支不应报错");
-        // cnu 协议桌面无专用脚本模板, 落 Frame 分支(无真实 WebView 时为
-        // no-op, 不进入 Script 分支/不 begin budget)——这与「导入此页」
-        // 按钮在真实窗口下的行为一致: 没有静态脚本的协议点击后由通用
-        // frame 抓取接管, `is_capturing()` 查询面只覆盖 Script 分支的
-        // `budget().capture_id()`, Frame 分支的"进行中"状态由
-        // `request_frame_capture` 自身在真实 WebView 场景维护, 不在本批
-        // 范围(见 jw_capture_dispatch 模块头已记档的既有缺口)。
+        // cnu 协议桌面无专用脚本模板, 落 Frame 分支; 本测试用
+        // `new_without_window` 不带真实 WebView, `request_capture` 在
+        // `self.webview` 为 `None` 时提前返回且不构造 `frame_host`(与
+        // `pump` 对真实窗口的依赖一致), 故这里仍应是"未发起"。真实窗口
+        // 场景下 Frame 分支现已由 `frame_host`(jw-login-retry 批次续作
+        // 任务 1/2 新增)覆盖 `is_capturing()`, 见
+        // `frame_dispatch_marks_is_capturing_until_result_arrives` 等
+        // 下方新增测试, 不再是未接线的缺口。
         assert!(!host.is_capturing());
     }
 
@@ -475,7 +684,7 @@ mod tests {
         school.ty = Some("neu".to_string());
         let mut host = LoginHost::new_without_window(school, || 0);
         assert!(!host.is_capturing());
-        host.request_capture("cap-neu")
+        host.request_capture("cap-neu", "zh-CN")
             .expect("neu 桌面已有静态脚本, Script 分支无窗口不报错");
         assert!(
             host.is_capturing(),
@@ -566,7 +775,7 @@ mod tests {
             "内部结果应回退 Pending 以便继续 pump"
         );
         assert!(!host.is_capturing(), "超时已清预算, 按钮应早已恢复可点");
-        host.request_capture("cap-2")
+        host.request_capture("cap-2", "zh-CN")
             .expect("neu 桌面已有静态脚本, 重试请求不应报错");
         assert!(host.is_capturing(), "重新点击应能发起新一轮抓取");
     }
@@ -684,7 +893,7 @@ mod tests {
         );
 
         // 第二次: 同一个 host 上重新发起抓取并成功。
-        host.request_capture("cap-2")
+        host.request_capture("cap-2", "zh-CN")
             .expect("cnu 协议无专用脚本, Frame 兜底分支无窗口不报错");
         host.session
             .runtime_mut()
@@ -711,5 +920,174 @@ mod tests {
             }
             other => panic!("重试后应产出 Parsed 预览(可入库), 实际 {other:?}"),
         }
+    }
+
+    fn frame_snapshot_json(html: &str) -> String {
+        serde_json::json!({
+            "ok": true,
+            "url": "https://jw.example.edu/",
+            "depth": 8,
+            "frames": [{
+                "name": "(top)",
+                "src": "https://jw.example.edu/",
+                "depth": 0,
+                "path": [],
+                "html": html,
+                "blocked": "",
+            }],
+        })
+        .to_string()
+    }
+
+    /// jw-login-retry 批次续作任务 1: Frame 分支现在覆盖 `is_capturing()`
+    /// (对位整帧抓取"进行中"), 到达终局(无论成功还是协议/解析失败)后
+    /// 收口回 `false`——按钮不会在抓到 html 之后仍然卡在置灰态。含锚点
+    /// (`id="Table1"`)的页面足以让 `select_best_frame` 判 OK/立刻交付
+    /// (不进入重试), 协议判定/解析本身是否成功不是本测试要锁的东西
+    /// (那是 `capture_bridge`/`parsers_wiring` 的职责, 与既有
+    /// `captured_wisedu_result_with_known_protocol_hint_produces_parsed_or_parse_error_not_pending`
+    /// 同一口径: 只断言"不再是 Pending"、不猜具体终态变体)。
+    #[test]
+    fn frame_branch_marks_is_capturing_and_clears_on_delivery() {
+        let mut host = LoginHost::new_without_window(fake_school(), || 0);
+        assert!(!host.is_capturing());
+        let generation = host.begin_frame_capture_for_test(None, "https://jw.example.edu/");
+        assert!(host.is_capturing(), "发起整帧抓取后应处于抓取中");
+        let html = "<table><tr><td id=\"Table1\">高等数学</td></tr></table>";
+        host.push_event_for_test(LoginShellEvent::FrameSnapshot(
+            frame_snapshot_json(html),
+            generation,
+        ));
+        host.pump();
+        assert!(!host.is_capturing(), "交付后不应再处于抓取中");
+        assert!(
+            !matches!(host.result(), LoginHostResult::Pending),
+            "含锚点页面应已判定 OK 并交付, 不应停在 Pending, 实际 {:?}",
+            host.result()
+        );
+    }
+
+    /// jw-login-retry 批次续作任务 1: 空壳帧按基线间隔(1500ms)重试 3 次,
+    /// 第 4 次仍空壳才 GIVE_UP——本测试走到底, 确认最终文案已按任务 4
+    /// 的六态映射落 `jw_err_iframe_nav_pending`(不是原始"重试 N 次"串),
+    /// 且 `is_capturing()` 随之恢复 `false`(按钮不会一直置灰)。
+    #[test]
+    fn frame_branch_retries_then_gives_up_and_unlocks_button() {
+        use crate::jw_login::frames::CAPTURE_RETRY_INTERVAL_MS;
+        let now = Rc::new(Cell::new(0_i64));
+        let clock = fake_clock(now.clone());
+        let mut school = fake_school();
+        school.ty = None;
+        let mut host = LoginHost::new_without_window(school, clock);
+        let generation = host.begin_frame_capture_for_test(None, "https://jw.example.edu/");
+        let blank_shell = frame_snapshot_json("");
+        for _ in 0..3 {
+            host.push_event_for_test(LoginShellEvent::FrameSnapshot(
+                blank_shell.clone(),
+                generation,
+            ));
+            host.pump();
+            assert!(host.is_capturing(), "仍在重试预算内, 不应提前收口");
+            now.set(now.get() + CAPTURE_RETRY_INTERVAL_MS as i64);
+            host.pump(); // 到期重发同一脚本 (tick_frame_retry)。
+        }
+        host.push_event_for_test(LoginShellEvent::FrameSnapshot(blank_shell, generation));
+        host.pump();
+        assert!(
+            !host.is_capturing(),
+            "GIVE_UP 后按钮应恢复可点, 不会一直置灰"
+        );
+        match host.result() {
+            LoginHostResult::FetchError(message) => {
+                assert_eq!(
+                    *message,
+                    crate::render::strings::resolve_string_locale(
+                        "jw_err_iframe_nav_pending",
+                        "zh-CN"
+                    )
+                );
+            }
+            other => panic!("GIVE_UP 应落 FetchError, 实际 {other:?}"),
+        }
+    }
+
+    /// jw-login-retry 批次续作任务 2: 迟到的旧代 `FrameSnapshot` 不应被
+    /// 当成新一代抓取的结果——第一代走到 GIVE_UP 收口后, 立即发起第二代;
+    /// 随后第一代的迟到回调到达, 必须被原样丢弃, 不得覆盖第二代状态。
+    #[test]
+    fn frame_branch_discards_stale_generation_snapshot() {
+        let mut school = fake_school();
+        school.ty = None;
+        let mut host = LoginHost::new_without_window(school, || 0);
+        let gen1 = host.begin_frame_capture_for_test(None, "https://jw.example.edu/");
+        // 直接灌一条 WRONG_PAGE 样本让第一代立刻终态收口(无锚点长页)。
+        let portal_html = "<html><body><div>门户应用列表页, 没有任何课表容器锚点, 内容足够长不怕空壳判定</div></body></html>";
+        host.push_event_for_test(LoginShellEvent::FrameSnapshot(
+            frame_snapshot_json(portal_html),
+            gen1,
+        ));
+        host.pump();
+        assert!(!host.is_capturing());
+        let first_result = host.result().clone();
+        assert!(matches!(first_result, LoginHostResult::FetchError(_)));
+        // 用户看到错误提示后关闭弹窗(对位 take_retryable_error), 再次点击
+        // 发起第二代。
+        assert!(host.take_retryable_error().is_some());
+        let gen2 = host.begin_frame_capture_for_test(None, "https://jw.example.edu/");
+        assert_ne!(gen1, gen2, "重新发起应是新代次");
+        // 第一代的迟到回调(即使携带"看起来能成功交付"的课表 html)到达。
+        let success_html = r#"<table><tbody><tr><td>节次</td><td><div class='curriculum-item'><div><span>课程甲</span></div><div>张</div><div>1-2周[1-2节]</div><div>A</div></div></td><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody></table>"#;
+        host.push_event_for_test(LoginShellEvent::FrameSnapshot(
+            frame_snapshot_json(success_html),
+            gen1,
+        ));
+        host.pump();
+        assert!(
+            host.is_capturing(),
+            "迟到的旧代结果不应被当成第二代结果, 第二代应仍在等待"
+        );
+        assert_eq!(
+            *host.result(),
+            LoginHostResult::Pending,
+            "迟到的旧代回调不应把 Pending 的第二代推成终态"
+        );
+    }
+
+    /// jw-login-retry 批次续作任务 3: `finalize_frame_delivery` 零课程
+    /// 分支消费的就是这同一个 `thu_parser_warning`(桌面已有实现, 对位
+    /// 基线 :1161-1164 的 THU 跳过计数前置判据)——锁定它在非零跳过计数
+    /// 时产出覆盖文案、零计数/非 THU 时交回 `None`(调用方落通用
+    /// `jw_err_empty_semester` 兜底)这一契约, 不新写任何 T9 诊断分类
+    /// (`JwParseDiagnostics`/`DiagMapper` 桌面尚无消息映射落地, 差异记
+    /// 在批次回复里)。
+    #[test]
+    fn thu_skipped_count_precedes_generic_empty_semester_fallback() {
+        let attempts = vec![(
+            "thu",
+            sleepy_jw::registry::ParserOutput {
+                courses: Vec::new(),
+                confidence: 0,
+                matched_features: vec!["thu:skipped-unsupported=2".to_owned()],
+                exception: None,
+            },
+        )];
+        let message = crate::screens::import::thu_warning::thu_parser_warning(
+            Some("thu"),
+            &attempts,
+            "zh-CN",
+        );
+        assert_eq!(
+            message,
+            Some(
+                crate::render::strings::resolve_string_locale("jw_thu_skipped_courses", "zh-CN")
+                    .replacen("%1$d", "2", 1)
+            ),
+            "THU 跳过计数非零时应优先于通用空学期兜底文案"
+        );
+        assert_eq!(
+            crate::screens::import::thu_warning::thu_parser_warning(Some("thu"), &[], "zh-CN"),
+            None,
+            "无跳过计数(或非 THU)时不应产出覆盖文案, 由调用方落通用兜底"
+        );
     }
 }
