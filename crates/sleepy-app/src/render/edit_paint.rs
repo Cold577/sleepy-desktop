@@ -3,12 +3,14 @@
 //! 禁重写判定/文案/顺序逻辑。文案单点 = render::strings(禁裸键)。
 //! 视觉/金像归 CI(本机禁 GUI/GPU 执行)。
 
-use egui::Ui;
+use egui::{Color32, Ui};
 
 use crate::render::strings::resolve_string;
 use crate::screens::edit::course_editor::CourseEditor;
 use crate::screens::edit::save_dialogs::Question;
 use crate::theme::palette::WakeUpColorScheme;
+use crate::theme::shape::{corner_radius, ShapeToken};
+use crate::theme::type_scale::{text_format, TypeToken};
 
 /// 课程编辑页帧动作(消费方 = main.rs 接线)。
 #[derive(Debug, Clone, PartialEq)]
@@ -162,6 +164,7 @@ pub fn show_course_editor(
     simple_summary: &str,
     base_time_json: &str,
     max_week: i32,
+    glass: bool,
 ) -> Vec<CourseEditAction> {
     let mut actions = Vec::new();
     let title_key = if editor.editing_course.is_some() {
@@ -200,27 +203,45 @@ pub fn show_course_editor(
     ui.heading(resolve_string(title_key));
     // 校验卡(收起也可见, 前 4 条 + 剩余计数)。
     if !editor.validation_issues.is_empty() {
+        let validation_corner = if glass {
+            26.0
+        } else {
+            corner_radius(ShapeToken::Large)
+        };
         egui::Frame::new()
+            .corner_radius(validation_corner)
             .fill(scheme.error_container)
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
-                ui.colored_label(
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 6.0;
+                styled_label(
+                    ui,
+                    &resolve_string("fix_issues_first"),
+                    TypeToken::TitleSmall,
                     scheme.on_error_container,
-                    resolve_string("fix_issues_first"),
                 );
                 for issue in editor.validation_issues.iter().take(4) {
-                    ui.colored_label(scheme.on_error_container, format!("• {}", issue.message));
+                    styled_label(
+                        ui,
+                        &format!("• {}", issue.message),
+                        TypeToken::BodySmall,
+                        scheme.on_error_container,
+                    );
                 }
                 if editor.validation_issues.len() > 4 {
-                    ui.colored_label(
-                        scheme.on_error_container,
-                        fill(
+                    styled_label(
+                        ui,
+                        &fill(
                             "more_unexpanded",
                             &[&(editor.validation_issues.len() - 4).to_string()],
                         ),
+                        TypeToken::LabelSmall,
+                        scheme.on_error_container,
                     );
                 }
             });
+        ui.add_space(14.0);
     }
     // 基础信息卡。
     section(
@@ -254,34 +275,61 @@ pub fn show_course_editor(
             });
         },
     );
+    ui.add_space(14.0);
     // 周次范围卡。
     section(ui, scheme, "week_range", "week_range_sub", |ui| {
-        let summary = if editor.start_week == editor.end_week {
-            fill(
-                "slot_summary_week_single",
-                &[&editor.start_week.to_string()],
-            )
+        let start = editor.start_week.clamp(1, max_week);
+        let end = editor.end_week.clamp(start, max_week);
+        let summary = if start == end {
+            fill("slot_summary_week_single", &[&start.to_string()])
         } else {
             fill(
                 "slot_summary_week_range",
-                &[&editor.start_week.to_string(), &editor.end_week.to_string()],
+                &[&start.to_string(), &end.to_string()],
             )
         };
         ui.label(summary);
+        range_drag(ui, start, end, 1, max_week, |s, e| {
+            editor.start_week = s;
+            editor.end_week = e;
+        });
+        if let Some(course) = editor.editing_course.as_ref() {
+            if crate::screens::edit::occurrence_editor::range_ghost_visible(
+                (start, end),
+                Some((course.start_week, course.end_week)),
+            ) {
+                ui.colored_label(scheme.on_surface_variant, "◌ 原周次");
+            }
+        }
         if ui.button(resolve_string("apply_to_all_slots")).clicked() {
             actions.push(CourseEditAction::ApplyWeeksToAll);
         }
     });
+    ui.add_space(14.0);
     // 时段卡。生效时间表 = 课表 timeJson + 暂存新建槽位 + 槽位时间编辑(:315-323)。
     let time_json = editor.effective_time_json(Some(base_time_json));
     let max_std = sleepy_core::time_table::max_standard_node(&time_json);
     let candidates = sleepy_core::time_table::edge_candidates(&time_json);
     let source_hex = editor.group_source_color_hex();
-    ui.label(resolve_string("meeting_slots"));
-    ui.colored_label(
-        scheme.on_surface_variant,
-        resolve_string("meeting_slots_sub"),
-    );
+    ui.horizontal(|ui| {
+        ui.add_space(4.0);
+        ui.vertical(|ui| {
+            styled_label(
+                ui,
+                &resolve_string("meeting_slots"),
+                TypeToken::TitleMedium,
+                scheme.on_surface,
+            );
+            ui.add_space(4.0);
+            styled_label(
+                ui,
+                &resolve_string("meeting_slots_sub"),
+                TypeToken::BodySmall,
+                scheme.on_surface_variant,
+            );
+        });
+        ui.add_space(4.0);
+    });
     let ids: Vec<i32> = editor.blocks.iter().map(|b| b.id).collect();
     let can_remove = editor.can_remove();
     for (index, block) in editor.blocks.iter_mut().enumerate() {
@@ -1036,14 +1084,34 @@ fn section(
     content: impl FnOnce(&mut Ui),
 ) {
     egui::Frame::new()
+        .corner_radius(corner_radius(ShapeToken::ExtraLarge))
         .fill(scheme.surface_container)
         .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
-            ui.label(resolve_string(title));
-            ui.colored_label(scheme.on_surface_variant, resolve_string(sub));
-            ui.add_space(8.0);
+            ui.set_width(ui.available_width());
+            styled_label(
+                ui,
+                &resolve_string(title),
+                TypeToken::TitleMedium,
+                scheme.on_surface,
+            );
+            ui.add_space(4.0);
+            styled_label(
+                ui,
+                &resolve_string(sub),
+                TypeToken::BodySmall,
+                scheme.on_surface_variant,
+            );
+            ui.add_space(12.0);
             content(ui);
         });
+}
+
+fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32) {
+    let mut format = text_format(token);
+    format.color = color;
+    let job = egui::text::LayoutJob::single_section(text.to_string(), format);
+    ui.add(egui::Label::new(job));
 }
 
 fn field(ui: &mut Ui, scheme: &WakeUpColorScheme, label_key: &str, value: &mut String) {

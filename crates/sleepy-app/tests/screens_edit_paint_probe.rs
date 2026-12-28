@@ -333,7 +333,17 @@ fn paint_course_texts(ed: &mut CourseEditor) -> Vec<String> {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                show_course_editor(ui, &scheme, ed, true, false, "", DEFAULT_TIME_JSON, 16);
+                show_course_editor(
+                    ui,
+                    &scheme,
+                    ed,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    16,
+                    false,
+                );
             });
     });
     out.textures_delta.clear();
@@ -381,5 +391,161 @@ fn week_slider_ghost_never_paints_for_fresh_card_without_initials() {
     assert!(
         !texts.iter().any(|t| t.contains("原周次")),
         "新卡无原值永不画幽灵"
+    );
+}
+
+// ---- 课程级周次范围滑杆(render/edit_paint.rs week_range 卡) ----
+
+fn course_week_thumb_centers(out: &egui::FullOutput) -> Vec<egui::Pos2> {
+    let mut centers: Vec<egui::Pos2> = out
+        .shapes
+        .iter()
+        .filter_map(|cl| match &cl.shape {
+            Shape::Circle(cs) if (cs.radius - 10.0).abs() < 0.01 => Some(cs.center),
+            _ => None,
+        })
+        .collect();
+    centers.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
+    centers
+}
+
+/// 课程级周次滑杆两帧点击(布局读柄位 → 按下+抬起同帧落点), 落点按线性插值
+/// 换算到目标周次 `target_v`, 与 `range_drag` 的 `x_of` 公式互逆。
+fn drag_course_week_slider(c: &Context, ed: &mut CourseEditor, max_week: i32, target_v: i32) {
+    let scheme = light_scheme();
+    let base = base_input();
+    let mut warm = c.run_ui(base.clone(), |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                show_course_editor(
+                    ui,
+                    &scheme,
+                    ed,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    max_week,
+                    false,
+                );
+            });
+    });
+    warm.textures_delta.clear();
+    let centers = course_week_thumb_centers(&warm);
+    assert_eq!(centers.len(), 2, "应恰好两个周次滑杆柄: {centers:?}");
+    let s = ed.start_week.clamp(1, max_week);
+    let e = ed.end_week.clamp(s, max_week).max(s);
+    let frac = if e == s {
+        0.0
+    } else {
+        (target_v - s) as f32 / (e - s) as f32
+    };
+    let x = centers[0].x + (centers[1].x - centers[0].x) * frac;
+    let pos = egui::pos2(x, centers[0].y);
+    let press = RawInput {
+        events: vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+        ],
+        ..base.clone()
+    };
+    let mut mid = c.run_ui(press, |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                show_course_editor(
+                    ui,
+                    &scheme,
+                    ed,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    max_week,
+                    false,
+                );
+            });
+    });
+    mid.textures_delta.clear();
+    let release = RawInput {
+        events: vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }],
+        ..base
+    };
+    let mut out = c.run_ui(release, |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                show_course_editor(
+                    ui,
+                    &scheme,
+                    ed,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    max_week,
+                    false,
+                );
+            });
+    });
+    out.textures_delta.clear();
+}
+
+#[test]
+fn course_week_slider_drag_changes_course_range_but_not_blocks() {
+    let c = ctx();
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    assert_eq!((ed.start_week, ed.end_week), (1, 16));
+    let block_before = (ed.blocks[0].start_week, ed.blocks[0].end_week);
+    drag_course_week_slider(&c, &mut ed, 16, 10);
+    assert_eq!(ed.start_week, 1, "拖端柄不改动未拖动的起点");
+    assert_eq!(ed.end_week, 10, "课程级滑杆拖动直接写 end_week");
+    assert_eq!(
+        (ed.blocks[0].start_week, ed.blocks[0].end_week),
+        block_before,
+        "课程级滑杆不下发各时段(仅按钮 ApplyWeeksToAll 下发)"
+    );
+}
+
+#[test]
+fn course_week_slider_out_of_range_value_not_rewritten_without_drag() {
+    let c = ctx();
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    ed.start_week = 20;
+    ed.end_week = 25;
+    let scheme = light_scheme();
+    let mut out = c.run_ui(base_input(), |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                show_course_editor(
+                    ui,
+                    &scheme,
+                    &mut ed,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    16,
+                    false,
+                );
+            });
+    });
+    out.textures_delta.clear();
+    assert_eq!(
+        (ed.start_week, ed.end_week),
+        (20, 25),
+        "未拖动时不改写越界原值, 只在摘要/滑杆显示上夹取"
     );
 }
