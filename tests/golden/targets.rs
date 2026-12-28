@@ -1108,9 +1108,18 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
         GoldenFamily::WeekPage => paint_week_page_frame(ui, &scheme2, dark, w, h),
     });
     let primitives = ctx.tessellate(output.shapes, 1.0);
-    if let Some(warmup_delta) = warmup_textures_delta {
-        output.textures_delta.set.extend(warmup_delta.set);
-        output.textures_delta.free.extend(warmup_delta.free);
+    if let Some(mut warmup_delta) = warmup_textures_delta {
+        // `TexturesDelta` 实现了 `Drop`, 不能整体按字段移出(E0509);
+        // 用 `mem::take` 换出各字段的所有权, `warmup_delta` 自身留空
+        // vec 再正常 drop, 不触发未处理增量的 debug_assert。
+        output
+            .textures_delta
+            .set
+            .extend(std::mem::take(&mut warmup_delta.set));
+        output
+            .textures_delta
+            .free
+            .extend(std::mem::take(&mut warmup_delta.free));
     }
     ComposedFrame {
         primitives,
