@@ -2096,7 +2096,7 @@ fn action_button(
                     scheme.on_surface.r(),
                     scheme.on_surface.g(),
                     scheme.on_surface.b(),
-                    (0.12 * 255.0).round() as u8,
+                    (0.12_f32 * 255.0).round() as u8,
                 ),
                 Color32::from_rgba_unmultiplied(
                     scheme.on_surface.r(),
