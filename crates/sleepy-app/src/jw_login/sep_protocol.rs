@@ -377,8 +377,12 @@ pub fn attach_sep_protocol(
                 })
                 .collect();
             // 功能错误#4: 从共享单元格现读当前标识, 不吃注册时捕获的
-            // 固定值——协议只注册一次, 但 UA 会随 `toggle_desktop_ua`
-            // 变化, 这里必须跟得上最新值。
+            // 固定值——UA 会随 `toggle_desktop_ua` 变化, 这里必须跟得上
+            // 最新值。Linux 上协议处理器随 `WebContext` 存续、可能跨越
+            // 好几次重建都不重新注册, 更需要这个共享单元格; Windows 上
+            // 虽然每次重建都重新注册(处理器闭包本身就是新的, 天然能
+            // 捕获当时的 UA), 但统一经共享单元格现读, 不必按平台分叉
+            // 两套闭包写法。
             let webview_user_agent = current_identifier
                 .lock()
                 .ok()

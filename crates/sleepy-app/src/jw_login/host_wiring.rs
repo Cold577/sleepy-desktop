@@ -187,17 +187,36 @@ pub struct LoginHost<F: Fn() -> i64 + Clone> {
     context: Option<WebContext>,
     result: LoginHostResult,
     /// 功能错误#4: 当前 `context` 是否已经挂过 `sleepy-sep` 自定义协议。
-    /// Linux WebKitGTK 的协议注册按 `WebContext` 生效, 同一个 `context`
-    /// 第二次调用 `with_asynchronous_custom_protocol` 会返回
-    /// `DuplicateCustomProtocol`(wry 0.58.2 webkitgtk/web_context.rs:
-    /// 130-134、lib.rs:1152-1157)。`open()` 之前恒为 `false`, 一旦真的
-    /// 挂过一次就是 `true`, 随 `context` 一起存续——`toggle_desktop_ua`
-    /// 重建复用同一个 `context`, 不会把它重置回 `false`。
+    /// 这个标志在两个平台上的含义不同, 消费它的 `should_register_sep_
+    /// protocol` 另按 `cfg!(target_os = "linux")` 传入的
+    /// `protocol_shared_with_context` 区分对待:
+    ///
+    /// - Linux WebKitGTK 的协议注册按 `WebContext` 生效, 同一个 `context`
+    ///   第二次调用 `with_asynchronous_custom_protocol` 会返回
+    ///   `DuplicateCustomProtocol`(wry 0.58.2 webkitgtk/web_context.rs:
+    ///   130-134、lib.rs:1152-1157)——这个 `context` 已经挂过协议后,
+    ///   必须跳过重复注册, 本字段为 `true` 时就对应这一跳过判断。
+    /// - Windows WebView2 的协议表挂在每个网页窗口自身上, 不经过
+    ///   `WebContext`(webview2/mod.rs:531-536、1055、1082)。`toggle_
+    ///   desktop_ua` 重建出的新窗口是全新的注册面, 即使本字段已是
+    ///   `true`(上一个窗口注册过), 仍必须重新调用 `attach_sep_protocol`
+    ///   ——`protocol_shared_with_context = false` 使 `should_register_
+    ///   sep_protocol` 忽略本字段, 每次都重新注册。
+    ///
+    /// `open()` 之前恒为 `false`, 一旦真的挂过一次就是 `true`, 随
+    /// `context` 一起存续——`toggle_desktop_ua` 重建复用同一个
+    /// `context`, 不会把它重置回 `false`(两个平台都不重置, 区别只在
+    /// 这个值被不被用来跳过)。
     sep_protocol_registered: bool,
     /// 功能错误#4: 已注册的 `sleepy-sep` 协议处理器现读的"当前标识"
-    /// (当前生效的 User-Agent), 不是注册时捕获的固定值——协议只注册
-    /// 一次, 但 UA 会随 `toggle_desktop_ua` 变化, `open_login_webview`
-    /// 每次重建(不论要不要重新注册)都会把最新值写进这个共享单元格。
+    /// (当前生效的 User-Agent), 不是注册时捕获的固定值。UA 会随
+    /// `toggle_desktop_ua` 变化, `open_login_webview` 每次重建(不论
+    /// 这次要不要重新调用 `attach_sep_protocol`)都会把最新值写进这个
+    /// 共享单元格——Linux 上协议处理器可能跨好几次重建都不重新注册,
+    /// 全靠这个单元格才能跟上最新 UA; Windows 上虽然每次重建都重新
+    /// 注册、新闭包本可以直接捕获当时的 UA, 但同样经共享单元格现读,
+    /// 两个平台的 `attach_sep_protocol` 调用点不必按平台分叉两套取值
+    /// 写法。
     sep_current_identifier: Arc<Mutex<Option<String>>>,
     /// jw-sg-asset 第 3 步: 跨帧持有的弹窗编辑态(输入框文本/选中项/
     /// 错误文案), 键身份按当前待答请求的 `id` 换新(`paint_sg_interaction_
