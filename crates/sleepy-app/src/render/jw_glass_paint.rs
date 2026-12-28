@@ -368,12 +368,39 @@ pub fn paint_jw_glass_capture_bar(
     )
     .translate(Vec2::new(capture_button_offset.x, capture_button_offset.y) * density);
 
-    // 提示卡占剩余宽度(`weight(1f)`)。
+    let inner_pad_h = 14.0 * density;
+    let inner_pad_v = 10.0 * density;
+    let line_gap = 2.0 * density;
+    // 提示卡高度 = 内容高度(三行文字 + 行距 + 上下各 10dp 内距), 不是
+    // `ui.max_rect()`的可用高度(`JwImportGlassChrome.kt:773-850`: Row
+    // 是 `CenterVertically`, 卡片与按钮都按各自内容/档位定高, 卡片不会
+    // 被拉到整条底栏那么高; 之前把 `avail.height()`整条当卡片高度是
+    // 批六初稿的错误)。字体行高按既有 `text_format`取值与绘制时实际
+    // 换行所用的字号保持同一来源, 不重复维护一份数字。
+    let small_line_height = text_format(TypeToken::BodySmall)
+        .line_height
+        .unwrap_or(16.0)
+        * density;
+    let medium_line_height = text_format(TypeToken::BodyMedium)
+        .line_height
+        .unwrap_or(20.0)
+        * density;
+    let hint_content_height = inner_pad_v * 2.0
+        + small_line_height
+        + line_gap
+        + medium_line_height
+        + line_gap
+        + small_line_height;
+    // 卡片与按钮在同一行内垂直居中(`Row`的 `Alignment.CenterVertically`,
+    // `JwImportGlassChrome.kt:830`), 取整条可用区域的竖直中点, 卡片高度
+    // 超过可用区域时退化为占满(理论上不会发生, 只做越界保护)。
+    let row_center_y = avail.min.y + avail.height() / 2.0;
+    let hint_card_height = hint_content_height.min(avail.height()).max(0.0);
     let hint_card = Rect::from_min_size(
-        avail.min,
+        Pos2::new(avail.min.x, row_center_y - hint_card_height / 2.0),
         Vec2::new(
             (capture_button.min.x - item_gap - avail.min.x).max(0.0),
-            avail.height(),
+            hint_card_height,
         ),
     )
     .translate(Vec2::new(hint_card_offset.x, hint_card_offset.y) * density);
@@ -383,10 +410,6 @@ pub fn paint_jw_glass_capture_bar(
     ui.painter()
         .rect_filled(hint_card, CornerRadius::same(20), fill);
 
-    // `:782-792` 内距横 14dp 竖 10dp, 三行行距 2dp。
-    let inner_pad_h = 14.0 * density;
-    let inner_pad_v = 10.0 * density;
-    let line_gap = 2.0 * density;
     let hint_text_rect = hint_card.shrink2(Vec2::new(inner_pad_h, inner_pad_v));
     let mut cursor_y = hint_text_rect.min.y;
 
@@ -407,11 +430,7 @@ pub fn paint_jw_glass_capture_bar(
             false,
         );
     }
-    cursor_y += text_format(TypeToken::BodySmall)
-        .line_height
-        .unwrap_or(16.0)
-        * density
-        + line_gap;
+    cursor_y += small_line_height + line_gap;
 
     let nav_hint_text = navigation_hint
         .map(|s| s.to_owned())
@@ -433,11 +452,7 @@ pub fn paint_jw_glass_capture_bar(
             true,
         );
     }
-    cursor_y += text_format(TypeToken::BodyMedium)
-        .line_height
-        .unwrap_or(20.0)
-        * density
-        + line_gap;
+    cursor_y += medium_line_height + line_gap;
 
     {
         let mut hint_ui = ui.new_child(
@@ -473,9 +488,18 @@ pub fn paint_jw_glass_capture_bar(
         ),
         Vec2::splat(icon_size),
     );
-    ui.painter().circle_filled(
-        capture_button_icon.center(),
-        icon_size / 2.0,
+    // `JwImportGlassChrome.kt:841`/`:852` 用的是
+    // `Icons.Rounded.CheckCircle`(实心圆镂空一个勾), 不是单纯的实心圆点
+    // (批六初稿画错了)。仓库已有同形状矢量图标资源
+    // (`assets/icons/icons_data.rs::CHECK_CIRCLE_ROUNDED`, 对应
+    // `materialiconsround/24px.svg`)与绘制入口
+    // `render::icons::paint_icon`(`manage.rs:381-387`
+    // `paint_table_marker`已有先例, 按钮底色透出镂空的勾正是这个图标的
+    // 画法, 直接复用, 不再手画圆点近似)。
+    crate::render::icons::paint_icon(
+        ui.painter(),
+        &crate::render::icons::CHECK_CIRCLE_ROUNDED,
+        capture_button_icon,
         button_text_color,
     );
     ui.painter().text(
@@ -851,5 +875,42 @@ mod tests {
         assert!(canvas.contains_rect(rects.hint_card));
         assert!(canvas.contains_rect(rects.capture_button));
         assert!(rects.hint_card.max.x <= rects.capture_button.min.x);
+    }
+
+    #[test]
+    fn capture_bar_hint_card_height_follows_content_not_available_height() {
+        // 可用区域给得很高(1200dp)时, 提示卡高度仍只等于三行文字 + 行距
+        // + 上下内距的内容高度, 不应该被拉伸成整条可用高度(批六初稿的
+        // 错误: `JwImportGlassChrome.kt:773-850` 里 Row 是
+        // `CenterVertically`, 卡片和按钮各自按内容/档位定高, 不会占满
+        // 整行)。
+        let ctx = app_ctx();
+        let scheme = scheme();
+        let tall_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(600.0, 1200.0),
+            )),
+            ..Default::default()
+        };
+        let mut result = None;
+        let mut out = ctx.run_ui(tall_input, |ui| {
+            result = Some(paint_jw_glass_capture_bar(
+                ui,
+                &scheme,
+                "zh-CN",
+                true,
+                None,
+                crate::render::jw_glass::GlassOffset::ZERO,
+                crate::render::jw_glass::GlassOffset::ZERO,
+                1.0,
+            ));
+        });
+        out.textures_delta.clear();
+        let (_, rects) = result.expect("应产出点击结果与矩形快照");
+        // 内容高度上限很宽裕(远小于 1200dp 可用高度), 不应被拉伸占满。
+        assert!(rects.hint_card.height() < 200.0);
+        // 卡片与按钮在同一行内垂直居中, 两者中心 y 对齐。
+        assert!((rects.hint_card.center().y - rects.capture_button.center().y).abs() < 0.01);
     }
 }
