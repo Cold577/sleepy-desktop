@@ -356,7 +356,7 @@ mod tests {
             screen_input_sized(1000.0, 800.0, vec![]),
         );
         // 打开弹窗（字段中心在 (width/2, 28)）。
-        let mut open_click = |ctx: &egui::Context, id: Id, value: &mut String| {
+        let open_click = |ctx: &egui::Context, id: Id, value: &mut String| {
             for pressed in [None, Some(true), Some(false)] {
                 let pos = Pos2::new(width / 2.0, 28.0);
                 let event = match pressed {
