@@ -29,7 +29,7 @@ use crate::render::icons::{material_icons, paint_icon, Icon, KEYBOARD_ARROW_RIGH
 use crate::screens::mine::model::{MineIcon, MineRoute, MineStat, MineViewModel};
 use crate::screens::mine::settings::layout::{
     disabled_alpha, group_corner_dp, preference_row_height, preference_row_vertical_padding,
-    section_top_pad, SettingsStyle, SECTION_GAP_DP,
+    section_top_pad, SettingsStyle, CARD_GAP_DP, SECTION_GAP_DP,
 };
 use crate::screens::mine::settings::reminder::{
     DailyReminderChoices, DateRuleChoices, ReliabilitySnapshot, ReminderGatesSnapshot,
@@ -1001,6 +1001,127 @@ fn settings_dropdown(
 /// 其他内容之上, 不吞没下方内容); 浮层内先铺一张全屏透明接收层再画菜单项, 借
 /// Foreground 层序盖住下方 Middle 层的全部行, 点击浮层外部(含字段本身)只关闭
 /// 菜单、不下穿触发下方行的点击, 点击菜单项才选中。
+/// `show_general_page` 的回传: 语言切换(:73-84)与撤回深度待持久化值(:51-55
+/// `setUndoDepth` 双写, 本层只产出决策, 双写由接缝消费方 `mine_general.rs` 执行)。
+pub struct GeneralPageOutcome {
+    pub selected_language: Option<&'static str>,
+    pub undo_persist_depth: Option<i32>,
+}
+
+/// 撤回卡片(GeneralSettingsScreen.kt:116-158): 标题+实验说明、`settings_undo_mode`
+/// 小标题、三段切换(关闭/指定步数/无限), 仅 `depth>0` 时出现输入框。经典态是
+/// surfaceContainer 圆角卡片(padding 16, 项间距 cardGap 12, :157); 液态玻璃态走
+/// `SettingsGroupedContent` 默认内边距(左右 20、上下 16, 项间距同样是 cardGap 12,
+/// SettingsLayout.kt:315-330, :154-156)。两态 `SegmentedSwitcher` 的
+/// `containerColor` 都显式传 `surfaceContainerHighest`(:132), 不随卡片材质分叉。
+/// 返回待持久化的撤回深度(None = 本次绘制未产出新持久化决策)。
+fn show_undo_card(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    undo_state: &mut crate::screens::mine::settings::general::UndoState,
+) -> Option<i32> {
+    use crate::render::segmented::{show_segmented_at, SegmentOption};
+    use crate::screens::mine::settings::general::UndoMode;
+
+    let seg_options = [
+        SegmentOption::new(
+            UndoMode::Off,
+            crate::render::strings::resolve_string("settings_undo_off"),
+        ),
+        SegmentOption::new(
+            UndoMode::Limited,
+            crate::render::strings::resolve_string("settings_undo_limited"),
+        ),
+        SegmentOption::new(
+            UndoMode::Unlimited,
+            crate::render::strings::resolve_string("settings_undo_unlimited"),
+        ),
+    ];
+    let selected_mode = undo_state.selected_mode();
+    let mut persist: Option<i32> = None;
+    let margin = if style.is_glasmio() {
+        egui::Margin::symmetric(20, 16)
+    } else {
+        egui::Margin::same(16)
+    };
+    egui::Frame::new()
+        .fill(scheme.surface_container)
+        .corner_radius(group_corner_dp(style))
+        .inner_margin(margin)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = CARD_GAP_DP;
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
+                styled_label(
+                    ui,
+                    "settings_undo_depth",
+                    TypeToken::TitleSmall,
+                    scheme.on_surface,
+                );
+                styled_label(
+                    ui,
+                    "settings_undo_experiment",
+                    TypeToken::BodySmall,
+                    scheme.on_surface_variant,
+                );
+            });
+            styled_label(
+                ui,
+                "settings_undo_mode",
+                TypeToken::BodyMedium,
+                scheme.on_surface,
+            );
+            if let Some(mode) = show_segmented_at(
+                ui,
+                scheme,
+                style.is_glasmio(),
+                "general_undo_mode",
+                &seg_options,
+                &selected_mode,
+                ui.available_width(),
+                None,
+                Some(scheme.surface_container_highest),
+            ) {
+                let transition = undo_state.select_mode(mode);
+                if transition.persist_depth.is_some() {
+                    persist = transition.persist_depth;
+                }
+            }
+            if undo_state.field_visible() {
+                let depth_label =
+                    crate::render::strings::resolve_string("settings_undo_depth_label");
+                let depth_hint = crate::render::strings::resolve_string("settings_undo_count_hint");
+                let is_error = undo_state.is_error();
+                let before = undo_state.custom_depth.clone();
+                let mut edit_buf = before.clone();
+                crate::render::filled_text_field::filled_text_field(
+                    ui,
+                    scheme,
+                    &mut edit_buf,
+                    crate::render::filled_text_field::FilledTextFieldOptions {
+                        label: Some(&depth_label),
+                        supporting_text: Some(&depth_hint),
+                        error: is_error,
+                        id_salt: Some("settings_undo_field"),
+                        ..Default::default()
+                    },
+                );
+                // GeneralSettingsScreen.kt:137-141 onValueChange: 过滤/校验全部交给
+                // UndoState::on_text_change(UTF-16 码元长度<=6 且逐码元 isDigit,
+                // >0 才持久化); 拒收时不写 custom_depth, 下一帧 edit_buf 从
+                // undo_state 重新取值, 视觉上文本框自动回到拒收前的内容。
+                if edit_buf != before {
+                    let transition = undo_state.on_text_change(&edit_buf);
+                    if transition.persist_depth.is_some() {
+                        persist = transition.persist_depth;
+                    }
+                }
+            }
+        });
+    persist
+}
+
 pub fn show_general_page(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -1008,13 +1129,15 @@ pub fn show_general_page(
     language_code: &str,
     language_menu: &mut crate::render::choice_menu::ChoiceSession,
     high_refresh: &mut bool,
-    undo_depth_text: &mut String,
-) -> Option<&'static str> {
+    undo_state: &mut crate::screens::mine::settings::general::UndoState,
+) -> GeneralPageOutcome {
     use crate::render::choice_menu::ChoiceOption;
     use crate::screens::mine::settings::general::{
         language_label, normalize_language_code, LANGUAGE_OPTIONS,
     };
     let mut selected_language: Option<&'static str> = None;
+    let mut undo_persist_depth: Option<i32> = None;
+    ui.spacing_mut().item_spacing.y = CARD_GAP_DP;
     for row in crate::screens::mine::settings::general::general_page_rows() {
         if row.is_section_title {
             styled_label(ui, row.key, TypeToken::TitleSmall, scheme.on_surface);
@@ -1058,35 +1181,18 @@ pub fn show_general_page(
                     });
                 });
             }
-            "settings_undo_field" => {
-                // GeneralSettingsScreen.kt:134-150: 只收数字且长度<=6, 非法/空判错态。
-                undo_depth_text.retain(|ch| ch.is_ascii_digit());
-                if undo_depth_text.len() > 6 {
-                    undo_depth_text.truncate(6);
+            "settings_undo_depth" => {
+                // :116-158 编辑分组的三行(撤回标题/撤回小标题/条件输入框)合画成
+                // 一张卡, 行序仍按 general_page_rows 锁的三行消费(见下方两个
+                // 跳过分支), 不改行序契约, 只改同一张卡内部的绘制形态。
+                if let Some(depth) = show_undo_card(ui, scheme, style, undo_state) {
+                    undo_persist_depth = Some(depth);
                 }
-                let depth_label =
-                    crate::render::strings::resolve_string("settings_undo_depth_label");
-                let depth_hint = crate::render::strings::resolve_string("settings_undo_count_hint");
-                let depth_error = undo_depth_text
-                    .parse::<i64>()
-                    .map(|v| v <= 0)
-                    .unwrap_or(true);
-                crate::render::filled_text_field::filled_text_field(
-                    ui,
-                    scheme,
-                    undo_depth_text,
-                    crate::render::filled_text_field::FilledTextFieldOptions {
-                        label: Some(&depth_label),
-                        supporting_text: Some(&depth_hint),
-                        error: depth_error,
-                        id_salt: Some("settings_undo_field"),
-                        ..Default::default()
-                    },
-                );
+            }
+            "settings_undo_mode" | "settings_undo_field" => {
+                // 已随 settings_undo_depth 一起画在同一张卡内, 本行不重复绘制。
             }
             _ => {
-                // 撤回分组标题行(settings_undo_mode/settings_undo_depth)无点击行为,
-                // 沿用经典行绘制但不消费返回值(与改动前一致)。
                 show_settings_row(
                     ui,
                     scheme,
@@ -1101,7 +1207,10 @@ pub fn show_general_page(
             }
         }
     }
-    selected_language
+    GeneralPageOutcome {
+        selected_language,
+        undo_persist_depth,
+    }
 }
 
 /// 小组件设置页行序消费(widget_page_rows 单点): 回传被点行 key 或被拨开关。
