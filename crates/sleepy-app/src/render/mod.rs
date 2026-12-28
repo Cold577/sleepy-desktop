@@ -4,6 +4,7 @@
 
 pub mod choice_menu;
 pub mod date_time_pickers;
+pub mod dialog_actions;
 pub mod easing;
 pub mod edit_paint;
 pub mod expandable_card;

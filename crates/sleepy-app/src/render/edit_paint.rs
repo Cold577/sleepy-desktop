@@ -5,6 +5,7 @@
 
 use egui::{Color32, Ui};
 
+use crate::render::dialog_actions::{show_dialog_actions, DialogActionChoice, DialogActionSpec};
 use crate::render::segmented::{show_segmented_at, SegmentOption};
 use crate::render::strings::resolve_string;
 use crate::render::time_picker_field::time_field_with_dialog;
@@ -76,50 +77,59 @@ fn fill(key: &str, args: &[&str]) -> String {
     s
 }
 
-/// 保存管线对话框(destinations/冲突审批/删除确认): 标题+消息+确认/返回/第三键。
-/// DialogActionButtons 顺序: 确认在前, 返回修改, 第三键在后。
+/// 保存管线对话框(destinations/冲突审批/删除确认): 标题+消息+确认/返回/第三键,
+/// 外壳换成 `course_edit_modal`(带遮罩, 点遮罩/Esc 等同「返回修改」)。
+/// 按钮组顺序(从左到右)=「返回修改」/第三键/确认, 由 [`show_dialog_actions`]
+/// 统一排版。
 pub fn show_save_dialog(
     ui: &mut Ui,
     scheme: &WakeUpColorScheme,
     q: &Question,
 ) -> Option<CourseEditAction> {
-    let mut action = None;
-    egui::Window::new(&q.title)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ui.ctx(), |ui| {
-            ui.colored_label(scheme.on_surface_variant, &q.message);
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                let confirm_color = if q.destructive {
-                    scheme.error
-                } else {
-                    scheme.primary
-                };
-                if ui
-                    .add(
-                        egui::Button::new(q.choices.first().cloned().unwrap_or_default())
-                            .fill(confirm_color),
-                    )
-                    .clicked()
-                {
-                    action = Some(CourseEditAction::DialogAnswer(Some(0)));
-                }
-                if ui
-                    .button(resolve_string("conflict_detail_go_back"))
-                    .clicked()
-                {
-                    action = Some(CourseEditAction::DialogAnswer(None));
-                }
-                if let Some(third) = q.choices.get(1) {
-                    if ui.button(third).clicked() {
-                        action = Some(CourseEditAction::DialogAnswer(Some(1)));
-                    }
-                }
-            });
-        });
-    action
+    let mut answer = None;
+    let should_close = course_edit_modal(
+        ui,
+        scheme,
+        egui::Id::unique("course_edit_save_dialog"),
+        &q.title,
+        |ui, content_width| {
+            egui::ScrollArea::vertical()
+                .id_salt("course_edit_save_dialog_message")
+                .max_height(300.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    styled_label(
+                        ui,
+                        &q.message,
+                        TypeToken::BodyMedium,
+                        scheme.on_surface_variant,
+                    );
+                });
+            ui.add_space(16.0);
+            let dismiss_label = resolve_string("conflict_detail_go_back");
+            let confirm_label = q.choices.first().cloned().unwrap_or_default();
+            let third_label = q.choices.get(1).cloned();
+            let spec = DialogActionSpec {
+                dismiss: Some(dismiss_label.as_str()),
+                third: third_label.as_deref(),
+                confirm: &confirm_label,
+                destructive: q.destructive,
+                third_destructive: false,
+            };
+            if let Some(choice) = show_dialog_actions(ui, scheme, &spec, content_width) {
+                answer = Some(match choice {
+                    DialogActionChoice::Dismiss => CourseEditAction::DialogAnswer(None),
+                    DialogActionChoice::Third => CourseEditAction::DialogAnswer(Some(1)),
+                    DialogActionChoice::Confirm => CourseEditAction::DialogAnswer(Some(0)),
+                });
+            }
+            ui.add_space(24.0);
+        },
+    );
+    if should_close && answer.is_none() {
+        answer = Some(CourseEditAction::DialogAnswer(None));
+    }
+    answer
 }
 
 /// 删表确认对话框: 文案消费 tables::table_delete_message(禁重写)。
@@ -983,49 +993,108 @@ pub fn show_course_editor(
             .as_ref()
             .map(|c| c.course_name.clone())
             .unwrap_or_default();
-        egui::Window::new(resolve_string("confirm_delete"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ui.ctx(), |ui| {
-                ui.colored_label(
+        let mut answer = None;
+        let should_close = course_edit_modal(
+            ui,
+            scheme,
+            egui::Id::unique("course_edit_delete_confirm"),
+            &resolve_string("confirm_delete"),
+            |ui, content_width| {
+                styled_label(
+                    ui,
+                    &fill("delete_course_confirm", &[&name]),
+                    TypeToken::BodyMedium,
                     scheme.on_surface_variant,
-                    fill("delete_course_confirm", &[&name]),
                 );
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(egui::Button::new(resolve_string("delete")).fill(scheme.error))
-                        .clicked()
-                    {
-                        actions.push(CourseEditAction::ConfirmDeleteCourse);
-                    }
-                    if ui.button(resolve_string("cancel")).clicked() {
-                        actions.push(CourseEditAction::CancelDeleteCourse);
-                    }
-                });
-            });
+                ui.add_space(28.0);
+                let confirm_label = resolve_string("delete");
+                let dismiss_label = resolve_string("cancel");
+                let spec = DialogActionSpec {
+                    dismiss: Some(dismiss_label.as_str()),
+                    third: None,
+                    confirm: &confirm_label,
+                    destructive: true,
+                    third_destructive: false,
+                };
+                if let Some(choice) = show_dialog_actions(ui, scheme, &spec, content_width) {
+                    answer = Some(match choice {
+                        DialogActionChoice::Confirm => CourseEditAction::ConfirmDeleteCourse,
+                        DialogActionChoice::Dismiss | DialogActionChoice::Third => {
+                            CourseEditAction::CancelDeleteCourse
+                        }
+                    });
+                }
+                ui.add_space(24.0);
+            },
+        );
+        if should_close && answer.is_none() {
+            answer = Some(CourseEditAction::CancelDeleteCourse);
+        }
+        actions.extend(answer);
     }
     // 改组色确认弹窗。
     if let Some(hex) = editor.pending_group_color_hex.clone() {
-        egui::Window::new(resolve_string("group_color_confirm_title"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ui.ctx(), |ui| {
-                ui.label(&hex);
-                ui.colored_label(
-                    scheme.on_surface_variant,
-                    resolve_string("group_color_confirm_msg"),
-                );
+        let mut answer = None;
+        let should_close = course_edit_modal(
+            ui,
+            scheme,
+            egui::Id::unique("course_edit_group_color_confirm"),
+            &resolve_string("group_color_confirm_title"),
+            |ui, content_width| {
+                let has_custom = crate::theme::course_color::has_custom_color_hex(&hex);
+                let swatch_color = if has_custom {
+                    android_parse_color(&hex)
+                        .map(color_from_argb)
+                        .unwrap_or(scheme.surface_variant)
+                } else {
+                    scheme.surface_variant
+                };
                 ui.horizontal(|ui| {
-                    if ui.button(resolve_string("action_confirm")).clicked() {
-                        actions.push(CourseEditAction::ConfirmGroupColor);
-                    }
-                    if ui.button(resolve_string("cancel")).clicked() {
-                        actions.push(CourseEditAction::CancelGroupColor);
-                    }
+                    color_swatch(ui, 20.0, swatch_color);
+                    ui.add_space(8.0);
+                    styled_label(
+                        ui,
+                        &if has_custom {
+                            hex.clone()
+                        } else {
+                            resolve_string("color_group_auto")
+                        },
+                        TypeToken::BodySmall,
+                        scheme.on_surface_variant,
+                    );
                 });
-            });
+                ui.add_space(8.0);
+                styled_label(
+                    ui,
+                    &resolve_string("group_color_confirm_msg"),
+                    TypeToken::BodySmall,
+                    scheme.on_surface_variant,
+                );
+                ui.add_space(28.0);
+                let confirm_label = resolve_string("action_confirm");
+                let dismiss_label = resolve_string("cancel");
+                let spec = DialogActionSpec {
+                    dismiss: Some(dismiss_label.as_str()),
+                    third: None,
+                    confirm: &confirm_label,
+                    destructive: false,
+                    third_destructive: false,
+                };
+                if let Some(choice) = show_dialog_actions(ui, scheme, &spec, content_width) {
+                    answer = Some(match choice {
+                        DialogActionChoice::Confirm => CourseEditAction::ConfirmGroupColor,
+                        DialogActionChoice::Dismiss | DialogActionChoice::Third => {
+                            CourseEditAction::CancelGroupColor
+                        }
+                    });
+                }
+                ui.add_space(24.0);
+            },
+        );
+        if should_close && answer.is_none() {
+            answer = Some(CourseEditAction::CancelGroupColor);
+        }
+        actions.extend(answer);
     }
     // ---- 修复轮 1 接线: 调色盘(ColorPickerDialog)/候选弹层/新建槽位/槽位编辑 ----
     if let Some(picker) = editor.group_picker.as_mut() {
@@ -1243,9 +1312,9 @@ const COURSE_EDIT_MODAL_BUTTON_SPACING_DP: f32 = 8.0;
 /// 候选弹层滚动区预留高度: 外壳上下内边距各 24(`COURSE_EDIT_MODAL_PADDING_DP`
 /// 的两倍, 共 48) + 标题 `headlineSmall` 行高 32(`theme/type_scale.rs`
 /// `HeadlineSmall` 规格) + 标题-正文间距 16 + 正文-按钮行间距 24 + 取消按钮
-/// 默认 `interact_size.y` 20(egui 0.38.0 `style/spacing.rs:122`), 合计
-/// 48+32+16+24+20=140。
-const EDGE_PICK_SCROLL_RESERVED_DP: f32 = 140.0;
+/// 高 40(`primary_dialog_button`/`secondary_dialog_button` 的
+/// `min_size(vec2(0.0, 40.0))`), 合计 48+32+16+24+40=160。
+const EDGE_PICK_SCROLL_RESERVED_DP: f32 = 160.0;
 
 /// 候选弹层/新建槽位/槽位编辑三弹窗共用的外壳: `egui::Modal`(带遮罩),
 /// 圆角 28(`ShapeToken::ExtraLarge`), 底色 `surface_container_high`,
@@ -1291,6 +1360,7 @@ fn course_edit_modal_buttons(ui: &mut Ui, content_width: f32, add_buttons: impl 
         egui::Layout::right_to_left(egui::Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = COURSE_EDIT_MODAL_BUTTON_SPACING_DP;
+            ui.spacing_mut().button_padding.x = COURSE_EDIT_DIALOG_BUTTON_H_PADDING_DP;
             add_buttons(ui);
         },
     );
@@ -1298,15 +1368,27 @@ fn course_edit_modal_buttons(ui: &mut Ui, content_width: f32, add_buttons: impl 
 
 /// 确认键: `primary` 底、`on_primary` 字(:1342-1372 一类弹窗的 confirmButton
 /// 配色)。
+const COURSE_EDIT_DIALOG_BUTTON_H_PADDING_DP: f32 = 24.0;
+
 fn primary_dialog_button(scheme: &WakeUpColorScheme, label: &str) -> egui::Button<'static> {
-    egui::Button::new(egui::RichText::new(label.to_string()).color(scheme.on_primary))
+    let mut format = text_format(TypeToken::LabelLarge);
+    format.color = scheme.on_primary;
+    let job = egui::text::LayoutJob::single_section(label.to_string(), format);
+    egui::Button::new(egui::WidgetText::from(job))
         .fill(scheme.primary)
+        .corner_radius(corner_radius(ShapeToken::Large))
+        .min_size(egui::vec2(0.0, 40.0))
 }
 
 /// 取消/次键: `secondary_container` 底、`on_secondary_container` 字。
 fn secondary_dialog_button(scheme: &WakeUpColorScheme, label: &str) -> egui::Button<'static> {
-    egui::Button::new(egui::RichText::new(label.to_string()).color(scheme.on_secondary_container))
+    let mut format = text_format(TypeToken::LabelLarge);
+    format.color = scheme.on_secondary_container;
+    let job = egui::text::LayoutJob::single_section(label.to_string(), format);
+    egui::Button::new(egui::WidgetText::from(job))
         .fill(scheme.secondary_container)
+        .corner_radius(corner_radius(ShapeToken::Large))
+        .min_size(egui::vec2(0.0, 40.0))
 }
 
 /// 候选行(`EdgeCandidatePickerDialog` 列表项 :1990-2015): 整行可点, 最小高
