@@ -127,16 +127,16 @@ pub fn paint_jw_login_toolbar(
     let item_gap = ITEM_GAP_DP * density;
     let button_y = rect.center().y - button_size / 2.0;
 
-    let mut icon_button = |ui: &mut egui::Ui,
-                           x: f32,
-                           icon: &crate::render::icons::Icon,
-                           label: String|
+    let icon_button = |ui: &mut egui::Ui,
+                       x: f32,
+                       icon: &crate::render::icons::Icon,
+                       label: String|
      -> egui::Response {
         let btn_rect = Rect::from_min_size(egui::pos2(x, button_y), Vec2::splat(button_size));
         let response = ui
             .interact(
                 btn_rect,
-                ui.id().with(("jw_login_toolbar", label.as_str())),
+                ui.scope_id().with(("jw_login_toolbar", label.as_str())),
                 Sense::click(),
             )
             .on_hover_text(label);
