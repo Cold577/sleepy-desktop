@@ -189,6 +189,9 @@ fn main() -> eframe::Result {
             // D6: maybeCheckOnStart 对位 — 关闭检查不发请求; 真实外呼只在
             // 生产 main() 路径(后台线程, 失败静默), 测试构造零网络。
             app.start_update_check();
+            // 批次D: 后台预取节假日数据对位 SleepyApp.kt:83-85, 仅生产
+            // main() 路径真实外呼, 测试构造零网络。
+            app.start_holiday_preload();
             app.channel_rx = Some(channel_rx);
             Ok(Box::new(app))
         }),
@@ -320,6 +323,16 @@ struct ShellApp {
     repo: sleepy_app::host::repo::Repo<JsonFilePrefs, fn() -> i64>,
     /// 课表页/今日页/我的页共用数据管线(loadTables/loadCourses 宿主装配)。
     pipeline: sleepy_app::host::schedule_pipeline::SchedulePipeline,
+    /// 批次D(plan_HOLIDAY_DATA.md): 节假日组合取数管线生产实例, 对位
+    /// `HolidayManager` 的 `getYearEntries`/`getYearData`/
+    /// `refreshYearEntries`/`preload`。帧泵 `drain_holiday_pipeline` 每帧
+    /// 非阻塞取走后台线程结果(见 `ui()`); 真实外呼(HTTP/preload 首发)
+    /// 只在生产 `main()` 路径发生(`start_holiday_preload`), 测试构造
+    /// (`with_repo`)只装配实例不触发——与 D6 `start_update_check` 同口径。
+    holiday_pipeline: sleepy_app::host::holiday_fetch_pipeline::HolidayFetchPipeline<
+        sleepy_app::host::holiday_network::ReqwestHolidayHttp,
+        sleepy_app::host::holiday_fetch_pipeline::ThreadFetchSpawner,
+    >,
     /// 契约测试固定 now 注入点(生产 None → production_clock.now_local)。
     #[cfg(test)]
     test_now: Option<chrono::NaiveDateTime>,
@@ -674,6 +687,10 @@ impl ShellApp {
         Self {
             repo,
             pipeline: sleepy_app::host::schedule_pipeline::SchedulePipeline::new(),
+            holiday_pipeline: sleepy_app::host::holiday_fetch_pipeline::HolidayFetchPipeline::new(
+                sleepy_app::host::holiday_network::ReqwestHolidayHttp,
+                sleepy_app::host::holiday_fetch_pipeline::ThreadFetchSpawner,
+            ),
             #[cfg(test)]
             test_now: None,
             host,
@@ -2933,6 +2950,25 @@ impl ShellApp {
     }
 }
 
+impl ShellApp {
+    /// 批次D: `SleepyApp.onCreate` 后台预取对位(`SleepyApp.kt:83-85`
+    /// `CoroutineScope(...).launch { HolidayManager.preload(this) }`)——
+    /// 当前年+明年各发起一次取数。真实外呼只在生产 `main()` 路径调用本
+    /// 方法时发生, 测试构造(`with_repo`)不主动触发, 与 D6
+    /// `start_update_check` 同口径。
+    fn start_holiday_preload(&mut self) {
+        let year = chrono::Datelike::year(&self.data_now().date());
+        self.holiday_pipeline.preload(self.repo.prefs_mut(), year);
+    }
+
+    /// 帧泵: 节假日取数管线后台结果非阻塞落槽(对位
+    /// `holiday_fetch_pipeline::drain_results`, 每帧调用一次, 失败静默
+    /// 保持原缓存——与管线自身文档"不改变最终落槽语义"一致)。
+    fn drain_holiday_pipeline(&mut self) {
+        self.holiday_pipeline.drain_results(self.repo.prefs_mut());
+    }
+}
+
 impl eframe::App for ShellApp {
     // eframe 0.38 契约: App::ui(&mut egui::Ui, &mut Frame)(epi.rs:197)。
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -2946,6 +2982,9 @@ impl eframe::App for ShellApp {
         self.snapshot = HostPrefsSnapshot::read(self.repo.prefs());
         // D6: 更新检查结果帧泵(我的高亮/Rail/底栏三处消费前置)。
         self.drain_update_check();
+        // 批次D: 节假日取数管线后台结果帧泵(设置页数据源卡/课表灰显
+        // 两处消费前置)。
+        self.drain_holiday_pipeline();
         // D5: 悬浮小窗实例逐帧绘制(独立子视口, 五形态生产消费)。
         self.paint_float_widgets(ui, &theme.scheme);
 
