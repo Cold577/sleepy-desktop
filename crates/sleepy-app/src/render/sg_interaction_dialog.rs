@@ -16,7 +16,7 @@
 //!   `setTitle` 保留(标准标题区), 无输入控件;
 //! - :114-123 `Kind.PROMPT`: `setMessage(request.tip)`(不是 content)
 //!   + 自定义 view = 输入框(默认文本 `defaultText`, 光标置尾) + 下方
-//!   错误文案, `setTitle` 同样保留;
+//!     错误文案, `setTitle` 同样保留;
 //! - :125-145 `Kind.SELECTION`: `setCustomTitle(title)` 整体替换标准
 //!   标题区(标题文字 + 错误文案都挪进这个自定义 view, 不再有
 //!   `setMessage` 正文), 下方是原生单选列表
