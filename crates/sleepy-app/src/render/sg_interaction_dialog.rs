@@ -35,7 +35,7 @@
 
 use egui::{Align2, Area, Color32, Frame, Margin};
 
-use crate::render::import::{dialog_action_buttons, DialogButton};
+use crate::render::import::DialogButton;
 use crate::render::strings::resolve_string_locale;
 use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
@@ -47,7 +47,9 @@ const DIALOG_MIN_WIDTH_DP: f32 = 280.0;
 const DIALOG_MAX_WIDTH_DP: f32 = 560.0;
 const DIALOG_PADDING_DP: f32 = 24.0;
 const DIALOG_TITLE_BOTTOM_DP: f32 = 16.0;
-const DIALOG_TEXT_BOTTOM_DP: f32 = 24.0;
+/// 弹窗与窗口左右边缘的留白(线上截图走查反馈: 原实现直接取窗口宽度做夹取,
+/// 贴满两边; 改为先扣掉这段留白再夹取 280~560, 口径与内边距一致同为 24dp)。
+const DIALOG_OUTER_MARGIN_DP: f32 = DIALOG_PADDING_DP;
 
 /// 编辑中的弹窗态(对位 `Active` 的显示面, :29-37 + :93-99)。调用方在
 /// `handle_request`/`handle_acknowledged` 产出新请求或新错误时重建,
@@ -120,6 +122,108 @@ fn positive_enabled(request: &InteractionRequest, state: &SgDialogEditState) -> 
     !state.submitting && (request.kind != Kind::Selection || state.selected_index.is_some())
 }
 
+/// `import::dialog_action_buttons`(DialogActionButtons.kt:97-193)的本地变体:
+/// 加一个确认键禁用态参数, 不改 `import` 里现有函数与其调用方的外观
+/// (本弹窗是目前唯一需要禁用态按钮的调用方, 复制布局算法而不是在共享模块上
+/// 加分支, 避免牵动其它弹窗)。
+/// 安卓禁用态 token(Theme.kt 按钮禁用态口径): 文字 onSurface 38%、
+/// 底色 onSurface 12%, 未选中时点确认不产生动作与改色前一致。
+const DIALOG_BUTTON_DP_PER_CHAR: f32 = 14.0;
+const DIALOG_BUTTON_H_PADDING_DP: f32 = 32.0;
+const DIALOG_BUTTON_ROW_GAP_DP: f32 = 8.0;
+const DIALOG_BUTTON_HEIGHT_DP: f32 = 48.0;
+const CONFIRM_DISABLED_FILL_ALPHA: f32 = 0.12;
+const CONFIRM_DISABLED_TEXT_ALPHA: f32 = 0.38;
+
+fn with_alpha(color: Color32, alpha: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(
+        color.r(),
+        color.g(),
+        color.b(),
+        (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
+fn dialog_button_required_width(label: &str) -> f32 {
+    label.chars().count() as f32 * DIALOG_BUTTON_DP_PER_CHAR + DIALOG_BUTTON_H_PADDING_DP
+}
+
+fn dialog_action_buttons_with_confirm_enabled(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    third: &str,
+    confirm: &str,
+    available: f32,
+    confirm_enabled: bool,
+) -> Option<DialogButton> {
+    let widths = [
+        dialog_button_required_width(third),
+        dialog_button_required_width(confirm),
+    ];
+    let total: f32 = widths.iter().sum();
+    let horizontal = total + DIALOG_BUTTON_ROW_GAP_DP <= available;
+    let (confirm_container, confirm_content) = if confirm_enabled {
+        (scheme.primary, scheme.on_primary)
+    } else {
+        (
+            with_alpha(scheme.on_surface, CONFIRM_DISABLED_FILL_ALPHA),
+            with_alpha(scheme.on_surface, CONFIRM_DISABLED_TEXT_ALPHA),
+        )
+    };
+    let specs = [
+        (
+            DialogButton::Third,
+            third,
+            scheme.secondary_container,
+            scheme.on_secondary_container,
+        ),
+        (
+            DialogButton::Confirm,
+            confirm,
+            confirm_container,
+            confirm_content,
+        ),
+    ];
+    let mut clicked = None;
+    let mut block_button = |ui: &mut egui::Ui, index: usize, width: f32| {
+        let (id, label, container, content) = specs[index];
+        let enabled = id != DialogButton::Confirm || confirm_enabled;
+        let mut format = text_format(TypeToken::LabelLarge);
+        format.color = content;
+        let job = egui::text::LayoutJob::single_section(label.to_string(), format);
+        let button = egui::Button::new(egui::WidgetText::from(job))
+            .fill(container)
+            .stroke(egui::Stroke::NONE)
+            .corner_radius(corner_radius(ShapeToken::Large))
+            .min_size(egui::vec2(width, DIALOG_BUTTON_HEIGHT_DP));
+        let response = ui
+            .add_enabled_ui(enabled, |ui| {
+                ui.add_sized([width, DIALOG_BUTTON_HEIGHT_DP], button)
+            })
+            .inner;
+        if response.clicked() {
+            clicked = Some(id);
+        }
+    };
+    if horizontal {
+        let row = available - DIALOG_BUTTON_ROW_GAP_DP;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = DIALOG_BUTTON_ROW_GAP_DP;
+            for (index, width) in widths.iter().enumerate() {
+                block_button(ui, index, row * width / total);
+            }
+        });
+    } else {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = DIALOG_BUTTON_ROW_GAP_DP;
+            for index in 0..specs.len() {
+                block_button(ui, index, available);
+            }
+        });
+    }
+    clicked
+}
+
 /// 绘制弹窗一帧并消费本帧点击/输入, 原地改写 `state`, 返回终态动作。
 ///
 /// - `alert`/`prompt`/`singleSelection` 三分支齐全(对位 :113-145);
@@ -134,10 +238,13 @@ pub fn show_sg_interaction_dialog(
     locale: &str,
 ) -> SgDialogAction {
     let mut action = SgDialogAction::None;
-    let dialog_width = ctx
-        .viewport_rect()
-        .width()
-        .clamp(DIALOG_MIN_WIDTH_DP, DIALOG_MAX_WIDTH_DP);
+    let window_width = ctx.viewport_rect().width();
+    // 先扣掉左右各 DIALOG_OUTER_MARGIN_DP 的外边距再夹取 280~560, 避免弹窗贴满
+    // 窗口两边; 窗口本身比 280 还窄时(扣完边距夹到 280 会超宽)再夹回窗口宽度,
+    // 保证不越界。
+    let dialog_width = (window_width - 2.0 * DIALOG_OUTER_MARGIN_DP)
+        .clamp(DIALOG_MIN_WIDTH_DP, DIALOG_MAX_WIDTH_DP)
+        .min(window_width);
     let content_width = dialog_width - 2.0 * DIALOG_PADDING_DP;
     Area::new(egui::Id::unique("sg_interaction_dialog"))
         .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
@@ -204,9 +311,38 @@ pub fn show_sg_interaction_dialog(
                         }
                         Kind::Prompt => {
                             ui.add_enabled_ui(!state.submitting, |ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.input_text)
-                                        .desired_width(content_width),
+                                // :117 `setText` + `setSelection` 置尾: 安卓此处是
+                                // 系统原生 EditText(无底色, 只有一条底线, 未聚焦细线
+                                // `on_surface_variant`、聚焦粗线 `primary`), 不是
+                                // egui 默认的小号实心输入框。首帧请求焦点, 让 egui
+                                // `cursor_at_end`(TextEdit 默认行为)把光标置于默认
+                                // 文本末尾, 对位 `setSelection(text.length())`。
+                                let input_id = ui.id().with("sg_prompt_input");
+                                let had_state =
+                                    egui::TextEdit::load_state(ui.ctx(), input_id).is_some();
+                                let focused = ui.memory(|mem| mem.has_focus(input_id));
+                                let (line_width, line_color) = if focused {
+                                    (2.0, scheme.primary)
+                                } else {
+                                    (1.0, scheme.on_surface_variant)
+                                };
+                                let output = egui::TextEdit::singleline(&mut state.input_text)
+                                    .id(input_id)
+                                    .desired_width(content_width)
+                                    .min_size(egui::vec2(0.0, 48.0))
+                                    .font(text_format(TypeToken::BodyLarge).font_id)
+                                    .text_color(scheme.on_surface)
+                                    .background_color(Color32::TRANSPARENT)
+                                    .frame(Frame::NONE)
+                                    .margin(Margin::ZERO)
+                                    .show(ui);
+                                if !had_state {
+                                    output.response.request_focus();
+                                }
+                                let rect = output.response.rect;
+                                ui.painter().line_segment(
+                                    [rect.left_bottom(), rect.right_bottom()],
+                                    egui::Stroke::new(line_width, line_color),
                                 );
                             });
                             if state.error_visible {
@@ -268,13 +404,14 @@ pub fn show_sg_interaction_dialog(
                     };
                     let cancel_text = resolve_string_locale("cancel", locale);
                     let can_confirm = positive_enabled(request, state);
-                    ui.add_enabled_ui(true, |ui| {
-                        if let Some(clicked) = dialog_action_buttons(
+                    {
+                        if let Some(clicked) = dialog_action_buttons_with_confirm_enabled(
                             ui,
                             scheme,
                             &cancel_text,
                             &confirm_text,
                             content_width,
+                            can_confirm,
                         ) {
                             match clicked {
                                 DialogButton::Third => action = SgDialogAction::Cancelled,
@@ -294,8 +431,7 @@ pub fn show_sg_interaction_dialog(
                                 DialogButton::Confirm => {}
                             }
                         }
-                    });
-                    ui.add_space(DIALOG_TEXT_BOTTOM_DP);
+                    }
                 });
         });
     action
@@ -604,5 +740,155 @@ mod tests {
         let mut state = SgDialogEditState::initial(&request);
         state.submitting = true;
         assert!(!positive_enabled(&request, &state));
+    }
+
+    fn input_with_width(width: f32) -> RawInput {
+        RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(width, 400.0),
+            )),
+            ..Default::default()
+        }
+    }
+
+    fn frame_rect(output: &egui::FullOutput, fill: Color32) -> egui::Rect {
+        output
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Rect(r) if r.fill == fill => Some(r.rect),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("应画出填充色为 {fill:?} 的矩形"))
+    }
+
+    fn underline_stroke(output: &egui::FullOutput) -> egui::Stroke {
+        output
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::LineSegment { stroke, .. } => Some(*stroke),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("应画出输入框底线"))
+    }
+
+    #[test]
+    fn dialog_leaves_24dp_margin_on_each_side_at_window_width_412() {
+        let ctx = app_ctx();
+        let scheme = scheme();
+        let request = alert_request();
+        let mut state = SgDialogEditState::initial(&request);
+        let input = input_with_width(412.0);
+
+        let mut primed = ctx.run_ui(input.clone(), |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        primed.textures_delta.clear();
+        let mut out = ctx.run_ui(input, |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        out.textures_delta.clear();
+        let rect = frame_rect(&out, scheme.surface_container_high);
+        assert!(
+            (rect.min.x - 24.0).abs() < 0.5,
+            "左边距应为 24dp, 实得 {}",
+            rect.min.x
+        );
+        assert!(
+            (412.0 - rect.max.x - 24.0).abs() < 0.5,
+            "右边距应为 24dp, 实得 {}",
+            412.0 - rect.max.x
+        );
+    }
+
+    #[test]
+    fn bottom_whitespace_is_24dp_not_doubled() {
+        let ctx = app_ctx();
+        let scheme = scheme();
+        let request = alert_request();
+        let mut state = SgDialogEditState::initial(&request);
+
+        let mut primed = ctx.run_ui(base_input(), |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        primed.textures_delta.clear();
+        let mut out = ctx.run_ui(base_input(), |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        out.textures_delta.clear();
+        let frame = frame_rect(&out, scheme.surface_container_high);
+        let confirm = frame_rect(&out, scheme.primary);
+        let gap = frame.max.y - confirm.max.y;
+        assert!(
+            (gap - DIALOG_PADDING_DP).abs() < 0.5,
+            "底部留白应为 24dp(外框内边距一次, 不应再叠加一次), 实得 {gap}"
+        );
+    }
+
+    #[test]
+    fn selection_without_choice_confirm_click_produces_no_action_and_disabled_style() {
+        let ctx = app_ctx();
+        let scheme = scheme();
+        let mut request = selection_request();
+        request.default_selected_index = None;
+        let mut state = SgDialogEditState::initial(&request);
+        assert_eq!(state.selected_index, None);
+
+        let mut primed = ctx.run_ui(base_input(), |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        primed.textures_delta.clear();
+        let mut frame1 = ctx.run_ui(base_input(), |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        frame1.textures_delta.clear();
+
+        let disabled_fill = with_alpha(scheme.on_surface, CONFIRM_DISABLED_FILL_ALPHA);
+        let confirm_rect = frame_rect(&frame1, disabled_fill);
+        let confirm_center = confirm_rect.center();
+
+        let mut action = SgDialogAction::None;
+        let mut frame2 = ctx.run_ui(click_at(confirm_center), |ui| {
+            action = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        frame2.textures_delta.clear();
+        assert_eq!(
+            action,
+            SgDialogAction::None,
+            "未选中时点击禁用态确认键不应产生动作"
+        );
+    }
+
+    #[test]
+    fn prompt_input_underline_color_follows_focus() {
+        let ctx = app_ctx();
+        let scheme = scheme();
+        let request = prompt_request();
+        let mut state = SgDialogEditState::initial(&request);
+
+        let mut primed = ctx.run_ui(base_input(), |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        primed.textures_delta.clear();
+        let unfocused = underline_stroke(&primed);
+        assert_eq!(unfocused.width, 1.0, "未聚焦底线应为 1 宽");
+        assert_eq!(
+            unfocused.color, scheme.on_surface_variant,
+            "未聚焦底线色应为 on_surface_variant"
+        );
+
+        // 首帧内已 request_focus, 第二帧起输入框才真正聚焦, 底线应变粗变色。
+        let mut focused = ctx.run_ui(base_input(), |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        focused.textures_delta.clear();
+        let focused_stroke = underline_stroke(&focused);
+        assert_eq!(focused_stroke.width, 2.0, "聚焦底线应为 2 宽");
+        assert_eq!(
+            focused_stroke.color, scheme.primary,
+            "聚焦底线色应为 primary"
+        );
     }
 }
