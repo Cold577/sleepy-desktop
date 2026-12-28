@@ -457,16 +457,10 @@ pub fn paint_jw_glass_capture_bar(
         );
     }
 
-    // 按钮底板: Glasmio 侧真正的材质是 `colors.prominentContainer`
-    // (accent 着色的玻璃, `GlasmioChromeBridge.kt:112` `accent =
-    // MaterialTheme.colorScheme.primary`), 但仓库尚未移植 Glasmio 材质
-    // 渲染管线(计划第四节已注明), 此处延用批五以来的玻璃底近似(非本批
-    // 要求变更范围), 只把形状改为胶囊。
-    let button_fill = if enabled {
-        scheme.surface_container_high.gamma_multiply(0.92)
-    } else {
-        scheme.surface_container
-    };
+    // 按钮底板: 只贴色值, 不做真正的玻璃材质(缺折射与模糊, 仓库尚未移植
+    // Glasmio 材质渲染管线, 计划第四节已注明); 色值见
+    // `prominent_button_fill`。
+    let button_fill = prominent_button_fill(scheme, enabled);
     let button_corner_radius =
         CornerRadius::same((button_height / 2.0).round().clamp(0.0, 255.0) as u8);
     ui.painter()
@@ -514,6 +508,36 @@ pub fn paint_jw_glass_capture_bar(
             capture_button_icon,
         },
     )
+}
+
+/// 按钮底板填色。启用态 = Glasmio Prominent 分支
+/// (`glasmio-core 0.1.4 GlassTokens.kt` `defaultGlassColors()`:
+/// `prominentContainer = accent.copy(alpha = if(isDark) 0.76f else 0.84f)`,
+/// `accent = MaterialTheme.colorScheme.primary`); app 的
+/// `GlasmioChromeBridge.kt:111-123` `ProvideSleepyGlasmioTheme`调用
+/// `defaultGlassColors(isDark, accent)`时没有另传 `prominentContainer`,
+/// 库默认值原样生效, 桌面取 `scheme.primary`代入同一套 alpha。
+/// 禁用态强降为 Regular 分支(`glasmio-ui 0.1.4 GlassButtons.kt:159`),
+/// 容器色改取同一文件 `defaultGlassColors()`的 `container`字段: 浅色主题
+/// `0xFFF8F8FA`@alpha 0.64、深色主题 `0xFF1C1C1E`@alpha 0.54 ——这是固定
+/// 中性色, 与主色无关, 不随 accent 变化。
+///
+/// 这里只做一次 `Color32` alpha 混合贴近 Compose 的纯色结果, 没有折射、
+/// 模糊等真正的玻璃材质(仓库尚未移植 Glasmio 材质渲染管线)。`is_dark`
+/// 判据同 `prominent_button_content_color`, 用 `scheme.surface`亮度替代
+/// 安卓的显式 `isDark`。
+fn prominent_button_fill(scheme: &WakeUpColorScheme, enabled: bool) -> Color32 {
+    let is_dark = bt709_luminance(scheme.surface) < 0.5;
+    if !enabled {
+        return if is_dark {
+            Color32::from_rgba_unmultiplied(0x1C, 0x1C, 0x1E, (0.54 * 255.0).round() as u8)
+        } else {
+            Color32::from_rgba_unmultiplied(0xF8, 0xF8, 0xFA, (0.64 * 255.0).round() as u8)
+        };
+    }
+    let alpha = if is_dark { 0.76 } else { 0.84 };
+    let p = scheme.primary;
+    Color32::from_rgba_unmultiplied(p.r(), p.g(), p.b(), (alpha * 255.0).round() as u8)
 }
 
 /// `GlasmioProminentActionButton`启用态内容色(图标与文案同色):
