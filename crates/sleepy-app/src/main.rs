@@ -418,6 +418,11 @@ struct ShellApp {
     import_parse_attempts: Vec<(String, sleepy_jw::registry::ParserOutput)>,
     /// confirmedStartDate(:159): ifBlank 补今天。
     confirmed_start_date: String,
+    /// configTermWeekText(JwImportActivity.kt:897-907): 教务来源弹窗的
+    /// 总周数输入框回显, 预填 max(parsed.max_week, 课程 end_week 最大值)
+    /// 的字符串(:1222-1225); 仅教务来源(import_from_jw_activity)弹窗使用
+    /// 和校验, 文件导入弹窗不展示此字段。
+    confirmed_weeks_text: String,
     /// confirmedTableName(:158): ifBlank 补 default_table_name。
     confirmed_table_name: String,
     /// confirmedTimeJson(:160): mergeMostComplete("", parse, required)。
@@ -762,6 +767,7 @@ impl ShellApp {
             import_effective_type: None,
             import_parse_attempts: Vec::new(),
             confirmed_start_date: String::new(),
+            confirmed_weeks_text: String::new(),
             confirmed_table_name: String::new(),
             confirmed_time_json: String::new(),
             confirmed_bind_period_id: None,
@@ -909,6 +915,7 @@ impl ShellApp {
     fn begin_import_session(&mut self, adding_courses: bool, target: i64) {
         self.import_text.clear();
         self.confirmed_start_date.clear();
+        self.confirmed_weeks_text.clear();
         self.confirmed_table_name.clear();
         self.confirmed_time_json.clear();
         self.confirmed_bind_period_id = None;
@@ -4305,6 +4312,25 @@ impl ShellApp {
             .map(|s| !s.apply_allowed())
             .unwrap_or(false);
         let periods = self.repo.get_all_period_tables();
+        // JwImportActivity.kt:877-883: thuSkippedCount>0 时画在字段最上方
+        // 的 onErrorContainer/errorContainer 通栏; 本确认弹窗与冲突预览弹窗
+        // (paint_conflict_preview)共用同一条 thu_parser_warning 真源, 教务
+        // 来源(import_from_jw_activity)才取用, 文件导入不出现此通栏。
+        let is_jw_source = self.import_from_jw_activity;
+        let thu_banner = if is_jw_source {
+            let attempts: Vec<(&str, sleepy_jw::registry::ParserOutput)> = self
+                .import_parse_attempts
+                .iter()
+                .map(|(ty, out)| (ty.as_str(), out.clone()))
+                .collect();
+            sleepy_app::screens::import::thu_warning::thu_parser_warning(
+                self.import_effective_type.as_deref(),
+                &attempts,
+                &self.repo.prefs().get_language(),
+            )
+        } else {
+            None
+        };
         egui::Area::new(egui::Id::unique("import_confirm_dialog"))
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ui.ctx(), |ui| {
@@ -4346,13 +4372,35 @@ impl ShellApp {
                                     );
                                 }
                             }
-                            for warning in &preview.parse_result.warnings {
-                                styled_label(
-                                    ui,
-                                    warning,
-                                    TypeToken::BodySmall,
-                                    scheme.on_surface_variant,
-                                );
+                            // :877-883 对位: 教务来源时通栏样式(error_container
+                            // 底、on_error_container 文字、四周 12 内边距、占满
+                            // 宽度); 文件导入保持原普通小字样式不变。
+                            if is_jw_source {
+                                if let Some(hint) = &thu_banner {
+                                    egui::Frame::new()
+                                        .fill(scheme.error_container)
+                                        .inner_margin(egui::Margin::same(12))
+                                        .show(ui, |ui| {
+                                            ui.colored_label(scheme.on_error_container, hint);
+                                        });
+                                }
+                                for warning in &preview.parse_result.warnings {
+                                    egui::Frame::new()
+                                        .fill(scheme.error_container)
+                                        .inner_margin(egui::Margin::same(12))
+                                        .show(ui, |ui| {
+                                            ui.colored_label(scheme.on_error_container, warning);
+                                        });
+                                }
+                            } else {
+                                for warning in &preview.parse_result.warnings {
+                                    styled_label(
+                                        ui,
+                                        warning,
+                                        TypeToken::BodySmall,
+                                        scheme.on_surface_variant,
+                                    );
+                                }
                             }
                             styled_label(
                                 ui,
@@ -4360,10 +4408,22 @@ impl ShellApp {
                                 TypeToken::BodyMedium,
                                 scheme.on_surface_variant,
                             );
-                            ui.label(resolve_string("import_table_name"));
-                            ui.add(egui::TextEdit::singleline(&mut self.confirmed_table_name));
-                            ui.label(resolve_string("import_week_start"));
-                            ui.add(egui::TextEdit::singleline(&mut self.confirmed_start_date));
+                            // JwImportActivity.kt:897-907 字段顺序(开始日期→
+                            // 总周数→课表名)仅教务来源弹窗对位; 文件导入弹窗
+                            // 顺序不变(课表名→开始日期)。
+                            if is_jw_source {
+                                ui.label(resolve_string("import_week_start"));
+                                ui.add(egui::TextEdit::singleline(&mut self.confirmed_start_date));
+                                ui.label(resolve_string("edit_table_max_week"));
+                                ui.add(egui::TextEdit::singleline(&mut self.confirmed_weeks_text));
+                                ui.label(resolve_string("import_table_name"));
+                                ui.add(egui::TextEdit::singleline(&mut self.confirmed_table_name));
+                            } else {
+                                ui.label(resolve_string("import_table_name"));
+                                ui.add(egui::TextEdit::singleline(&mut self.confirmed_table_name));
+                                ui.label(resolve_string("import_week_start"));
+                                ui.add(egui::TextEdit::singleline(&mut self.confirmed_start_date));
+                            }
                             if let Some(err) = &self.confirm_error {
                                 styled_label(ui, err, TypeToken::BodySmall, scheme.error);
                             }
@@ -4971,6 +5031,11 @@ impl ShellApp {
         } else {
             parsed.table_name.clone()
         };
+        // JwImportActivity.kt:1222-1225 configTermWeekCount: resolveWeekCount
+        // 与课程最大 endWeek 取较大者; 本函数两条确认路径(新解析/选课
+        // 重装预览)共用同一条, 对位安卓同一赋值。
+        let weeks_minimum = parsed.courses.iter().map(|c| c.end_week).max().unwrap_or(0);
+        self.confirmed_weeks_text = parsed.max_week.max(weeks_minimum).to_string();
         self.confirmed_time_json = sleepy_core::time_table::merge_most_complete(
             "",
             &parsed.time_json,
@@ -5127,9 +5192,34 @@ impl ShellApp {
     /// 通过 → onTimeJsonChange(buildTimeJsonFromRows) → applyNewTableImport。
     fn handle_new_table_confirm(&mut self) {
         use sleepy_app::screens::import::entry::ImportError;
-        let Some(preview) = self.import_preview.clone() else {
+        let Some(mut preview) = self.import_preview.clone() else {
             return;
         };
+        // JwImportActivity.kt:958-964: 教务来源最先校验总周数, 早于开始
+        // 日期校验(confirmButton onClick 内两段 if 的先后次序对位)。
+        // minimumWeeks = parsedCourses.maxOf { it.endWeek }; toIntOrNull
+        // 对位 str::parse::<i32>(不去空白, 允许正负号, 空串为无效)。
+        let mut confirmed_weeks: Option<i32> = None;
+        if self.import_from_jw_activity {
+            let minimum = preview
+                .parse_result
+                .courses
+                .iter()
+                .map(|c| c.end_week)
+                .max()
+                .unwrap_or(0);
+            let weeks = self.confirmed_weeks_text.parse::<i32>().ok();
+            let in_range = weeks.is_some_and(|w| w >= minimum && w <= 366);
+            if !in_range {
+                self.confirm_error = Some(resolve_string("jw_invalid_semester_weeks").replacen(
+                    "%1$d",
+                    &minimum.to_string(),
+                    1,
+                ));
+                return;
+            }
+            confirmed_weeks = weeks;
+        }
         let start = self.confirmed_start_date.clone();
         if sleepy_core::format::kotlin_is_blank(&start) {
             self.confirm_error = Some(resolve_string("import_start_date_required"));
@@ -5167,6 +5257,13 @@ impl ShellApp {
         self.confirm_error = None;
         self.confirmed_time_json =
             sleepy_core::time_table::build_time_json_from_rows(&effective_rows);
+        // JwImportActivity.kt:1031 对位: 校验通过的总周数写回 parse_result
+        // 副本再交给落库(apply_new_table_import 内 max_week.max(课程
+        // endWeek 最大值), 确认值已 >= minimum, max() 为恒等)。文件导入
+        // 不改 max_week, 行为不变。
+        if let Some(weeks) = confirmed_weeks {
+            preview.parse_result.max_week = weeks;
+        }
         let request = sleepy_jw::pipeline::preview::NewTableImportRequest {
             confirmed_start_date_raw: start,
             confirmed_table_name: self.confirmed_table_name.clone(),
@@ -9989,6 +10086,98 @@ mod host_import_preview_wiring {
         );
     }
 
+    /// JwImportActivity.kt:1222-1225 对位: 教务来源确认弹窗预填
+    /// max(parsed.max_week, 课程 endWeek 最大值)。NEW_TABLE_JSON 未带
+    /// maxWeek, endWeek=16, 预填应为 "16"。
+    #[test]
+    fn new_table_confirm_prefills_weeks_text_for_jw_activity() {
+        let mut app = import_app();
+        app.push_import_entry(false);
+        app.import_from_jw_activity = true;
+        app.import_text = NEW_TABLE_JSON.to_owned();
+        app.run_import_parse(&NoNet);
+        assert_eq!("16", app.confirmed_weeks_text);
+    }
+
+    /// JwImportActivity.kt:958-964: 周数等于 minimum(课程 endWeek 最大值)
+    /// 通过校验, 写入表的 max_week。
+    #[test]
+    fn new_table_confirm_weeks_equal_minimum_passes_and_writes_max_week() {
+        let mut app = import_app();
+        app.push_import_entry(false);
+        app.import_from_jw_activity = true;
+        app.import_text = NEW_TABLE_JSON.to_owned();
+        app.run_import_parse(&NoNet);
+        app.confirmed_start_date = "2026-09-21".to_owned();
+        app.confirmed_weeks_text = "16".to_owned();
+        app.handle_new_table_confirm();
+        assert_eq!(None, app.confirm_error);
+        let tables = app.repo.get_all_tables();
+        assert_eq!(1, tables.len());
+        assert_eq!(16, tables[0].max_week);
+    }
+
+    /// 上界 366 同样通过并写入(:958-964 区间闭合两端)。
+    #[test]
+    fn new_table_confirm_weeks_equal_366_passes_and_writes_max_week() {
+        let mut app = import_app();
+        app.push_import_entry(false);
+        app.import_from_jw_activity = true;
+        app.import_text = NEW_TABLE_JSON.to_owned();
+        app.run_import_parse(&NoNet);
+        app.confirmed_start_date = "2026-09-21".to_owned();
+        app.confirmed_weeks_text = "366".to_owned();
+        app.handle_new_table_confirm();
+        assert_eq!(None, app.confirm_error);
+        let tables = app.repo.get_all_tables();
+        assert_eq!(1, tables.len());
+        assert_eq!(366, tables[0].max_week);
+    }
+
+    /// 低于 minimum、367(上界外)、空串、非数字四种均报错且零落库
+    /// (:958-964 confirmError = jw_invalid_semester_weeks(minimumWeeks))。
+    #[test]
+    fn new_table_confirm_weeks_invalid_reports_error_and_skips_import() {
+        let minimum_msg = resolve_string("jw_invalid_semester_weeks").replacen("%1$d", "16", 1);
+        for bad in ["15", "367", "", "abc", " 20", "+", "-5"] {
+            let mut app = import_app();
+            app.push_import_entry(false);
+            app.import_from_jw_activity = true;
+            app.import_text = NEW_TABLE_JSON.to_owned();
+            app.run_import_parse(&NoNet);
+            app.confirmed_start_date = "2026-09-21".to_owned();
+            app.confirmed_weeks_text = bad.to_owned();
+            app.handle_new_table_confirm();
+            assert_eq!(
+                Some(minimum_msg.clone()),
+                app.confirm_error,
+                "bad weeks text = {bad:?}"
+            );
+            assert!(
+                app.repo.get_all_tables().is_empty(),
+                "bad weeks text = {bad:?} 应零落库"
+            );
+        }
+    }
+
+    /// 文件导入路径(import_from_jw_activity = false)不校验周数: 即便
+    /// confirmed_weeks_text 是垃圾值也照常落库, 且 max_week 走原逻辑
+    /// (课程 endWeek 最大值), 不读 confirmed_weeks_text。
+    #[test]
+    fn new_table_confirm_file_import_skips_weeks_validation() {
+        let mut app = import_app();
+        app.push_import_entry(false);
+        app.import_text = NEW_TABLE_JSON.to_owned();
+        app.run_import_parse(&NoNet);
+        app.confirmed_start_date = "2026-09-21".to_owned();
+        app.confirmed_weeks_text = "not-a-number".to_owned();
+        app.handle_new_table_confirm();
+        assert_eq!(None, app.confirm_error);
+        let tables = app.repo.get_all_tables();
+        assert_eq!(1, tables.len());
+        assert_eq!(16, tables[0].max_week, "文件导入 max_week 不受周数字段影响");
+    }
+
     #[test]
     fn adding_selection_defaults_all_then_confirm_filters_and_applies() {
         let mut app = import_app();
@@ -11297,6 +11486,119 @@ mod host_thu_warning_wiring {
             "过滤后重算的预览必须保留 THU 跳过告警"
         );
         let _ = table_id;
+    }
+
+    /// 新建表确认弹窗(paint_new_table_confirm)帧探针: 次帧文本+字色,
+    /// 对位 painted_texts(冲突预览弹窗)同款两帧暖字体写法。
+    fn painted_confirm_texts_with_colors(
+        app: &mut ShellApp,
+        preview: &sleepy_jw::pipeline::preview::ImportPreview,
+    ) -> Vec<(String, egui::Color32)> {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(900.0, 1400.0),
+            )),
+            ..Default::default()
+        };
+        let mut warm = ctx.run_ui(input(), |ui| {
+            app.paint_new_table_confirm(ui, &scheme, preview);
+        });
+        warm.textures_delta.clear();
+        let mut out = ctx.run_ui(input(), |ui| {
+            app.paint_new_table_confirm(ui, &scheme, preview);
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|cl| match &cl.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.job.text.clone(),
+                    t.galley.job.sections[0].format.color,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// JwImportActivity.kt:877-883: 教务来源且有清华跳过提示时, 通栏用
+    /// on_error_container 文字色绘制(error_container 底不经文本探针断言,
+    /// 由实现review 覆盖); :897-907 字段顺序开始日期→总周数→课表名。
+    #[test]
+    fn new_table_confirm_paints_thu_banner_and_jw_field_order() {
+        let (mut app, id) = thu_app();
+        app.import_from_jw_activity = true;
+        app.import_effective_type = Some("thu".to_owned());
+        app.import_parse_attempts = thu_attempts_with_skip(1);
+        app.confirmed_start_date = "2026-09-21".to_owned();
+        app.confirmed_weeks_text = "16".to_owned();
+        app.confirmed_table_name = "教务表".to_owned();
+        let preview = preview_for(&app, id);
+        let texts = painted_confirm_texts_with_colors(&mut app, &preview);
+        let expected_hint = sleepy_app::screens::import::thu_warning::thu_parser_warning(
+            Some("thu"),
+            &[("thu", thu_attempts_with_skip(1).pop().unwrap().1)],
+            "zh-CN",
+        )
+        .unwrap();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        assert!(
+            texts
+                .iter()
+                .any(|(t, c)| t == &expected_hint && *c == scheme.on_error_container),
+            "教务来源通栏须用 on_error_container 文字色绘制"
+        );
+        let start_label = resolve_string("import_week_start");
+        let weeks_label = resolve_string("edit_table_max_week");
+        let name_label = resolve_string("import_table_name");
+        let pos = |label: &str| {
+            texts
+                .iter()
+                .position(|(t, _)| t == label)
+                .unwrap_or_else(|| panic!("缺少字段标签 {label}"))
+        };
+        let start_pos = pos(&start_label);
+        let weeks_pos = pos(&weeks_label);
+        let name_pos = pos(&name_label);
+        assert!(
+            start_pos < weeks_pos && weeks_pos < name_pos,
+            "教务来源字段顺序须为 开始日期→总周数→课表名"
+        );
+    }
+
+    /// 文件导入(import_from_jw_activity=false)不画通栏, 不展示总周数
+    /// 字段, 字段顺序保持原样(课表名→开始日期)。
+    #[test]
+    fn new_table_confirm_file_import_keeps_original_field_order_and_no_banner() {
+        let (mut app, id) = thu_app();
+        app.confirmed_start_date = "2026-09-21".to_owned();
+        app.confirmed_table_name = "文件表".to_owned();
+        let preview = preview_for(&app, id);
+        let texts = painted_confirm_texts_with_colors(&mut app, &preview);
+        assert!(
+            !texts.iter().any(|(t, _)| t.contains("清华课程安排")),
+            "文件导入不画教务通栏"
+        );
+        let start_label = resolve_string("import_week_start");
+        let name_label = resolve_string("import_table_name");
+        let weeks_label = resolve_string("edit_table_max_week");
+        assert!(
+            !texts.iter().any(|(t, _)| t == &weeks_label),
+            "文件导入弹窗不展示总周数字段"
+        );
+        let pos = |label: &str| {
+            texts
+                .iter()
+                .position(|(t, _)| t == label)
+                .unwrap_or_else(|| panic!("缺少字段标签 {label}"))
+        };
+        assert!(
+            pos(&name_label) < pos(&start_label),
+            "文件导入字段顺序不变: 课表名→开始日期"
+        );
     }
 }
 
