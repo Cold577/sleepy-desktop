@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::{Datelike, NaiveDate};
 use sleepy_app::host::float_runtime::FloatWidgetInstance;
 use sleepy_app::render::strings::resolve_string_locale;
+use sleepy_app::screens::mine::settings::layout::SettingsStyle;
 use sleepy_app::screens::widgets::edit::{
     appearance_store, build_edit_sections, build_edit_state, scroll_confirm, EditReloadInputs,
     EditState, ScrollConfirmDecision, ScrollToggleDecision,
@@ -171,7 +172,13 @@ fn dispatch(app: &mut ShellApp, id: i32, action: EditPaintAction) {
     app.pipeline.request_widgets_refresh();
 }
 
-pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorScheme, id: i32) {
+pub(crate) fn paint(
+    app: &mut ShellApp,
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    settings_style: SettingsStyle,
+    id: i32,
+) {
     if app.subpages.last() != Some(&Subpage::WidgetEdit(id)) {
         return;
     }
@@ -185,7 +192,7 @@ pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorS
         return;
     };
     let sections = build_edit_sections(state.receiver_simple_name.as_deref());
-    if let Some(action) = show_edit_page(ui, scheme, state, &sections) {
+    if let Some(action) = show_edit_page(ui, scheme, settings_style, state, &sections) {
         dispatch(app, id, action);
         ui.ctx().request_repaint();
     }

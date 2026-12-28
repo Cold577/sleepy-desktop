@@ -4357,7 +4357,9 @@ impl ShellApp {
                 Subpage::WidgetManagement => {
                     route_seam::widget_management::paint(self, ui, scheme, settings_style)
                 }
-                Subpage::WidgetEdit(id) => route_seam::widget_edit::paint(self, ui, scheme, id),
+                Subpage::WidgetEdit(id) => {
+                    route_seam::widget_edit::paint(self, ui, scheme, settings_style, id)
+                }
                 Subpage::WidgetGallery => self.paint_widget_gallery(ui, scheme, settings_style),
                 Subpage::CourseEdit => self.paint_course_edit(ui, scheme),
                 Subpage::SchoolSelect => {

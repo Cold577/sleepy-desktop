@@ -1169,7 +1169,7 @@ pub fn show_widget_page(
 /// 带可选副标题的开关行(SettingToggleRow, SettingsCards.kt:375-419): 左侧标题列(标题 bodyMedium、
 /// 副标题 bodySmall 次要色, 间距 4), 右侧 Material3 Switch; 标题列宽为行宽扣去开关与间距,
 /// 副标题可折行。行高取最小行高与内容高的较大者。
-fn settings_toggle_row(
+pub(crate) fn settings_toggle_row(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     style: SettingsStyle,
@@ -1302,7 +1302,11 @@ fn reminder_master_card(
 
 /// 按日期设置提醒卡内分隔线(ReminderScreen.kt SubDivider :1500-1506): classic 用
 /// outline@hairline 整宽横线, glasmio 直接不画(:1502 早退)。
-fn reminder_sub_divider(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, style: SettingsStyle) {
+pub(crate) fn reminder_sub_divider(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+) {
     if style.is_glasmio() {
         return;
     }

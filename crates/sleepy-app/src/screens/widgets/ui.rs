@@ -16,12 +16,13 @@
 //!   Scroll 开关 + 确认流 / Appearance 透明度滑杆与色板;
 //! - 行为设置行: 标题 + 右侧开关(置顶/穿透/锁定位, desktop 新增标记不额外绘制)。
 
+use crate::render::settings::{reminder_sub_divider, settings_toggle_row};
 use crate::screens::mine::settings::layout::{group_corner_dp, SettingsStyle};
 use crate::screens::widgets::create::{CreateRequest, PinOutcome};
 use crate::screens::widgets::edit::{
     build_alias_options, build_compact_options, build_schedule_options,
-    build_scroll_toggle_decision, opacity_slider_change, reset_appearance, swatch_click,
-    swatch_list, EditSection, EditState, ScrollToggleDecision,
+    build_scroll_toggle_decision, marker_capsule_visible, opacity_slider_change, reset_appearance,
+    swatch_click, swatch_list, EditSection, EditState, ScrollToggleDecision,
 };
 use crate::screens::widgets::gallery::{
     card_enabled, gallery_click, GalleryClickOutcome, GalleryInteraction, GalleryRow,
@@ -680,19 +681,21 @@ pub enum EditPaintAction {
 pub fn show_edit_page(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
     state: &EditState,
     sections: &[EditSection],
 ) -> Option<EditPaintAction> {
     let inset = crate::render::subpage_shell::content_horizontal_inset_dp();
     egui::Frame::new()
         .inner_margin(inset)
-        .show(ui, |ui| edit_sections(ui, scheme, state, sections))
+        .show(ui, |ui| edit_sections(ui, scheme, style, state, sections))
         .inner
 }
 
 fn edit_sections(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
     state: &EditState,
     sections: &[EditSection],
 ) -> Option<EditPaintAction> {
@@ -802,6 +805,43 @@ fn edit_sections(
                         }
                     }
                 });
+                if marker_capsule_visible(state.receiver_simple_name.as_deref()) {
+                    reminder_sub_divider(ui, scheme, style);
+                    let mut marker_on = state.appearance.course_color_marker;
+                    settings_toggle_row(
+                        ui,
+                        scheme,
+                        style,
+                        &crate::render::strings::resolve_string("widget_course_color_marker"),
+                        None,
+                        &mut marker_on,
+                    );
+                    if marker_on != state.appearance.course_color_marker {
+                        action = Some(EditPaintAction::SetAppearance(TodayWidgetAppearance {
+                            course_color_marker: marker_on,
+                            ..state.appearance.clone()
+                        }));
+                    }
+
+                    reminder_sub_divider(ui, scheme, style);
+                    let mut capsule_on = state.appearance.show_remaining_course_capsule;
+                    settings_toggle_row(
+                        ui,
+                        scheme,
+                        style,
+                        &crate::render::strings::resolve_string(
+                            "widget_show_remaining_course_capsule",
+                        ),
+                        None,
+                        &mut capsule_on,
+                    );
+                    if capsule_on != state.appearance.show_remaining_course_capsule {
+                        action = Some(EditPaintAction::SetAppearance(TodayWidgetAppearance {
+                            show_remaining_course_capsule: capsule_on,
+                            ..state.appearance.clone()
+                        }));
+                    }
+                }
                 if ui
                     .button(crate::render::strings::resolve_string(
                         "widget_appearance_reset",
@@ -953,5 +993,200 @@ pub fn show_create_outcome(
             styled_label(ui, res, TypeToken::BodyMedium, scheme.on_surface_variant);
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod appearance_toggle_tests {
+    use super::*;
+    use egui::{Context, Event, Modifiers, PointerButton, RawInput, Shape};
+
+    fn style() -> SettingsStyle {
+        SettingsStyle::resolve(false, false)
+    }
+
+    fn base_input() -> RawInput {
+        RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(600.0, 1200.0),
+            )),
+            ..Default::default()
+        }
+    }
+
+    fn edit_state(receiver: &str) -> EditState {
+        EditState {
+            widget_id: 1,
+            current_binding: None,
+            available_tables: vec![],
+            use_alias: false,
+            receiver_simple_name: Some(receiver.to_string()),
+            scroll_enabled: true,
+            compact_today_first: true,
+            wide_grid_settings: WeekGridWideSettings::default(),
+            appearance: TodayWidgetAppearance::default(),
+            custom_background_colors: vec![],
+        }
+    }
+
+    /// 开关轨道形状(material_switch): 52x32、圆角 16, 与滑杆手柄、色板按钮、
+    /// 重置按钮的圆角/尺寸都不同, 用来在不解析控件树的情况下定位点击落点。
+    fn switch_track_center(shapes: &[egui::epaint::ClippedShape]) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|c| match &c.shape {
+            Shape::Rect(r)
+                if r.corner_radius == egui::CornerRadius::same(16)
+                    && (r.rect.width() - 52.0).abs() < 0.5
+                    && (r.rect.height() - 32.0).abs() < 0.5 =>
+            {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+    }
+
+    fn click(ctx: &Context, scheme: &WakeUpColorScheme, state: &EditState, pos: egui::Pos2) {
+        let sections = crate::screens::widgets::edit::build_edit_sections(
+            state.receiver_simple_name.as_deref(),
+        );
+        let press = RawInput {
+            events: vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::default(),
+                },
+            ],
+            ..base_input()
+        };
+        let mut mid = ctx.run_ui(press, |ui| {
+            show_edit_page(ui, scheme, style(), state, &sections)
+        });
+        mid.textures_delta.clear();
+    }
+
+    fn release(
+        ctx: &Context,
+        scheme: &WakeUpColorScheme,
+        state: &EditState,
+        pos: egui::Pos2,
+    ) -> Option<EditPaintAction> {
+        let sections = crate::screens::widgets::edit::build_edit_sections(
+            state.receiver_simple_name.as_deref(),
+        );
+        let release = RawInput {
+            events: vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::default(),
+            }],
+            ..base_input()
+        };
+        let mut action = None;
+        let mut out = ctx.run_ui(release, |ui| {
+            action = show_edit_page(ui, scheme, style(), state, &sections);
+        });
+        out.textures_delta.clear();
+        action
+    }
+
+    /// Today 系列点击课程色标记开关: 只有 course_color_marker 取反, 其余字段不变。
+    #[test]
+    fn today_series_toggles_only_course_color_marker() {
+        let ctx = Context::default();
+        crate::theme::fonts::install_fonts(&ctx);
+        let scheme = crate::theme::palette::light_scheme();
+        let state = edit_state("TodayWidgetReceiver");
+        let sections = crate::screens::widgets::edit::build_edit_sections(
+            state.receiver_simple_name.as_deref(),
+        );
+
+        let mut warm = ctx.run_ui(base_input(), |ui| {
+            show_edit_page(ui, &scheme, style(), &state, &sections)
+        });
+        warm.textures_delta.clear();
+        let mut probe = ctx.run_ui(base_input(), |ui| {
+            show_edit_page(ui, &scheme, style(), &state, &sections)
+        });
+        probe.textures_delta.clear();
+
+        let pos = switch_track_center(&probe.shapes).expect("应能画出课程色标记开关");
+        click(&ctx, &scheme, &state, pos);
+        let action = release(&ctx, &scheme, &state, pos);
+
+        let expected = TodayWidgetAppearance {
+            course_color_marker: !state.appearance.course_color_marker,
+            ..state.appearance.clone()
+        };
+        assert_eq!(action, Some(EditPaintAction::SetAppearance(expected)));
+    }
+
+    /// TwoDay 系列点击剩余课程胶囊开关: 只有 show_remaining_course_capsule 取反。
+    #[test]
+    fn twoday_series_toggles_only_capsule() {
+        let ctx = Context::default();
+        crate::theme::fonts::install_fonts(&ctx);
+        let scheme = crate::theme::palette::light_scheme();
+        let state = edit_state("TwoDaySmallWidgetReceiver");
+        let sections = crate::screens::widgets::edit::build_edit_sections(
+            state.receiver_simple_name.as_deref(),
+        );
+
+        let mut warm = ctx.run_ui(base_input(), |ui| {
+            show_edit_page(ui, &scheme, style(), &state, &sections)
+        });
+        warm.textures_delta.clear();
+        let mut probe = ctx.run_ui(base_input(), |ui| {
+            show_edit_page(ui, &scheme, style(), &state, &sections)
+        });
+        probe.textures_delta.clear();
+
+        // 两个开关轨道同形状, 第二个(胶囊)紧随课程色标记开关之后。
+        let mut hits = Vec::new();
+        for c in &probe.shapes {
+            if let Shape::Rect(r) = &c.shape {
+                if r.corner_radius == egui::CornerRadius::same(16)
+                    && (r.rect.width() - 52.0).abs() < 0.5
+                    && (r.rect.height() - 32.0).abs() < 0.5
+                {
+                    hits.push(r.rect.center());
+                }
+            }
+        }
+        assert_eq!(hits.len(), 2, "标准预览族应画出两条开关行");
+        let pos = hits[1];
+        click(&ctx, &scheme, &state, pos);
+        let action = release(&ctx, &scheme, &state, pos);
+
+        let expected = TodayWidgetAppearance {
+            show_remaining_course_capsule: !state.appearance.show_remaining_course_capsule,
+            ..state.appearance.clone()
+        };
+        assert_eq!(action, Some(EditPaintAction::SetAppearance(expected)));
+    }
+
+    /// WeekGrid 系列不适用 Appearance 分区, 两个开关都不出现。
+    #[test]
+    fn week_grid_series_has_no_marker_capsule_rows() {
+        let ctx = Context::default();
+        crate::theme::fonts::install_fonts(&ctx);
+        let scheme = crate::theme::palette::light_scheme();
+        let state = edit_state("WeekGridVerticalWidgetProvider");
+        let sections = crate::screens::widgets::edit::build_edit_sections(
+            state.receiver_simple_name.as_deref(),
+        );
+
+        let mut out = ctx.run_ui(base_input(), |ui| {
+            show_edit_page(ui, &scheme, style(), &state, &sections)
+        });
+        out.textures_delta.clear();
+
+        assert!(
+            switch_track_center(&out.shapes).is_none(),
+            "WeekGrid 不应出现开关轨道"
+        );
     }
 }
