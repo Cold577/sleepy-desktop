@@ -16543,6 +16543,77 @@ mod holiday_route_wiring {
             "下拉候选不得混入真实联网才会拉到的 1/4 等日期(说明测试构建仍在联网); 实得 {dropdown_texts:?}"
         );
     }
+
+    /// 页面内落一次调休(国庆节 10/1 → 10/11): 展开卡 → 开下拉 → 选候选,
+    /// 与 `table_holiday_edit_writes_only_into_its_own_table` 同一三帧
+    /// 点击写法, 但走 `Subpage::Holiday`(initial_table_id=None), 命中
+    /// `active_table_id` = 全局选中课表, 落到 `refresh_week_display`
+    /// 真正读取的那张表上。
+    fn save_transfer_via_holiday_page(ctx: &egui::Context, app: &mut ShellApp) {
+        let page = Subpage::Holiday;
+        click_subpage_text(ctx, app, page, "国庆节", 0);
+        click_subpage_text(ctx, app, page, "—", 0);
+        let target = chrono::NaiveDate::from_ymd_opt(2026, 10, 11).unwrap();
+        let option_label =
+            sleepy_app::screens::mine::settings::holiday::dropdown_candidates(&[target])[0]
+                .label
+                .clone();
+        click_subpage_text(ctx, app, page, &option_label, 0);
+    }
+
+    // ScheduleViewModel.refreshTransfer 改完调休后重算本周与显示周: 保存
+    // 调休这一帧之前时间已跨到下一周, 未手动选周时显示周应跟着变到今天
+    // 真实所在的周, 不停在打开页面那一刻的旧周。
+    #[test]
+    fn saving_transfer_refreshes_week_display_to_current_time() {
+        let (mut app, a, _b) = two_tables_app();
+        assert_eq!(app.pipeline.selected_table_id(), Some(a));
+        assert_eq!(app.schedule_week, 3, "2026-09-21 是第 3 周");
+        assert!(!app.pipeline.week_selection_manual());
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        // 保存调休前, 时间已跨到第 5 周(2026-10-05)。
+        app.test_now = Some(
+            chrono::NaiveDate::from_ymd_opt(2026, 10, 5)
+                .unwrap()
+                .and_hms_opt(10, 0, 0)
+                .unwrap(),
+        );
+        save_transfer_via_holiday_page(&ctx, &mut app);
+        assert_eq!(
+            app.pipeline.current_week(),
+            5,
+            "真实周应跟上保存那一刻的当前时间"
+        );
+        assert_eq!(
+            app.schedule_week, 5,
+            "未手动选周时, 保存调休后显示周应随之更新到第 5 周"
+        );
+    }
+
+    // 手动选过周时, 保存调休不应把 selected_week 改回当前真实周。
+    #[test]
+    fn saving_transfer_keeps_manually_selected_week() {
+        let (mut app, a, _b) = two_tables_app();
+        assert_eq!(app.pipeline.selected_table_id(), Some(a));
+        assert!(app.pipeline.change_week(2), "手动切到第 2 周应被接受");
+        assert!(app.pipeline.week_selection_manual());
+        app.schedule_week = app.pipeline.selected_week();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        app.test_now = Some(
+            chrono::NaiveDate::from_ymd_opt(2026, 10, 5)
+                .unwrap()
+                .and_hms_opt(10, 0, 0)
+                .unwrap(),
+        );
+        save_transfer_via_holiday_page(&ctx, &mut app);
+        assert_eq!(app.pipeline.current_week(), 5, "真实周仍应跟真实时间走");
+        assert_eq!(
+            app.schedule_week, 2,
+            "手动选过周时, 保存调休不应把 selected_week 改回当前真实周"
+        );
+    }
 }
 
 #[cfg(test)]

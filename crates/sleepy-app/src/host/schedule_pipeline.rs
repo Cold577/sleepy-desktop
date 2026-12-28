@@ -270,7 +270,6 @@ impl SchedulePipeline {
         self.clamp_week_range();
     }
 
-    /// loadCourses(:397-465) 的课程+时间表合并发射分支。
     /// WeekDisplayResolver.resolve 双开关(课表页/今日页触发语义各一次)的共用
     /// 点(ScheduleViewModel.kt:397-465): load_courses 与 refresh_week_display
     /// 共用, 入参顺序/字段源与原两处调用逐一对齐, 不分叉实现。
@@ -305,6 +304,7 @@ impl SchedulePipeline {
         (display_context, today_context)
     }
 
+    /// loadCourses(:397-465) 的课程+时间表合并发射分支。
     pub fn load_courses<S: PrefsStore, F: Fn() -> i64 + Clone>(
         &mut self,
         repo: &mut Repo<S, F>,
