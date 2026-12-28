@@ -30,13 +30,21 @@
 //! 入口”这一处接线。
 
 use crate::{styled_label, ShellApp};
+use sleepy_app::render::icons::{
+    paint_icon, Icon, CALENDAR_MONTH_OUTLINED, CODE_OUTLINED, LINK_OUTLINED, SHARE_OUTLINED,
+    SMART_TOY_OUTLINED, STAR_OUTLINED,
+};
+use sleepy_app::render::settings::{CONTROL_GAP_DP, DESCRIPTION_GAP_DP};
+use sleepy_app::render::strings::resolve_string;
 use sleepy_app::screens::today::share::{
     share_file_name, share_payload, share_stamp, ShareError, ShareFormat, ShareLinkEncoder,
     SharePayload,
 };
 use sleepy_app::theme::palette::WakeUpColorScheme;
+use sleepy_app::theme::shape::{corner_radius, ShapeToken};
 use sleepy_app::theme::type_scale::TypeToken;
 use sleepy_core::model::{Course, PeriodTable, TimeTable};
+use sleepy_core::prefs::store::UiStyle;
 
 /// strings.xml:348。
 const EXPORT_TITLE: &str = "导出课表/作息表";
@@ -94,10 +102,12 @@ pub enum PeriodTableExportEntry {
     Json,
 }
 
-/// 入口展示文案(标题/副标题, 分组标题归调用方按顺序插入)。
+/// 入口展示文案(标题/副标题, 分组标题归调用方按顺序插入)。文案走
+/// `resolve_string`(五语言), 不再是硬编码中文字面量——`String` 而非
+/// `&'static str`。
 pub struct EntryText {
-    pub title: &'static str,
-    pub subtitle: &'static str,
+    pub title: String,
+    pub subtitle: String,
 }
 
 impl ScheduleExportEntry {
@@ -121,39 +131,41 @@ impl ScheduleExportEntry {
         }
     }
 
-    /// 文案(strings.xml :242-370; calendar_import 副标题按加载态二态, 这里
-    /// 取非加载稳态 calendar_import_subtitle, 加载态由调用方按需覆盖)。
-    pub fn text(self) -> EntryText {
+    /// 条目图标(ExportScreen.kt:248-438 逐项 Icons.Outlined.*)。
+    pub fn icon(self) -> &'static Icon {
         match self {
-            ScheduleExportEntry::WebLink => EntryText {
-                title: "分享网页预览链接",
-                subtitle: "生成加密链接，打开即在 Sleepy Web 预览课表",
-            },
-            ScheduleExportEntry::NativeFile => EntryText {
-                title: "课表原生文件",
-                subtitle:
-                    "分享这张课表及其作息；如需全部课表、偏好与小组件配置，请使用备份与恢复。",
-            },
-            ScheduleExportEntry::ShareText => EntryText {
-                title: "分享文本",
-                subtitle: "短文本格式，可粘贴到任何聊天工具",
-            },
-            ScheduleExportEntry::WakeUpJson => EntryText {
-                title: "WakeUp 兼容 JSON",
-                subtitle: "完整课表结构，可被 WakeUp 课表等同类 App 直接导入",
-            },
-            ScheduleExportEntry::CalendarImport => EntryText {
-                title: "添加到系统日历",
-                subtitle: "选择日历与课程范围，预览后添加",
-            },
-            ScheduleExportEntry::Ics => EntryText {
-                title: "ICS 日历",
-                subtitle: "标准 iCalendar 格式，可导入系统日历 / Google / Apple Calendar",
-            },
-            ScheduleExportEntry::Xiaoai => EntryText {
-                title: "小爱课程表",
-                subtitle: "本地准备课表后交给小爱 App 预览并导入",
-            },
+            ScheduleExportEntry::WebLink => &LINK_OUTLINED,
+            ScheduleExportEntry::NativeFile => &STAR_OUTLINED,
+            ScheduleExportEntry::ShareText => &SHARE_OUTLINED,
+            ScheduleExportEntry::WakeUpJson => &CODE_OUTLINED,
+            ScheduleExportEntry::CalendarImport | ScheduleExportEntry::Ics => {
+                &CALENDAR_MONTH_OUTLINED
+            }
+            ScheduleExportEntry::Xiaoai => &SMART_TOY_OUTLINED,
+        }
+    }
+
+    /// 文案(strings.xml :242-370; calendar_import 副标题按加载态二态, 这里
+    /// 取非加载稳态 calendar_import_subtitle, 加载态由调用方按需覆盖)——键名对位
+    /// 安卓资源键, 五语言走 `resolve_string`。
+    pub fn text(self) -> EntryText {
+        let (title_key, subtitle_key) = match self {
+            ScheduleExportEntry::WebLink => ("export_web_link_title", "export_web_link_subtitle"),
+            ScheduleExportEntry::NativeFile => (
+                "settings_export_native_file_title",
+                "settings_export_native_file_sub",
+            ),
+            ScheduleExportEntry::ShareText => ("export_share_title", "export_share_subtitle"),
+            ScheduleExportEntry::WakeUpJson => ("export_json_title", "export_json_subtitle"),
+            ScheduleExportEntry::CalendarImport => {
+                ("calendar_import_title", "calendar_import_subtitle")
+            }
+            ScheduleExportEntry::Ics => ("export_ics_title", "export_ics_subtitle"),
+            ScheduleExportEntry::Xiaoai => ("export_xiaoai_title", "export_xiaoai_subtitle"),
+        };
+        EntryText {
+            title: resolve_string(title_key),
+            subtitle: resolve_string(subtitle_key),
         }
     }
 }
@@ -164,16 +176,28 @@ impl PeriodTableExportEntry {
         PeriodTableExportEntry::Json,
     ];
 
-    pub fn text(self) -> EntryText {
+    /// 条目图标(PeriodTableShareSheet.kt / ExportScreen.kt:249/266 同两项)。
+    pub fn icon(self) -> &'static Icon {
         match self {
-            PeriodTableExportEntry::NativeShare => EntryText {
-                title: "Sleepy 原生格式",
-                subtitle: "纯作息分享·其他 Sleepy 可导入",
-            },
-            PeriodTableExportEntry::Json => EntryText {
-                title: "JSON 格式",
-                subtitle: "节次时间数据·通用格式",
-            },
+            PeriodTableExportEntry::NativeShare => &STAR_OUTLINED,
+            PeriodTableExportEntry::Json => &CODE_OUTLINED,
+        }
+    }
+
+    pub fn text(self) -> EntryText {
+        let (title_key, subtitle_key) = match self {
+            PeriodTableExportEntry::NativeShare => (
+                "period_table_share_native_title",
+                "period_table_share_native_sub",
+            ),
+            PeriodTableExportEntry::Json => (
+                "period_table_share_json_title",
+                "period_table_share_json_sub",
+            ),
+        };
+        EntryText {
+            title: resolve_string(title_key),
+            subtitle: resolve_string(subtitle_key),
         }
     }
 }
@@ -261,6 +285,10 @@ struct ExportPageState {
     /// 待写路径, 写盘通道归 G10-055, 本批仅提供路径输入+写入动作)。
     pending: Option<PendingExport>,
     pending_path: String,
+    /// `pending_path` 最近一次被自动填入的值(C09g 第 6 步, 存错文件名的
+    /// 根因修复): 路径框仍等于这个值才算"没被手改", 换条目就整段替换成新
+    /// 默认路径; 不等于(用户已手改)就只换文件名, 保留目录。
+    pending_path_auto: String,
     status: Option<String>,
 }
 
@@ -390,9 +418,10 @@ pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorS
 
     ui.add_space(12.0);
 
+    let ui_style = app.repo.prefs().get_ui_style();
     match &target {
         ExportTarget::PeriodTable(pt) => {
-            paint_period_table_group(ui, scheme, &mut state, pt, app.data_now());
+            paint_period_table_group(ui, scheme, ui_style, &mut state, pt, app.data_now());
         }
         ExportTarget::Schedule(table) => {
             paint_schedule_groups(ui, scheme, app, &mut state, table, &courses, &period_tables);
@@ -424,9 +453,29 @@ pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorS
     store_state(ui.ctx(), state);
 }
 
+/// 条目分隔线(PeriodTableShareSheet.kt:78-82 `HorizontalDivider`/
+/// `ExportGroup` 同款条目之间同一条线): 左右缩进 16, 粗 0.5, `outlineVariant`
+/// 乘 `SleepyTheme.Alpha.hairline`(0.3, Theme.kt:384-389)。`pub(super)`:
+/// `route_seam::period_edit` 分享面板复用同一条分隔线。
+pub(super) fn paint_item_divider(ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+    const HAIRLINE_ALPHA: f32 = 0.3;
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 0.5), egui::Sense::hover());
+    let rgba = scheme.outline_variant.to_srgba_unmultiplied();
+    let color = egui::Color32::from_rgba_unmultiplied(
+        rgba[0],
+        rgba[1],
+        rgba[2],
+        (rgba[3] as f32 * HAIRLINE_ALPHA).round() as u8,
+    );
+    ui.painter()
+        .rect_filled(rect.shrink2(egui::vec2(16.0, 0.0)), 0.0, color);
+}
+
 fn paint_period_table_group(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
+    style: UiStyle,
     state: &mut ExportPageState,
     pt: &PeriodTable,
     now_local: chrono::NaiveDateTime,
@@ -439,13 +488,17 @@ fn paint_period_table_group(
             ui.set_width(ui.available_width());
             for (idx, entry) in PeriodTableExportEntry::ORDER.into_iter().enumerate() {
                 if idx > 0 {
+                    // 本页(ExportScreen.kt:248-280)经典/液态玻璃分支的
+                    // `ExportGroup` 条目之间没有画分隔线(与
+                    // `PeriodTableShareSheet.kt` 不同, 那里才是本批第二点要改
+                    // 的对象), 维持既有 `ui.separator()`, 不套新样式。
                     ui.separator();
                 }
                 let text = entry.text();
-                if paint_item_row(ui, scheme, text.title, text.subtitle) {
+                if paint_item_row(ui, scheme, style, entry.icon(), &text.title, &text.subtitle) {
                     let stamp = share_stamp(now_local);
                     let (file_name, content) = period_table_export_payload(entry, pt, &stamp);
-                    state.pending = Some(PendingExport::File { file_name, content });
+                    set_pending_file(state, file_name, content);
                 }
             }
         });
@@ -467,6 +520,7 @@ fn paint_schedule_groups(
     let bound_period = table
         .period_table_id
         .and_then(|id| period_tables.iter().find(|p| p.id == id));
+    let style = app.repo.prefs().get_ui_style();
 
     for entry in ScheduleExportEntry::ORDER {
         if let Some(title) = entry.group_title() {
@@ -475,7 +529,7 @@ fn paint_schedule_groups(
             ui.add_space(4.0);
         }
         let text = entry.text();
-        let clicked = paint_item_row(ui, scheme, text.title, text.subtitle);
+        let clicked = paint_item_row(ui, scheme, style, entry.icon(), &text.title, &text.subtitle);
         if !clicked {
             continue;
         }
@@ -520,10 +574,11 @@ fn paint_schedule_groups(
                     &table.jw_school_source_json,
                 );
                 let stamp = share_stamp(now_local);
-                state.pending = Some(PendingExport::File {
-                    file_name: share_file_name(&table.name, &stamp, "sleepy"),
+                set_pending_file(
+                    state,
+                    share_file_name(&table.name, &stamp, "sleepy"),
                     content,
-                });
+                );
                 state.status = None;
             }
             ScheduleExportEntry::ShareText => {
@@ -557,7 +612,7 @@ fn paint_schedule_groups(
                     Ok(SharePayload::File {
                         file_name, content, ..
                     }) => {
-                        state.pending = Some(PendingExport::File { file_name, content });
+                        set_pending_file(state, file_name, content);
                         state.status = None;
                     }
                     Ok(SharePayload::Text { .. }) => {}
@@ -582,7 +637,7 @@ fn paint_schedule_groups(
                     Ok(SharePayload::File {
                         file_name, content, ..
                     }) => {
-                        state.pending = Some(PendingExport::File { file_name, content });
+                        set_pending_file(state, file_name, content);
                         state.status = None;
                     }
                     Ok(SharePayload::Text { .. }) => {}
@@ -633,23 +688,40 @@ pub(super) enum PendingExportWriteOutcome {
 /// "写入文件"按钮与编辑页分享面板共用同一条写入路径, 提示文案口径一致。
 pub(super) fn write_pending_export_file(path: &str, content: &str) -> PendingExportWriteOutcome {
     match write_export_file(path, content) {
-        Ok(()) => PendingExportWriteOutcome::Saved(format!("已保存到 {path}")),
-        Err(err) => PendingExportWriteOutcome::Failed(format!("导出失败：{err}")),
+        // 桌面落盘路径是用户可改的完整路径, 与安卓 export_saved_to 的
+        // %1$s=文件名语义不同, 另开一个桌面键(desktop_export_saved_to,
+        // %1$s=完整路径)。
+        Ok(()) => PendingExportWriteOutcome::Saved(
+            resolve_string("desktop_export_saved_to").replacen("%1$s", path, 1),
+        ),
+        // 复用安卓既有 export_failed 文案, 技术错误详情另起一行追加(桌面调试
+        // 用, 安卓侧无此追加)。
+        Err(err) => {
+            PendingExportWriteOutcome::Failed(format!("{}：{err}", resolve_string("export_failed")))
+        }
     }
 }
 
-/// 待导出文件的默认落盘路径(Downloads 目录对位); `pub(super)` 供分享面板
-/// 预填路径框, 同 `default_save_path` 口径。
-pub(super) fn default_pending_save_path(file_name: &str) -> String {
-    default_save_path(file_name)
-}
-
-/// 条目行(:583-629 经典形态 Row); 返回是否本帧被点击。`pub(super)`:
-/// `route_seam::period_edit` 分享面板复用同一行绘制(C09g 第 5 步), 避免
-/// 另起一份。
+/// 条目行(ExportScreen.kt:583-630 `ExportItem`); 返回是否本帧被点击。
+/// `pub(super)`: `route_seam::period_edit` 分享面板复用同一行绘制
+/// (C09g 第 5 步), 避免另起一份。
+///
+/// 经典: 左右内边距 16、上下 14、垂直居中; 前导 44x44 方块(圆角 medium)
+/// `primaryContainer` 底、24dp `onPrimaryContainer` 图标; 图标到文字间距
+/// `controlGap`(12, `SettingsLayout.controlGap`); 标题 `headingStyle`
+/// (非 glasmio = titleSmall SemiBold, 本仓库映射到已有 Medium 字族的
+/// `TypeToken::TitleSmall`)、说明 bodySmall onSurfaceVariant, 两行间距
+/// `descriptionGap`(4, `SettingsLayout.descriptionGap`)。
+/// 液态玻璃: 走 `SettingsPreferenceEntry` 对位——裸图标 23dp、强调色(本仓库
+/// glasmio accent 未移植, 与 `settings.rs::mine_leading_box` 同口径 fallback
+/// `primary`), 无底色方块; 本函数没有找到可以不画尾部 disclosure 箭头的既有
+/// 组件可复用(`show_settings_list_row` 恒画箭头, `ExportItem` 没有), 因此
+/// 两态几何都在本函数内手写, 不转发给那个组件。
 pub(super) fn paint_item_row(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
+    style: UiStyle,
+    icon: &Icon,
     title: &str,
     subtitle: &str,
 ) -> bool {
@@ -658,14 +730,37 @@ pub(super) fn paint_item_row(
         .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.vertical(|ui| {
-                styled_label(ui, title, TypeToken::BodyMedium, scheme.on_surface);
-                styled_label(
-                    ui,
-                    subtitle,
-                    TypeToken::BodySmall,
-                    scheme.on_surface_variant,
-                );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
+                match style {
+                    UiStyle::Classic => {
+                        let (box_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
+                        ui.painter().rect_filled(
+                            box_rect,
+                            corner_radius(ShapeToken::Medium),
+                            scheme.primary_container,
+                        );
+                        let icon_rect =
+                            egui::Rect::from_center_size(box_rect.center(), egui::vec2(24.0, 24.0));
+                        paint_icon(ui.painter(), icon, icon_rect, scheme.on_primary_container);
+                    }
+                    UiStyle::LiquidGlass => {
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(23.0, 23.0), egui::Sense::hover());
+                        paint_icon(ui.painter(), icon, icon_rect, scheme.primary);
+                    }
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
+                    styled_label(ui, title, TypeToken::TitleSmall, scheme.on_surface);
+                    styled_label(
+                        ui,
+                        subtitle,
+                        TypeToken::BodySmall,
+                        scheme.on_surface_variant,
+                    );
+                });
             });
             let resp = ui.interact(
                 ui.min_rect(),
@@ -711,9 +806,12 @@ fn paint_pending_export(
                     }
                 }
                 PendingExport::File { file_name, content } => {
+                    let generated_text = resolve_string("desktop_export_generated_file")
+                        .replacen("%1$s", file_name, 1)
+                        .replacen("%2$d", &content.len().to_string(), 1);
                     styled_label(
                         ui,
-                        &format!("已生成文件：{file_name}（{} 字节）", content.len()),
+                        &generated_text,
                         TypeToken::BodySmall,
                         scheme.on_surface_variant,
                     );
@@ -729,25 +827,33 @@ fn paint_pending_export(
                             ..Default::default()
                         },
                     );
+                    // 安全兜底: 正常流程下 `set_pending_file` 已经把路径填好,
+                    // 这里只防万一(例如旧存档恢复的空路径)。
                     if state.pending_path.trim().is_empty() {
                         state.pending_path = default_save_path(file_name);
+                        state.pending_path_auto = state.pending_path.clone();
                     }
                     ui.horizontal(|ui| {
-                        if ui.button("写入文件").clicked() {
+                        if ui
+                            .button(resolve_string("desktop_export_write_file"))
+                            .clicked()
+                        {
                             match write_pending_export_file(&state.pending_path, content) {
                                 PendingExportWriteOutcome::Saved(msg) => {
                                     state.status = Some(msg);
                                     state.pending = None;
                                     state.pending_path.clear();
+                                    state.pending_path_auto.clear();
                                 }
                                 PendingExportWriteOutcome::Failed(msg) => {
                                     state.status = Some(msg);
                                 }
                             }
                         }
-                        if ui.button("取消").clicked() {
+                        if ui.button(resolve_string("cancel")).clicked() {
                             state.pending = None;
                             state.pending_path.clear();
+                            state.pending_path_auto.clear();
                         }
                     });
                 }
@@ -762,6 +868,37 @@ fn default_save_path(file_name: &str) -> String {
         .or_else(dirs::home_dir)
         .unwrap_or_default();
     dir.join(file_name).display().to_string()
+}
+
+/// 换条目后路径框该取的值(C09g 第 6 步, 存错文件名根因修复)——先点第一项
+/// 再点第二项时, 旧实现只在路径框为空才更新, 导致第二项的内容被存进第一项
+/// 的文件名(如 JSON 内容存进了 `.sleepy` 文件): `current` 仍等于上次自动
+/// 填的 `last_auto`(含首次为空), 换成 `new_file_name` 的全新默认路径;
+/// 不等于(用户已手改过路径)只换文件名, 保留原目录。`pub(super)`:
+/// `route_seam::period_edit` 分享面板的路径框共用同一条判断。
+pub(super) fn refreshed_pending_path(
+    current: &str,
+    last_auto: &str,
+    new_file_name: &str,
+) -> String {
+    if current.is_empty() || current == last_auto {
+        default_save_path(new_file_name)
+    } else {
+        let dir = std::path::Path::new(current)
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        dir.join(new_file_name).display().to_string()
+    }
+}
+
+/// 生成新待导出文件时统一落 `pending`/`pending_path`/`pending_path_auto`
+/// 三槽(本页 4 处生成点共用, 避免各自重复换算路径逻辑)。
+fn set_pending_file(state: &mut ExportPageState, file_name: String, content: String) {
+    let next = refreshed_pending_path(&state.pending_path, &state.pending_path_auto, &file_name);
+    state.pending_path = next.clone();
+    state.pending_path_auto = next;
+    state.pending = Some(PendingExport::File { file_name, content });
 }
 
 /// 通用文件写入(export_failed 对位错误通道)。本机专用小函数, 不复用
@@ -1060,6 +1197,49 @@ mod tests {
         assert!(text.starts_with("【来自Sleepy】\n作息分享："));
         let json = sleepy_core::format::native_exporter::export_period_table_json(&pt);
         assert!(json.contains("startTime"));
+    }
+
+    /// C09g 第 6 步: 先点 Sleepy 原生再点 JSON 时, 路径框仍是上次自动填的
+    /// 值(含首次为空)——整段换成新文件的默认路径, 后缀正确跟着变成
+    /// `.json`(存错文件名的根因回归用例)。
+    #[test]
+    fn refreshed_pending_path_replaces_whole_default_when_untouched() {
+        let first = refreshed_pending_path("", "", "sleepy_甲作息_20261229_000000.sleepy");
+        assert!(
+            first.ends_with("sleepy_甲作息_20261229_000000.sleepy"),
+            "{first}"
+        );
+
+        // 第二次生成: current/last_auto 都是上一轮自动填的 .sleepy 路径,
+        // 未被手改——应整段换成新文件的默认路径, 不是只替换后缀。
+        let second = refreshed_pending_path(&first, &first, "sleepy_甲作息_20261229_000000.json");
+        assert!(
+            second.ends_with("sleepy_甲作息_20261229_000000.json"),
+            "{second}"
+        );
+        assert_eq!(
+            second,
+            default_save_path("sleepy_甲作息_20261229_000000.json")
+        );
+    }
+
+    /// C09g 第 6 步: 用户已手改过路径框(current != last_auto)时, 换条目只
+    /// 换文件名, 目录保留。
+    #[test]
+    fn refreshed_pending_path_keeps_directory_when_hand_edited() {
+        let last_auto = default_save_path("sleepy_甲作息_20261229_000000.sleepy");
+        let hand_edited = "/custom/export/dir/我的作息.sleepy";
+
+        let next = refreshed_pending_path(
+            hand_edited,
+            &last_auto,
+            "sleepy_甲作息_20261229_000000.json",
+        );
+
+        assert_eq!(
+            next,
+            "/custom/export/dir/sleepy_甲作息_20261229_000000.json"
+        );
     }
 
     /// C09g 第 5 步: `period_table_export_payload` 是编辑页分享面板与本页

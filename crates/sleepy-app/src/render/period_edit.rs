@@ -136,6 +136,11 @@ pub struct PeriodEditState {
     pub share_pending: Option<PendingShareExport>,
     /// 待导出文件的落盘路径输入框(复用 `route_seam::export` 同款流程)。
     pub share_pending_path: String,
+    /// `share_pending_path` 最近一次被自动填入的值(C09g 第 6 步, 存错文件名
+    /// 的根因修复单点, 与 `route_seam::export::ExportPageState.pending_path_auto`
+    /// 同口径): 路径框仍等于这个值才算"没被手改", 换条目就整段替换成新默认
+    /// 路径; 不等于(用户已手改)只换文件名, 保留目录。
+    pub share_pending_path_auto: String,
     /// 上一次写入结果提示(成功/失败); 取消不设置本字段。
     pub share_status: Option<String>,
 }
@@ -199,6 +204,7 @@ impl PeriodEditState {
             show_share_sheet: false,
             share_pending: None,
             share_pending_path: String::new(),
+            share_pending_path_auto: String::new(),
             share_status: None,
         }
     }

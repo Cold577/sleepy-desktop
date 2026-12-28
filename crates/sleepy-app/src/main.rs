@@ -3376,6 +3376,7 @@ impl ShellApp {
         state.show_share_sheet = true;
         state.share_pending = None;
         state.share_pending_path.clear();
+        state.share_pending_path_auto.clear();
         state.share_status = None;
     }
 

@@ -265,12 +265,13 @@ fn paint_share_sheet_modal(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeU
     let pending = state.share_pending.clone();
     let mut pending_path = state.share_pending_path.clone();
     let status = state.share_status.clone();
+    let style = app.repo.prefs().get_ui_style();
     let width = content_width(ui);
     let modal = egui::Modal::new(egui::Id::unique("period_edit_share_sheet"))
         .frame(frame(scheme))
         .show(ui.ctx(), |ui| {
             ui.set_width(width);
-            draw_share_sheet(ui, scheme, &pending, &mut pending_path, &status)
+            draw_share_sheet(ui, scheme, style, &pending, &mut pending_path, &status)
         });
     if let Some(state) = app.period_edit.as_mut() {
         state.share_pending_path = pending_path;
@@ -282,9 +283,16 @@ fn paint_share_sheet_modal(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeU
             let (file_name, content) =
                 super::export::period_table_export_payload(entry, &table, &stamp);
             if let Some(state) = app.period_edit.as_mut() {
-                if state.share_pending_path.trim().is_empty() {
-                    state.share_pending_path = super::export::default_pending_save_path(&file_name);
-                }
+                // C09g 第 6 步: 先生成 .sleepy 再生成 json 时, 路径框要么
+                // 还是上次自动填的值(整段换成新默认路径), 要么已被手改(保留
+                // 目录只换文件名)——与导出整页共用同一条判断, 不重复一份。
+                let next = super::export::refreshed_pending_path(
+                    &state.share_pending_path,
+                    &state.share_pending_path_auto,
+                    &file_name,
+                );
+                state.share_pending_path = next.clone();
+                state.share_pending_path_auto = next;
                 state.share_pending = Some(PendingShareExport { file_name, content });
             }
         }
@@ -303,6 +311,7 @@ fn paint_share_sheet_modal(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeU
                     state.share_status = Some(msg);
                     state.share_pending = None;
                     state.share_pending_path.clear();
+                    state.share_pending_path_auto.clear();
                 }
                 super::export::PendingExportWriteOutcome::Failed(msg) => {
                     state.share_status = Some(msg);
@@ -314,6 +323,7 @@ fn paint_share_sheet_modal(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeU
                 // 用户取消保存时不提示(不设置 share_status)。
                 state.share_pending = None;
                 state.share_pending_path.clear();
+                state.share_pending_path_auto.clear();
             }
         }
         None => {
@@ -327,11 +337,13 @@ fn paint_share_sheet_modal(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeU
 }
 
 /// 面板内容绘制: 标题(titleMedium 半粗, 左右 16 上下 12) + 两行(复用
-/// `super::export::paint_item_row`/`PeriodTableExportEntry::ORDER`, 之间一条
-/// 分隔线) + 待导出态下的文件名/路径框/写入/取消。
+/// `super::export::paint_item_row`/`PeriodTableExportEntry::ORDER`/`.icon()`,
+/// 之间一条 `super::export::paint_item_divider`) + 待导出态下的文件名/
+/// 路径框/写入/取消(文案走 desktop_ 新增键/既有 `cancel` 键)。
 fn draw_share_sheet(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
+    style: UiStyle,
     pending: &Option<PendingShareExport>,
     pending_path: &mut String,
     status: &Option<String>,
@@ -356,10 +368,17 @@ fn draw_share_sheet(
         .enumerate()
     {
         if idx > 0 {
-            ui.separator();
+            super::export::paint_item_divider(ui, scheme);
         }
         let text = entry.text();
-        if super::export::paint_item_row(ui, scheme, text.title, text.subtitle) {
+        if super::export::paint_item_row(
+            ui,
+            scheme,
+            style,
+            entry.icon(),
+            &text.title,
+            &text.subtitle,
+        ) {
             action = Some(ShareSheetAction::Generate(entry));
         }
     }
@@ -371,11 +390,10 @@ fn draw_share_sheet(
             .inner_margin(egui::Margin::same(12))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(format!(
-                    "已生成文件：{}（{} 字节）",
-                    pending.file_name,
-                    pending.content.len()
-                ));
+                let generated_text = resolve_string("desktop_export_generated_file")
+                    .replacen("%1$s", &pending.file_name, 1)
+                    .replacen("%2$d", &pending.content.len().to_string(), 1);
+                ui.label(generated_text);
                 sleepy_app::render::filled_text_field::filled_text_field(
                     ui,
                     scheme,
@@ -387,10 +405,13 @@ fn draw_share_sheet(
                     },
                 );
                 ui.horizontal(|ui| {
-                    if ui.button("写入文件").clicked() {
+                    if ui
+                        .button(resolve_string("desktop_export_write_file"))
+                        .clicked()
+                    {
                         action = Some(ShareSheetAction::Write);
                     }
-                    if ui.button("取消").clicked() {
+                    if ui.button(resolve_string("cancel")).clicked() {
                         action = Some(ShareSheetAction::CancelPending);
                     }
                 });
