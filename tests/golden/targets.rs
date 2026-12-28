@@ -1017,6 +1017,7 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
     // `run_ui` 一次(静态首帧快照), Area 首帧没有记忆尺寸会定位到视口外,
     // 导致截图里什么都看不到(已用 compare.py 产物核验到这一点)。只给
     // 这一个场景单独补一次热身帧, 不改变其余场景一贯的单帧快照约定。
+    let mut warmup_textures_delta = None;
     if matches!(
         target.component_family,
         Some(ComponentFamily::JwImportCaptureBarCapturing)
@@ -1031,13 +1032,17 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
                 h,
             );
         });
-        // 热身帧只为给 Area 预热一帧记忆尺寸, 不产出最终图元; 其
-        // `textures_delta`(如首帧字形纹理增量)本函数不消费, drop 前
-        // 必须显式 clear, 否则 epaint TexturesDelta::drop 的
-        // debug_assert 会 panic("Deltas need to be handled")。
-        warmup.textures_delta.clear();
+        // 热身帧只为给 Area 预热一帧记忆尺寸; 但热身帧往往是字形纹理/
+        // 字体图集第一次被用到的那一帧, 它的 `textures_delta` 带着真正
+        // 建纹理所需的增量——若在这里直接丢弃(早前版本误用 `clear()`),
+        // 字体上下文会认为该增量已经"发过了", 第二帧(真正落盘的那帧)
+        // 不会再重复带出同一份增量, 于是 renderer 永远拿不到这份纹理,
+        // 截图整帧发黑(已用 CI 实测复现)。正确做法是把热身帧的增量
+        // 挪到最终帧一并带出, 交给 capture_target_to_png 的 renderer 去
+        // 消费, 而不是就地清空。
+        warmup_textures_delta = Some(std::mem::take(&mut warmup.textures_delta));
     }
-    let output = ctx.run_ui(input, |ui| match target.family {
+    let mut output = ctx.run_ui(input, |ui| match target.family {
         GoldenFamily::Shell | GoldenFamily::Nav => paint_shell_frame(
             ui,
             &scheme2,
@@ -1103,6 +1108,10 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
         GoldenFamily::WeekPage => paint_week_page_frame(ui, &scheme2, dark, w, h),
     });
     let primitives = ctx.tessellate(output.shapes, 1.0);
+    if let Some(warmup_delta) = warmup_textures_delta {
+        output.textures_delta.set.extend(warmup_delta.set);
+        output.textures_delta.free.extend(warmup_delta.free);
+    }
     ComposedFrame {
         primitives,
         textures_delta: output.textures_delta,
