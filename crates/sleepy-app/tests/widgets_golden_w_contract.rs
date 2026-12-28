@@ -914,6 +914,20 @@ fn week_list_course_text_color(week: &WeekData, course: &Course) -> egui::Color3
     course_block_ink(bg, week.is_dark, argb_to_color32(s.on_surface), false).text
 }
 
+/// 周列表「今天」列标题的期望色: WidgetBitmapRenderers.kt:959-963 title_color 在 is_today 时
+/// 取 on_primary_container(与课卡底 primary_container 配对), 不在整幅底同款 ink 三色表里
+/// (M-063 遗留一: show_week_list_widget 补上调用方注入 today 后, WeekList 的「今天」列标题
+/// 才会真正按日期匹配点亮, 此前恒不命中, 本测未覆盖过这一分支)。
+fn week_list_today_title_color(week: &WeekData) -> egui::Color32 {
+    let prefs = JsonFilePrefs::in_memory();
+    let base = resolve_widget_color_scheme(&prefs, &week.theme_key, week.is_dark);
+    let s = resolve_today_scheme(
+        &scheme_for_appearance(&base, week.is_dark),
+        week.appearance.as_ref(),
+    );
+    argb_to_color32(s.on_primary_container)
+}
+
 /// 小组件自身决议出的三种文字色, 依次是 on_surface、on_surface_variant、primary: 无外观时直接查
 /// 预设表, 有外观时由预设经 resolve_today_scheme 派生(安卓 WidgetBitmapRenderers.kt:87-133)。
 fn widget_ink(week: &WeekData) -> [egui::Color32; 3] {
@@ -1039,12 +1053,28 @@ fn bitmap_forms_text_and_accent_follow_widget_scheme_not_app_scheme() {
             } else {
                 None
             };
+            // 周列表「今天」列标题(M-063 遗留一修复后按注入 today 点亮)同样不取整幅底 ink,
+            // form_frame 固定注入 today=2026-12-07(周一), 对应标题文字恒为「Mon」。
+            let today_title_color = if family == WidgetFamily::WeekList {
+                Some(week_list_today_title_color(&week))
+            } else {
+                None
+            };
             for (text, color) in &colors {
                 if let Some(expected) = course_text_color {
                     if text == "课程2" {
                         assert_eq!(
                             *color, expected,
                             "{label} {family:?}: 课程胶囊文字「{text}」应取 textColorOn 自适应色 {expected:?}"
+                        );
+                        continue;
+                    }
+                }
+                if let Some(expected) = today_title_color {
+                    if text == "Mon" {
+                        assert_eq!(
+                            *color, expected,
+                            "{label} {family:?}: 今天列标题「{text}」应取 on_primary_container {expected:?}"
                         );
                         continue;
                     }
