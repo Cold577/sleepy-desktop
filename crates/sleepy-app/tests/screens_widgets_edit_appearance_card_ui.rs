@@ -148,7 +148,6 @@ fn clicking_reset_row_restores_default_appearance() {
         course_color_marker: !TodayWidgetAppearance::default().course_color_marker,
         show_remaining_course_capsule: !TodayWidgetAppearance::default()
             .show_remaining_course_capsule,
-        ..TodayWidgetAppearance::default()
     };
     let state = edit_state("TodayWidgetReceiver", custom);
     let sections = build_edit_sections(state.receiver_simple_name.as_deref());
