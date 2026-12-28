@@ -53,7 +53,7 @@ fn card_frame(scheme: &WakeUpColorScheme, settings_style: SettingsStyle) -> egui
 /// 桌面无逐日 `remember`, 改为按卡分组粒度持有, 同一时刻一张卡至多一个
 /// 弹窗, 与安卓系统弹窗同一时刻全局至多一个的效果等价)。
 fn other_picker_temp_id(group_key: &str) -> egui::Id {
-    egui::Id::new("holiday_transfer_other_picker").with(group_key)
+    egui::Id::unique("holiday_transfer_other_picker").with(group_key)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -188,7 +188,7 @@ pub fn paint_transfer_card(
                 if ui
                     .interact(
                         header.response.rect,
-                        ui.id().with(("holiday_transfer_toggle", group_key)),
+                        ui.scope_id().with(("holiday_transfer_toggle", group_key)),
                         egui::Sense::click(),
                     )
                     .clicked()
