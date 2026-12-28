@@ -105,15 +105,24 @@ fn smoke_data_dir_guard_removes_the_directory_when_the_spawn_panics() {
 const SCENE_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// 取证诊断 (fix/gtk-exit-hang 批): 子进程超时未退出时, 在 kill 之前把
-/// 它每个线程的 `/proc/<pid>/task/*/{comm,wchan,status}` 读出来打印,
-/// 若容器内有 gdb 则额外 `gdb -p <pid> -batch -ex "thread apply all bt"`
-/// 抓一次全部线程的真实调用栈。只读取/附加, 不发信号、不改子进程状态
-/// (gdb -batch 结束时默认 detach, 不残留附加)。非 Linux 平台上没有
-/// `/proc`, 直接跳过 (当前只有 smoke_gtk_coexist 场景会卡, 该场景本身
-/// 就是 `#[cfg(target_os = "linux")]`)。
+/// 它每个线程的 `/proc/<pid>/task/*/{comm,wchan,status}` 读出来, 若容器内
+/// 有 gdb 则额外 `gdb -p <pid> -batch -ex "thread apply all bt"` 抓一次
+/// 全部线程的真实调用栈。只读取/附加, 不发信号、不改子进程状态 (gdb
+/// -batch 结束时默认 detach, 不残留附加)。gdb 调用本身包一层 `timeout`,
+/// 附加或读取卡住时最多等 `GDB_DIAG_TIMEOUT` 就放弃, 不会把诊断本身拖成
+/// 新的挂死源; `timeout` 不存在时如实记一行, 不假装抓到了栈。返回诊断
+/// 文本而不直接打印, 调用方负责打印(保证仍然出现在作业日志里)并可供
+/// 单测断言内容。非 Linux 平台上没有 `/proc`, 直接跳过 (当前只有
+/// smoke_gtk_coexist 场景会卡, 该场景本身就是 `#[cfg(target_os = "linux")]`)。
 #[cfg(target_os = "linux")]
-fn dump_hung_child_diagnostics(pid: u32) {
-    println!("[smoke-diag] child pid={pid} did not exit within {SCENE_SUBPROCESS_TIMEOUT:?}, dumping thread state before kill");
+const GDB_DIAG_TIMEOUT_SECS: &str = "10";
+
+#[cfg(target_os = "linux")]
+fn dump_hung_child_diagnostics(pid: u32) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "[smoke-diag] child pid={pid} did not exit within {SCENE_SUBPROCESS_TIMEOUT:?}, dumping thread state before kill\n"
+    ));
     let task_dir = format!("/proc/{pid}/task");
     match std::fs::read_dir(&task_dir) {
         Ok(entries) => {
@@ -131,18 +140,21 @@ fn dump_hung_child_diagnostics(pid: u32) {
                     .lines()
                     .find(|l| l.starts_with("State:"))
                     .unwrap_or("State: <unknown>");
-                println!(
-                    "[smoke-diag] tid={tid_str} comm={} wchan={} {state_line}",
+                out.push_str(&format!(
+                    "[smoke-diag] tid={tid_str} comm={} wchan={} {state_line}\n",
                     comm.trim(),
                     wchan.trim()
-                );
+                ));
             }
         }
-        Err(e) => println!("[smoke-diag] cannot read {task_dir}: {e}"),
+        Err(e) => out.push_str(&format!("[smoke-diag] cannot read {task_dir}: {e}\n")),
     }
 
-    match std::process::Command::new("gdb")
+    // gdb 本身包一层 `timeout`, 防止附加/读取卡住把诊断这一步也拖成挂死。
+    match std::process::Command::new("timeout")
         .args([
+            GDB_DIAG_TIMEOUT_SECS,
+            "gdb",
             "-p",
             &pid.to_string(),
             "-batch",
@@ -155,20 +167,28 @@ fn dump_hung_child_diagnostics(pid: u32) {
         .output()
     {
         Ok(output) => {
-            println!(
-                "[smoke-diag] gdb thread apply all bt (exit={:?}):\n{}\n{}",
+            let note = if output.status.code() == Some(124) {
+                " (timeout 命令判定 10s 内未结束, 已强制终止 gdb, 以下为超时前的部分输出)"
+            } else {
+                ""
+            };
+            out.push_str(&format!(
+                "[smoke-diag] gdb thread apply all bt (exit={:?}){note}:\n{}\n{}\n",
                 output.status.code(),
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr),
-            );
+            ));
         }
-        Err(e) => println!("[smoke-diag] gdb unavailable/failed to run: {e}"),
+        Err(e) => out.push_str(&format!(
+            "[smoke-diag] `timeout {GDB_DIAG_TIMEOUT_SECS} gdb ...` unavailable/failed to run: {e}\n"
+        )),
     }
+    out
 }
 
 #[cfg(not(target_os = "linux"))]
-fn dump_hung_child_diagnostics(pid: u32) {
-    println!("[smoke-diag] non-linux platform, skipping /proc + gdb dump for pid={pid}");
+fn dump_hung_child_diagnostics(pid: u32) -> String {
+    format!("[smoke-diag] non-linux platform, skipping /proc + gdb dump for pid={pid}\n")
 }
 
 /// 把子进程 stdout/stderr 持续读进共享缓冲区的读线程柄: 调用方只在需要
@@ -203,6 +223,52 @@ impl PipeReader {
     }
 }
 
+/// 子进程等待的两种结局。`run_scene_subprocess` 与下面的诊断自检单测
+/// 共用同一个 `wait_child_with_diag`, 保证诊断真的跑在被测的那一条超时
+/// 分支里, 不是另起一套逻辑去臆测诊断"应该"长什么样。
+enum WaitOutcome {
+    Exited(std::process::ExitStatus, String, String),
+    TimedOut(String, String, String),
+}
+
+/// 轮询 `try_wait` 直到子进程退出或等满 `timeout`; 后者则抓诊断、kill 并
+/// `wait` 回收子进程 (不残留僵尸), 诊断文本随结局一起返回, 不在这里打印
+/// (调用方决定怎么打印/是否打印, 单测则直接断言文本内容)。
+fn wait_child_with_diag(
+    mut child: std::process::Child,
+    timeout: Duration,
+    stdout_reader: &PipeReader,
+    stderr_reader: &PipeReader,
+) -> WaitOutcome {
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait().expect("try_wait child") {
+            Some(status) => break Some(status),
+            None => {
+                if start.elapsed() >= timeout {
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    };
+    match status {
+        Some(status) => {
+            let stdout = String::from_utf8_lossy(&stdout_reader.snapshot()).into_owned();
+            let stderr = String::from_utf8_lossy(&stderr_reader.snapshot()).into_owned();
+            WaitOutcome::Exited(status, stdout, stderr)
+        }
+        None => {
+            let diag = dump_hung_child_diagnostics(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+            let stdout = String::from_utf8_lossy(&stdout_reader.snapshot()).into_owned();
+            let stderr = String::from_utf8_lossy(&stderr_reader.snapshot()).into_owned();
+            WaitOutcome::TimedOut(diag, stdout, stderr)
+        }
+    }
+}
+
 fn run_scene_subprocess(scene_test: &str, marker: &str) {
     let exe = std::env::current_exe().expect("current_exe (test binary)");
     let data_dir = SmokeDataDir::create();
@@ -228,34 +294,21 @@ fn run_scene_subprocess(scene_test: &str, marker: &str) {
     let stdout_reader = PipeReader::spawn(stdout_pipe);
     let stderr_reader = PipeReader::spawn(stderr_pipe);
 
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait().expect("try_wait smoke scene child") {
-            Some(status) => break Some(status),
-            None => {
-                if start.elapsed() >= SCENE_SUBPROCESS_TIMEOUT {
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-        }
-    };
+    let outcome = wait_child_with_diag(
+        child,
+        SCENE_SUBPROCESS_TIMEOUT,
+        &stdout_reader,
+        &stderr_reader,
+    );
     drop(data_dir);
 
-    let status = match status {
-        Some(status) => status,
-        None => {
-            // 超时: 子进程仍未退出(可能卡在 GTK/D-Bus/无障碍总线调用上),
-            // 取证诊断 (fix/gtk-exit-hang 批): kill 之前先把子进程每个
-            // 线程的 /proc 状态 (comm/wchan/status) 和 (若 gdb 可用)
-            // 全部线程调用栈打印出来, 供判定挂在哪里。诊断只读取进程
-            // 信息/附加 gdb, 不改变子进程本身的执行。
-            dump_hung_child_diagnostics(child.id());
-            // kill 掉, 把截至目前已读到的输出原样打印, 不等管道 EOF。
-            let _ = child.kill();
-            let _ = child.wait();
-            let stdout = String::from_utf8_lossy(&stdout_reader.snapshot()).into_owned();
-            let stderr = String::from_utf8_lossy(&stderr_reader.snapshot()).into_owned();
+    let (status, stdout, stderr) = match outcome {
+        WaitOutcome::TimedOut(diag, stdout, stderr) => {
+            // 超时: 子进程仍未退出(可能卡在 GTK/D-Bus/无障碍总线调用上)。
+            // 诊断文本(线程 /proc 状态 + 若 gdb 可用的调用栈)已在
+            // wait_child_with_diag 里于 kill 之前抓好, 这里打印出来保证
+            // 出现在作业日志里; kill+wait 回收也已做完, 不残留僵尸。
+            println!("{diag}");
             println!("[smoke-child stdout]\n{stdout}");
             if !stderr.is_empty() {
                 println!("[smoke-child stderr]\n{stderr}");
@@ -266,9 +319,8 @@ fn run_scene_subprocess(scene_test: &str, marker: &str) {
                 SCENE_SUBPROCESS_TIMEOUT
             );
         }
+        WaitOutcome::Exited(status, stdout, stderr) => (status, stdout, stderr),
     };
-    let stdout = String::from_utf8_lossy(&stdout_reader.snapshot()).into_owned();
-    let stderr = String::from_utf8_lossy(&stderr_reader.snapshot()).into_owned();
     println!("[smoke-child stdout]\n{stdout}");
     if !stderr.is_empty() {
         println!("[smoke-child stderr]\n{stderr}");
@@ -886,4 +938,55 @@ fn smoke_scene_float_widget_viewport() {
         "小窗子视口未渲染首帧(创建通路未接通)"
     );
     println!("[smoke-scene-ok] float_widget_viewport");
+}
+
+/// 诊断自检 (fix/gtk-exit-hang 批): 验证 `dump_hung_child_diagnostics` 真的
+/// 跑在 `run_scene_subprocess` 那条超时分支里(复用同一个
+/// `wait_child_with_diag`, 不是另起一套逻辑去猜诊断"应该"长什么样), 诊断
+/// 文本含真实线程信息, 且超时子进程被正确 `kill`+`wait` 回收、不残留僵尸。
+/// 用一个故意不在很短超时内退出的普通 `sleep` 子进程代替真正的冒烟场景,
+/// 不依赖 GUI/xvfb/wgpu, 非 `#[ignore]`, 本机与 CI 都能跑。
+#[cfg(target_os = "linux")]
+#[test]
+fn hung_child_diagnostic_is_captured_and_child_reaped() {
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn sleep child");
+    let pid = child.id();
+    let stdout_reader = PipeReader::spawn(child.stdout.take().expect("sleep stdout piped"));
+    let stderr_reader = PipeReader::spawn(child.stderr.take().expect("sleep stderr piped"));
+
+    let outcome = wait_child_with_diag(
+        child,
+        Duration::from_millis(500),
+        &stdout_reader,
+        &stderr_reader,
+    );
+
+    let diag = match outcome {
+        WaitOutcome::TimedOut(diag, _, _) => diag,
+        WaitOutcome::Exited(status, _, _) => {
+            panic!("sleep 30 子进程不该在 500ms 内退出, 但已退出: {status:?}")
+        }
+    };
+    assert!(
+        diag.contains("tid=") && diag.contains("comm="),
+        "diagnostic text missing per-thread info (tid=/comm=):\n{diag}"
+    );
+
+    // wait_child_with_diag 内部已 kill+wait 过子进程(不残留僵尸); 这里再
+    // 独立确认一次: /proc/<pid> 应该已经消失(子进程句柄已被消耗, 没法再
+    // waitpid 一次, 探测 /proc 是能不依赖该句柄复核回收结果的办法)。
+    let proc_path = format!("/proc/{pid}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while std::path::Path::new(&proc_path).exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !std::path::Path::new(&proc_path).exists(),
+        "child pid={pid} still present under /proc after kill+wait (not reaped)"
+    );
 }
