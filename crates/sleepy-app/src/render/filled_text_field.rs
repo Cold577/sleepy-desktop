@@ -431,19 +431,24 @@ mod tests {
         assert_eq!(value, "旧值新");
     }
 
+    /// 对禁用框发送真实的鼠标点击事件(PointerMoved + PointerButton 按下/
+    /// 松开)与随后的文本输入事件,逐帧断言都没有获得焦点,最后值未变。
+    /// 不直接调用 `request_focus`:egui 会无条件把焦点给该 id,不代表用户
+    /// 能通过真实交互做到,之前用这种方式断言会产生假阳性。
     #[test]
     fn disabled_field_rejects_input() {
         let s = scheme();
         let mut value = String::from("旧值");
         let ctx = egui::Context::default();
 
+        let screen = Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(480.0, 600.0));
+
+        // 第一帧:只绘制,记下禁用框的矩形,作为后续鼠标事件坐标的依据。
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(
-                egui::pos2(0.0, 0.0),
-                Vec2::new(480.0, 600.0),
-            )),
+            screen_rect: Some(screen),
             ..Default::default()
         };
+        let mut field_rect = Rect::NOTHING;
         let mut output = ctx.run_ui(input, |ui| {
             let response = filled_text_field(
                 ui,
@@ -455,21 +460,59 @@ mod tests {
                     ..Default::default()
                 },
             );
-            response.text.request_focus();
+            field_rect = response.text.rect;
             assert!(!response.text.has_focus(), "禁用字段不应获得输入焦点");
         });
         output.textures_delta.clear();
+        let center = field_rect.center();
 
+        // 随后几帧送入真实的鼠标事件:移动到框中心、按下、松开,
+        // 模拟用户点击,而不是直接调用 request_focus。
+        let pointer_events: Vec<Vec<egui::Event>> = vec![
+            vec![egui::Event::PointerMoved(center)],
+            vec![egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ];
+        for events in pointer_events {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let response = filled_text_field(
+                    ui,
+                    &s,
+                    &mut value,
+                    FilledTextFieldOptions {
+                        label: Some("名称"),
+                        enabled: false,
+                        ..Default::default()
+                    },
+                );
+                assert!(!response.text.has_focus(), "点击禁用字段不应获得输入焦点");
+            });
+            output.textures_delta.clear();
+        }
+
+        // 点击之后再送一帧文本输入事件,模拟用户键入。
         let input2 = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(
-                egui::pos2(0.0, 0.0),
-                Vec2::new(480.0, 600.0),
-            )),
+            screen_rect: Some(screen),
             events: vec![egui::Event::Text("新".to_string())],
             ..Default::default()
         };
         let mut output2 = ctx.run_ui(input2, |ui| {
-            filled_text_field(
+            let response = filled_text_field(
                 ui,
                 &s,
                 &mut value,
@@ -479,10 +522,86 @@ mod tests {
                     ..Default::default()
                 },
             );
+            assert!(!response.text.has_focus(), "禁用字段不应获得输入焦点");
         });
         output2.textures_delta.clear();
 
         assert_eq!(value, "旧值", "禁用时输入不应写回原值");
+    }
+
+    /// 对照测试:同样的点击步骤作用在 `enabled: true` 的框上,
+    /// 应该获得焦点,证明鼠标事件确实送到了该控件。
+    #[test]
+    fn enabled_field_gains_focus_on_click() {
+        let s = scheme();
+        let mut value = String::from("旧值");
+        let ctx = egui::Context::default();
+
+        let screen = Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(480.0, 600.0));
+
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let mut field_rect = Rect::NOTHING;
+        let mut output = ctx.run_ui(input, |ui| {
+            let response = filled_text_field(
+                ui,
+                &s,
+                &mut value,
+                FilledTextFieldOptions {
+                    label: Some("名称"),
+                    ..Default::default()
+                },
+            );
+            field_rect = response.text.rect;
+        });
+        output.textures_delta.clear();
+        let center = field_rect.center();
+
+        let pointer_events: Vec<Vec<egui::Event>> = vec![
+            vec![egui::Event::PointerMoved(center)],
+            vec![egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ];
+        let mut got_focus = false;
+        for events in pointer_events {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let response = filled_text_field(
+                    ui,
+                    &s,
+                    &mut value,
+                    FilledTextFieldOptions {
+                        label: Some("名称"),
+                        ..Default::default()
+                    },
+                );
+                if response.text.has_focus() {
+                    got_focus = true;
+                }
+            });
+            output.textures_delta.clear();
+        }
+
+        assert!(
+            got_focus,
+            "点击启用字段应获得输入焦点,证明点击事件确实送到了"
+        );
     }
 
     #[test]
