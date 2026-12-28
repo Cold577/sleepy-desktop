@@ -240,6 +240,15 @@ struct ReminderWiring {
     host: ReminderHost,
     runtime: ReminderRuntimeProd,
     ledger_path: Option<std::path::PathBuf>,
+    /// 批次 9②: 上一次同步时, 提醒侧克隆偏好里 `holiday_entries_` 各键
+    /// 的取值快照 (不是正式偏好里的值)。`sync_holiday_disk_cache` 只拿
+    /// 这份基线与"这一帧的提醒侧克隆偏好"比较, 判定"提醒侧自己是不是
+    /// 真的拉到了新数据"; 绝不拿正式偏好当基线——正式偏好可能被设置页
+    /// 手动刷新写入了更新的值, 若拿它当基线来比较, 提醒侧下一帧会把
+    /// 自己这份更旧的克隆值错误地判定为"变了"而覆盖回去, 吞掉设置页
+    /// 写入的新数据。构造/重建时与新克隆偏好的当前值一起重置, 之后每次
+    /// 真正写入正式偏好后原地更新为已写的值。
+    holiday_disk_cache_baseline: HashMap<String, sleepy_core::prefs::codec::PrefValue>,
 }
 
 impl ReminderWiring {
@@ -265,6 +274,19 @@ impl ReminderWiring {
             store.entries_mut().insert(key, value);
         }
         AppPrefs::new(store)
+    }
+
+    /// 批次 9②: 把某个 [`ProductionCoursesSource`] 当前
+    /// [`ProductionCoursesSource::holiday_disk_cache_entries`] 的结果拍平
+    /// 成 `HashMap`, 供设为/比对 [`Self::holiday_disk_cache_baseline`] 用。
+    fn snapshot_holiday_disk_cache<H, Sp>(
+        source: &ProductionCoursesSource<H, Sp, JsonFilePrefs>,
+    ) -> HashMap<String, sleepy_core::prefs::codec::PrefValue>
+    where
+        H: sleepy_app::host::holiday_network::HolidayHttp + Clone,
+        Sp: sleepy_app::host::holiday_fetch_pipeline::FetchSpawner<H>,
+    {
+        source.holiday_disk_cache_entries().into_iter().collect()
     }
 
     fn new_production(
@@ -294,6 +316,7 @@ impl ReminderWiring {
             ),
             Self::clone_prefs(repo.prefs()),
         );
+        let holiday_disk_cache_baseline = Self::snapshot_holiday_disk_cache(&source);
         let env_prefs = Self::clone_prefs(repo.prefs());
         let env = match &ledger_path {
             Some(path) => ProductionBeforeClassEnv::with_ledger_path(env_prefs, path.clone()),
@@ -312,6 +335,7 @@ impl ReminderWiring {
             host: ReminderHost::new(),
             runtime,
             ledger_path,
+            holiday_disk_cache_baseline,
         }
     }
 
@@ -352,24 +376,47 @@ impl ReminderWiring {
     /// 文件, 这里按键逐个比较、值不同才写, 只碰
     /// `holiday_entries_<year>`/`_loaded` 这一个前缀, 不影响其它任何
     /// 偏好项, 也不触碰设置页自己独立的 `ShellApp::holiday_pipeline`。
-    /// 同步本身只在值确实不同 (通常是"从没有到有"或"失败态变成功") 时
-    /// 才写, 一旦同步过就与克隆那份一致, 不会反复触发写入, 不构成
-    /// 重建循环——下一次 `RepoPrefsProbe` 快照会看到这次写入, 走一次
-    /// 正常的"数据变了"重建, 此后两份只要都不再变就保持稳定。
+    /// 批次 9②整改: 比较对象是 [`Self::holiday_disk_cache_baseline`]
+    /// (提醒侧自己上一次同步后的取值), 不是正式偏好当前的值——正式偏好
+    /// 可能已经被设置页手动刷新写入了更新的数据, 若拿它当比较基准,
+    /// 这里会把提醒侧这份更旧的克隆值错误地判定为"变了"而覆盖回去,
+    /// 吞掉设置页刚写入的新数据; 设置页写入的更新本方法一律不碰、不读。
+    /// 另外, 判定阶段只用只读的 [`ProductionCoursesSource::
+    /// holiday_disk_cache_entries`] 与内存里的 `holiday_disk_cache_baseline`
+    /// 比较, 确认确有要写的键才取一次 `entries_mut()`; 没有变化的帧完全
+    /// 不碰可变接口, 避免 PR 127 的自动保存误把"什么都没变的帧"标记成
+    /// "有改动"而每帧整份序列化落盘。
     fn sync_holiday_disk_cache(
-        &self,
+        &mut self,
         repo: &mut sleepy_app::host::repo::Repo<JsonFilePrefs, fn() -> i64>,
     ) {
         let fresh = self.runtime.source().holiday_disk_cache_entries();
         if fresh.is_empty() {
             return;
         }
-        let dest = repo.prefs_mut().store_mut().entries_mut();
-        for (key, value) in fresh {
-            if dest.get(&key) != Some(&value) {
-                dest.insert(key, value);
-            }
+        let changed = Self::diff_holiday_disk_cache(&self.holiday_disk_cache_baseline, fresh);
+        if changed.is_empty() {
+            return;
         }
+        let dest = repo.prefs_mut().store_mut().entries_mut();
+        for (key, value) in changed {
+            dest.insert(key.clone(), value.clone());
+            self.holiday_disk_cache_baseline.insert(key, value);
+        }
+    }
+
+    /// 批次 9②: 从 [`Self::sync_holiday_disk_cache`] 抽出的纯比较逻辑,
+    /// 便于直接单测——只比较"这一帧提醒侧克隆偏好的取值"与"基线",
+    /// 不接触正式偏好, 也不分配/借用任何可变状态, 返回判定为"变了"
+    /// (因而要写入正式偏好并更新基线) 的键值对。
+    fn diff_holiday_disk_cache(
+        baseline: &HashMap<String, sleepy_core::prefs::codec::PrefValue>,
+        fresh: Vec<(String, sleepy_core::prefs::codec::PrefValue)>,
+    ) -> Vec<(String, sleepy_core::prefs::codec::PrefValue)> {
+        fresh
+            .into_iter()
+            .filter(|(key, value)| baseline.get(key) != Some(value))
+            .collect()
     }
 
     fn rebuild(
@@ -404,11 +451,18 @@ impl ReminderWiring {
             placeholder_pipeline,
             Self::clone_prefs(repo.prefs()),
         );
+        // 批次 9②: 新快照的提醒侧克隆偏好是这一刻 `repo.prefs()` 的整份
+        // 拷贝 (可能已经含有之前同步过的节假日磁盘缓存), 重建时必须把
+        // `holiday_disk_cache_baseline` 重置成这份新克隆的当前取值,
+        // 否则重建后第一帧会拿旧快照留下的基线跟新克隆比, 把"只是因为
+        // 重建换了一份新克隆"误判为"数据变了"而多写一次。
+        let holiday_disk_cache_baseline = Self::snapshot_holiday_disk_cache(&new_source);
         let old_source = std::mem::replace(self.runtime.source_mut(), new_source);
         let real_pipeline = old_source.into_holiday_pipeline();
         self.runtime
             .source_mut()
             .set_holiday_pipeline(real_pipeline);
+        self.holiday_disk_cache_baseline = holiday_disk_cache_baseline;
         let env_prefs = Self::clone_prefs(repo.prefs());
         *self.runtime.env_mut() = match &self.ledger_path {
             Some(path) => ProductionBeforeClassEnv::with_ledger_path(env_prefs, path.clone()),
@@ -14128,6 +14182,191 @@ mod reminder_prefs_probe_tests {
         assert_ne!(
             before, after,
             "切换当前选中课表后, 偏好版本快照应该随之变化(即便偏好本身没变)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod reminder_holiday_disk_cache_sync_tests {
+    //! 批次 9②复审: `ReminderWiring::sync_holiday_disk_cache` 两处整改的
+    //! 单测——(1) 判定基准改成 `holiday_disk_cache_baseline` (提醒侧自己
+    //! 上一次同步后的取值) 而不是正式偏好当前值, 设置页手动刷新写入的
+    //! 新数据不会被提醒侧这份更旧的克隆覆盖回去; (2) 没有变化的帧不触碰
+    //! 可变接口。不接触真实网络: 节假日取数管线类型与 `ReminderWiring`
+    //! 生产接线保持一致 (`ReqwestHolidayHttp`/`ThreadFetchSpawner`), 但
+    //! 本模块所有用例都不调用会触发取数的方法 (`allows_reminder`/
+    //! `tick` 的到点分支), 只直接构造/替换
+    //! [`ProductionCoursesSource`] 的内存偏好快照来模拟"提醒侧已经有
+    //! 某份数据", 不发起任何请求。
+
+    use super::*;
+    use sleepy_app::desktop::reminder_runtime::courses_source::ProductionCoursesSource;
+    use sleepy_app::host::holiday_fetch_pipeline::{HolidayFetchPipeline, ThreadFetchSpawner};
+    use sleepy_app::host::holiday_network::ReqwestHolidayHttp;
+    use sleepy_core::prefs::codec::PrefValue;
+
+    const YEAR_KEY: &str = "holiday_entries_2026";
+
+    fn today() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 9, 7).unwrap()
+    }
+
+    fn pipeline() -> HolidayFetchPipeline<ReqwestHolidayHttp, ThreadFetchSpawner> {
+        HolidayFetchPipeline::new(ReqwestHolidayHttp, ThreadFetchSpawner)
+    }
+
+    /// 造一份只装了 `YEAR_KEY` (有值则塞, 否则留空) 的提醒侧课程来源,
+    /// 表格/课程/作息表都留空, 保证构造与后续不触发任何提醒判定/网络
+    /// 调用。
+    fn source_with_cache(
+        value: Option<&str>,
+    ) -> ProductionCoursesSource<ReqwestHolidayHttp, ThreadFetchSpawner, JsonFilePrefs> {
+        let mut store = JsonFilePrefs::in_memory();
+        if let Some(v) = value {
+            store
+                .entries_mut()
+                .insert(YEAR_KEY.to_owned(), PrefValue::string(v));
+        }
+        ProductionCoursesSource::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            today(),
+            pipeline(),
+            AppPrefs::new(store),
+        )
+    }
+
+    fn repo_with_cache(
+        value: Option<&str>,
+    ) -> sleepy_app::host::repo::Repo<JsonFilePrefs, fn() -> i64> {
+        let conn = sleepy_core::db::open_memory().unwrap();
+        let mut store = JsonFilePrefs::in_memory();
+        if let Some(v) = value {
+            store
+                .entries_mut()
+                .insert(YEAR_KEY.to_owned(), PrefValue::string(v));
+        }
+        sleepy_app::host::repo::Repo::new(conn, AppPrefs::new(store), || 1_700_000_000_000)
+    }
+
+    /// 造一个最小 `ReminderWiring`: 课前环境留空偏好, `baseline` 由调用方
+    /// 显式给定 (对应构造/重建那一刻真正取的快照), 表格为空保证
+    /// `ReminderRuntime::new` 内部那次首次 `tick` 不会命中任何到点分支、
+    /// 不发通知、不碰节假日管线。
+    fn wiring_with(
+        source: ProductionCoursesSource<ReqwestHolidayHttp, ThreadFetchSpawner, JsonFilePrefs>,
+        baseline: HashMap<String, PrefValue>,
+    ) -> ReminderWiring {
+        let env = ProductionBeforeClassEnv::new(AppPrefs::new(JsonFilePrefs::in_memory()));
+        let (runtime, _first_report) = ReminderRuntime::new(
+            ProductionClock::new(),
+            env,
+            source,
+            ThreadedNotifySink,
+            None,
+            false,
+            ReminderWiring::MIN_TICK_INTERVAL_MS,
+        );
+        ReminderWiring {
+            host: ReminderHost::new(),
+            runtime,
+            ledger_path: None,
+            holiday_disk_cache_baseline: baseline,
+        }
+    }
+
+    fn year_value(
+        repo: &sleepy_app::host::repo::Repo<JsonFilePrefs, fn() -> i64>,
+    ) -> Option<String> {
+        repo.prefs().store().get_string_opt(YEAR_KEY)
+    }
+
+    /// 整改点 1: 设置页手动刷新把正式偏好写成新值之后, 提醒侧这份更旧的
+    /// 内部克隆 (基线与克隆取值一致, 说明提醒侧自己没有拉到任何新东西)
+    /// 连续跑三帧 `sync_holiday_disk_cache`, 正式偏好必须保持设置页写入
+    /// 的新值, 不被提醒侧的旧值覆盖回去——对位整改要求"设置页写入的更新
+    /// 一律不碰"。
+    #[test]
+    fn settings_page_update_survives_reminder_side_stale_clone() {
+        let old_value = "old-from-before-settings-refresh";
+        let settings_new_value = "new-from-settings-page-manual-refresh";
+
+        let source = source_with_cache(Some(old_value));
+        let baseline = HashMap::from([(YEAR_KEY.to_owned(), PrefValue::string(old_value))]);
+        let mut wiring = wiring_with(source, baseline);
+
+        // 这一步模拟"设置页独立管线手动刷新成功, 直接写正式偏好"——
+        // 不经过 ReminderWiring, 与提醒侧的克隆完全无关。
+        let mut repo = repo_with_cache(Some(old_value));
+        repo.prefs_mut()
+            .store_mut()
+            .entries_mut()
+            .insert(YEAR_KEY.to_owned(), PrefValue::string(settings_new_value));
+
+        for _ in 0..3 {
+            wiring.sync_holiday_disk_cache(&mut repo);
+            assert_eq!(
+                year_value(&repo).as_deref(),
+                Some(settings_new_value),
+                "提醒侧没有新数据时, 正式偏好必须保持设置页写入的新值"
+            );
+        }
+    }
+
+    /// 整改点 1 的另一面: 提醒侧自己真的拉到了新数据 (用直接替换内部
+    /// 课程来源模拟一次成功取数, 不发真实网络请求) 之后, 必须能正确写
+    /// 进正式偏好, 且基线随之更新为已写的值。
+    #[test]
+    fn reminder_side_new_fetch_is_written_into_official_prefs() {
+        let fetched_value = "fetched-by-reminder-side";
+
+        let source = source_with_cache(None);
+        let mut wiring = wiring_with(source, HashMap::new());
+        let mut repo = repo_with_cache(None);
+
+        // 没有任何变化的一帧: 不应该写入。
+        wiring.sync_holiday_disk_cache(&mut repo);
+        assert_eq!(year_value(&repo), None, "提醒侧还没有数据时不该凭空写入");
+
+        // 模拟提醒侧这条管线独立取数成功落进内部克隆偏好 (对位真实流程里
+        // `allows_reminder` 到点触发取数之后的状态), 不替换 baseline。
+        *wiring.runtime.source_mut() = source_with_cache(Some(fetched_value));
+
+        wiring.sync_holiday_disk_cache(&mut repo);
+        assert_eq!(
+            year_value(&repo).as_deref(),
+            Some(fetched_value),
+            "提醒侧真的拉到新数据后应该写进正式偏好"
+        );
+        assert_eq!(
+            wiring.holiday_disk_cache_baseline.get(YEAR_KEY),
+            Some(&PrefValue::string(fetched_value)),
+            "写入后基线应该更新为已写的值, 否则下一帧会被判定为又变了一次"
+        );
+
+        // 再跑一帧, 数据没有继续变化, 不应该再次判定为变化 (幂等)。
+        wiring.sync_holiday_disk_cache(&mut repo);
+        assert_eq!(year_value(&repo).as_deref(), Some(fetched_value));
+    }
+
+    /// 整改点 2: 没有变化时, 判定阶段只读, 不应该产生任何"要写入"的键——
+    /// 这正是 `sync_holiday_disk_cache` 在拿到空 `changed` 列表后提前
+    /// `return`、从不调用 `entries_mut()` 的前提条件。直接单测抽出来的
+    /// 纯函数 [`ReminderWiring::diff_holiday_disk_cache`], 不依赖
+    /// `Repo`/网络层, 断言"基线与新鲜值完全一致时, 没有任何键被判定为
+    /// 变化"。
+    #[test]
+    fn diff_is_empty_when_fresh_matches_baseline_so_no_mutable_access_is_needed() {
+        let baseline = HashMap::from([(YEAR_KEY.to_owned(), PrefValue::string("same"))]);
+        let fresh = vec![(YEAR_KEY.to_owned(), PrefValue::string("same"))];
+
+        let changed = ReminderWiring::diff_holiday_disk_cache(&baseline, fresh);
+
+        assert!(
+            changed.is_empty(),
+            "基线与新鲜值一致时不应判定任何键变化, 调用方据此跳过 entries_mut()"
         );
     }
 }
