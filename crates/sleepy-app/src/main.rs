@@ -13922,6 +13922,39 @@ mod app_closeout_delete_entry {
             "占位态不得再画保存按钮",
         );
     }
+
+    /// 占位文字必须按可见高度居中(外层是竖向滚动区, available_height 无穷大
+    /// 会把 add_space 撑飞); 画两帧, 断言文字矩形落在视口裁剪矩形内。
+    #[test]
+    fn android_edit_page_not_found_placeholder_stays_within_viewport() {
+        let (mut app, id) = delete_entry_app();
+        app.open_edit_table(id);
+        app.repo.delete_table(id);
+        let c = egui::Context::default();
+        install_fonts(&c);
+        paint_edit(&c, &mut app);
+        let out = paint_edit(&c, &mut app);
+        let not_found = resolve_string("edit_table_not_found");
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(600.0, 2600.0));
+        let rect = out
+            .shapes
+            .iter()
+            .find_map(|cl| match &cl.shape {
+                egui::Shape::Text(t) if t.galley.job.text == not_found => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .expect("占位文字应上屏");
+        assert!(
+            rect.min.x.is_finite() && rect.min.y.is_finite(),
+            "占位文字坐标必须有限, 实得 {rect:?}",
+        );
+        assert!(
+            screen.contains_rect(rect),
+            "占位文字必须落在视口内, 实得 {rect:?}, 视口 {screen:?}",
+        );
+    }
 }
 
 #[cfg(test)]

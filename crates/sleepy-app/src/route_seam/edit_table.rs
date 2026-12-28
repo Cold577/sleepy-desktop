@@ -27,7 +27,10 @@ pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorS
                         text.clone(),
                         text_format(TypeToken::BodyLarge),
                     ));
-                let avail_h = ui.available_height();
+                // available_height 在竖向滚动区(main.rs paint_subpage)内是
+                // 无穷大, 改用视口裁剪矩形算剩余可见高, 非有限值退回 0。
+                let avail_h = ui.clip_rect().bottom() - ui.cursor().top();
+                let avail_h = if avail_h.is_finite() { avail_h } else { 0.0 };
                 ui.add_space(((avail_h - galley.size().y) * 0.5).max(0.0));
                 styled_label(ui, &text, TypeToken::BodyLarge, scheme.on_background);
             });
