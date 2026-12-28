@@ -10,6 +10,7 @@ use sleepy_app::theme::metrics::CTA_BUTTON_HEIGHT_DP;
 use sleepy_app::theme::palette::WakeUpColorScheme;
 use sleepy_app::theme::type_scale::{text_format, TypeToken};
 use sleepy_core::model::Course;
+use sleepy_core::model::TimeTable;
 use sleepy_core::prefs::holiday::HolidayTransferEntry;
 use sleepy_core::prefs::store::UiStyle;
 use std::collections::HashMap;
@@ -159,6 +160,27 @@ pub(crate) fn schedule_drag_dim_target(
     } else {
         Some(target)
     }
+}
+
+/// ScheduleScreen.kt:413-422: 长按拿到的是投影后的课(projected, day=显示
+/// 星期); 用它的 id 去全部原始课程(pipeline.courses(), 非周投影)里找
+/// original, 显示日期用 projected.day 算; 找不到原始课程返回 None。
+pub(crate) fn resolve_long_press_occurrence(
+    app: &mut ShellApp,
+    week: i32,
+    table: &TimeTable,
+    projected: &Course,
+) -> Option<sleepy_app::screens::edit::course_occurrence::CourseOccurrence> {
+    let original = app
+        .pipeline
+        .courses()
+        .iter()
+        .find(|c| c.id == projected.id)?
+        .clone();
+    let display_date =
+        sleepy_core::date_utils::date_of_week(&table.start_date, week, projected.day);
+    let transfers = app.repo.prefs_mut().get_holiday_transfers(table.id);
+    sleepy_app::screens::edit::course_occurrence::resolve(&original, display_date, &transfers)
 }
 
 pub(crate) fn paint_schedule(
@@ -543,18 +565,11 @@ pub(crate) fn paint_full_week_page(
         // 长按 → 单次课编辑(ScheduleScreen.kt:413-423 selectedOccurrence,
         // occurrenceEditDirect=false), 与浮卡入口同装配。
         Some(sleepy_app::render::pages::WeekPageAction::EditOccurrence(id)) => {
-            if let (Some(course), Some(table)) = (
+            if let (Some(projected), Some(table)) = (
                 courses.iter().find(|c| c.id == id).cloned(),
                 app.pipeline.effective_current_table().cloned(),
             ) {
-                let display_date =
-                    sleepy_core::date_utils::date_of_week(&table.start_date, week, course.day);
-                let transfers = app.repo.prefs_mut().get_holiday_transfers(table.id);
-                if let Some(occ) = sleepy_app::screens::edit::course_occurrence::resolve(
-                    &course,
-                    display_date,
-                    &transfers,
-                ) {
+                if let Some(occ) = resolve_long_press_occurrence(app, week, &table, &projected) {
                     app.occurrence_editor = Some(
                         sleepy_app::screens::edit::occurrence_editor::OccurrenceEditor::new(
                             occ, table, false,
@@ -1884,5 +1899,65 @@ mod schedule_session_state_tests {
         let state = dragging_float_state(course.clone(), 1);
         let courses = vec![course, overlapping];
         assert!(schedule_drag_dim_target(&state, 1, &courses, None).is_none());
+    }
+
+    // ScheduleScreen.kt:413-422: 调休把周四(day=4)的课挪到周日后, 在周日
+    // 那张卡(投影 day=7)上长按, 编辑器拿到的是原始课程(day=4)与投影后的
+    // 显示日期(周日那天)。
+    #[test]
+    fn resolve_long_press_occurrence_uses_original_course_and_projected_date() {
+        let repo = sleepy_app::host::repo::Repo::new(
+            sleepy_core::db::open_memory().unwrap(),
+            AppPrefs::new(JsonFilePrefs::in_memory()),
+            (|| 1_700_000_000_000) as fn() -> i64,
+        );
+        let mut app = ShellApp::with_repo(repo, None);
+        let table_id = app
+            .repo
+            .insert_table(TimeTable {
+                name: "甲".to_owned(),
+                start_date: "2026-09-07".to_owned(),
+                max_week: 20,
+                ..TimeTable::default()
+            })
+            .unwrap();
+        let original = Course {
+            table_id,
+            course_name: "高数".to_owned(),
+            day: 4,
+            start_node: 1,
+            step: 2,
+            start_week: 1,
+            end_week: 20,
+            group_id: "g-a".to_owned(),
+            ..Course::default()
+        };
+        CourseDao::insert(
+            &mut SqliteDaos::new(app.repo.connection()),
+            original.clone(),
+        );
+        app.reload_data();
+        let thursday = chrono::NaiveDate::from_ymd_opt(2026, 9, 24).unwrap();
+        let sunday = chrono::NaiveDate::from_ymd_opt(2026, 9, 27).unwrap();
+        app.repo.prefs_mut().set_holiday_transfers(
+            table_id,
+            vec![sleepy_core::prefs::holiday::HolidayTransferEntry {
+                source_date: thursday,
+                target_date: sunday,
+                segment_id: "seg".to_owned(),
+            }],
+        );
+        let table = app.pipeline.effective_current_table().cloned().unwrap();
+        let projected = Course {
+            day: 7,
+            ..original.clone()
+        };
+        let occ = resolve_long_press_occurrence(&mut app, 3, &table, &projected)
+            .expect("调休目标日有源课程, 应解析出 occurrence");
+        assert_eq!(
+            occ.course.day, 4,
+            "编辑器里的原始课程星期应是 4, 不是投影后的 7"
+        );
+        assert_eq!(occ.display_date, sunday, "显示日期应是投影后的周日那天");
     }
 }

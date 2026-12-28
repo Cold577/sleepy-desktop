@@ -2728,6 +2728,10 @@ impl ShellApp {
             self.pending_edit_course = None;
             self.reload_data();
             self.close_subpage();
+            // SleepyNavHost.kt:286-298 onSaved 续: 再切回首页 tab(今日页
+            // 优先开则今日页, 否则课表页); 只按返回键(A::Back)不切。
+            // 基线删除课程(AddCourseScreen.kt:962-971)也走 onSaved, 同样切。
+            self.host.session_mut().select(self.host.session().home());
         }
     }
 
@@ -10727,6 +10731,81 @@ mod host_detail_wiring {
             .iter()
             .filter(|c| c.group_id == a.group_id)
             .all(|c| c.alias == "高数别名"));
+    }
+
+    /// 冷启动 start_view 决定首页 tab(ShellHostState::new, 与生产同构):
+    /// 只用于本组"保存课程回首页标签"测试, 不涉及冲突审批。
+    fn new_course_app(start_view: &str) -> ShellApp {
+        let mut prefs = AppPrefs::new(JsonFilePrefs::in_memory());
+        prefs.set_start_view(start_view);
+        let mut app = ShellApp::with_repo(
+            sleepy_app::host::repo::Repo::new(
+                sleepy_core::db::open_memory().unwrap(),
+                prefs,
+                || 1_700_000_000_000,
+            ),
+            None,
+        );
+        app.test_now = Some(
+            chrono::NaiveDate::from_ymd_opt(2026, 9, 21)
+                .unwrap()
+                .and_hms_opt(10, 0, 0)
+                .unwrap(),
+        );
+        app
+    }
+
+    // SleepyNavHost.kt:286-298 onSaved 续: 今日优先开时首页 tab 是今日页,
+    // 保存课程成功后应切回它(不是停在打开编辑页之前的那个 tab)。
+    #[test]
+    fn saving_course_switches_to_today_tab_when_today_first() {
+        let mut app = new_course_app("today");
+        assert_eq!(
+            app.host.session().selected(),
+            Tab::Today,
+            "今日优先冷启动即今日页"
+        );
+        app.host.session_mut().select(Tab::Manage);
+        app.open_course_edit(None, None);
+        app.course_editor.as_mut().unwrap().course_name = "物理".to_owned();
+        app.handle_course_edit_action(sleepy_app::render::edit_paint::CourseEditAction::Save);
+        assert!(app.course_editor.is_none(), "新建课无冲突应直接收会话");
+        assert_eq!(
+            app.host.session().selected(),
+            Tab::Today,
+            "保存成功应切回首页 tab(今日优先 → 今日页)"
+        );
+    }
+
+    // 同上, 今日优先关时首页 tab 是课表页。
+    #[test]
+    fn saving_course_switches_to_schedule_tab_when_not_today_first() {
+        let mut app = new_course_app("cards");
+        assert_eq!(app.host.session().selected(), Tab::Schedule);
+        app.host.session_mut().select(Tab::Mine);
+        app.open_course_edit(None, None);
+        app.course_editor.as_mut().unwrap().course_name = "化学".to_owned();
+        app.handle_course_edit_action(sleepy_app::render::edit_paint::CourseEditAction::Save);
+        assert!(app.course_editor.is_none());
+        assert_eq!(
+            app.host.session().selected(),
+            Tab::Schedule,
+            "保存成功应切回首页 tab(非今日优先 → 课表页)"
+        );
+    }
+
+    // onBack 不触发 setCurrentTab(homeTab); 只有 onSaved(saved=true)才切。
+    #[test]
+    fn pressing_back_in_course_editor_does_not_switch_tab() {
+        let mut app = new_course_app("today");
+        app.host.session_mut().select(Tab::Manage);
+        app.open_course_edit(None, None);
+        app.handle_course_edit_action(sleepy_app::render::edit_paint::CourseEditAction::Back);
+        assert_eq!(
+            app.host.session().selected(),
+            Tab::Manage,
+            "按返回不应切标签"
+        );
     }
 
     #[test]
