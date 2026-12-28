@@ -81,8 +81,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::holiday_fetch_pipeline::ThreadFetchSpawner;
-    use crate::host::holiday_network::HolidayHttpError;
+    use crate::host::holiday_fetch_pipeline::FetchSpawner;
+    use crate::host::holiday_network::{fetch_entries, FetchFailed, HolidayHttpError};
     use sleepy_core::holiday_reminder_policy::Category;
     use sleepy_core::prefs::holiday::{HolidayEntry, HolidayTransferEntry};
     use sleepy_core::prefs::store::JsonFilePrefs;
@@ -97,8 +97,26 @@ mod tests {
         }
     }
 
-    fn pipeline() -> HolidayFetchPipeline<AlwaysFailHttp, ThreadFetchSpawner> {
-        HolidayFetchPipeline::new(AlwaysFailHttp, ThreadFetchSpawner)
+    /// 同步内联执行器(对位 `holiday_fetch_pipeline` 测试同款约定): 不新
+    /// 开线程, `spawn` 调用内直接跑完并回调, 保证单测对"下一次调用落槽"
+    /// 的时序断言确定性, 不依赖真实线程调度。
+    #[derive(Clone, Copy, Default)]
+    struct ImmediateSpawner;
+
+    impl<H: HolidayHttp> FetchSpawner<H> for ImmediateSpawner {
+        fn spawn(
+            &self,
+            http: H,
+            year: i32,
+            on_done: Box<dyn FnOnce(Result<Vec<HolidayEntry>, FetchFailed>) + Send>,
+        ) {
+            let result = fetch_entries(year, &http);
+            on_done(result);
+        }
+    }
+
+    fn pipeline() -> HolidayFetchPipeline<AlwaysFailHttp, ImmediateSpawner> {
+        HolidayFetchPipeline::new(AlwaysFailHttp, ImmediateSpawner)
     }
 
     fn prefs() -> AppPrefs<JsonFilePrefs> {
@@ -113,8 +131,12 @@ mod tests {
         prefs.set_holiday_reminder_ordinary_weekend_enabled(true);
     }
 
-    /// 无数据(年份既无缓存也未完成首次拉取): available=false → DataUnavailable
-    /// 放行, 对位 Android dataAvailable=false 分支 (:37-39)。
+    /// 无数据(年份既无缓存且首次拉取已失败): available=false →
+    /// DataUnavailable 放行, 对位 Android dataAvailable=false 分支
+    /// (:37-39)。首次调用只发起后台拉取(`ImmediateSpawner` 同步跑完但
+    /// 结果经通道回投, 要等下一次调用的 `drain_results` 才落槽失败态,
+    /// 对位 `get_year_data_fetch_failure_without_cache_is_unavailable` 的
+    /// 两次调用约定), 故丢弃首次结果, 断言第二次调用。
     #[test]
     fn no_data_yet_allows_reminder_as_unavailable() {
         let mut pipeline = pipeline();
@@ -122,14 +144,17 @@ mod tests {
         enable_rules(&mut prefs);
         let date = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
 
+        let _ = decide_for_date(&mut pipeline, &mut prefs, date, 1);
         let result = decide_for_date(&mut pipeline, &mut prefs, date, 1);
 
         assert_eq!(result.category, Category::DataUnavailable);
         assert!(result.allow_reminder);
     }
 
-    /// 有数据: 命中法定节假日且当天无调休映射 → PublicHoliday 分类且拦截
+    /// 有数据: 命中法定节假日且当天无调休映射 → PublicHoliday 分类
     /// (与纯核 classify 优先级一致)。磁盘缓存先行写入, 规避依赖后台线程时序。
+    /// 法定节假日提醒开关关闭(用户不想在节假日仍被提醒) → 拦截, 对位
+    /// Android `publicHolidayReminder=false` 分支 (:44)。
     #[test]
     fn has_data_classifies_public_holiday_and_blocks() {
         let year = 2026;
@@ -141,6 +166,7 @@ mod tests {
         }];
         let mut prefs = prefs();
         enable_rules(&mut prefs);
+        prefs.set_holiday_reminder_public_holiday_enabled(false);
         crate::host::holiday_cache::write_disk_cache(&mut prefs, year, &entries);
         let mut pipeline = pipeline();
 
@@ -151,7 +177,8 @@ mod tests {
     }
 
     /// 调休上班日(补班): 命中 transfer_workday 集合 → MakeupWorkday 分类
-    /// 且拦截 (:60-61 补班日优先级最高)。
+    /// (:60-61 补班日优先级最高)。补班日提醒开关关闭 → 拦截, 对位 Android
+    /// `makeupWorkdayReminder=false` 分支 (:46)。
     #[test]
     fn transfer_workday_classifies_makeup_workday() {
         let year = 2026;
@@ -164,6 +191,7 @@ mod tests {
         }];
         let mut prefs = prefs();
         enable_rules(&mut prefs);
+        prefs.set_holiday_reminder_makeup_workday_enabled(false);
         crate::host::holiday_cache::write_disk_cache(&mut prefs, year, &entries);
         prefs.set_holiday_transfers(
             1,
@@ -182,7 +210,9 @@ mod tests {
     }
 
     /// 跨年: 1 月 1 日(节假日年份=次年)只取该年度数据, 不把上一年 12 月的
-    /// 公共节假日集合带进来; 验证只读该年并且不额外跨年合并。
+    /// 公共节假日集合带进来; 验证只读该年并且不额外跨年合并。法定节假日
+    /// 提醒开关关闭 → 拦截, 与 `has_data_classifies_public_holiday_and_blocks`
+    /// 同一分支, 这里附带验证跨年取数口径。
     #[test]
     fn year_boundary_uses_only_target_year_entries() {
         let prev_year = 2025;
@@ -191,6 +221,7 @@ mod tests {
         let dec31_prev = NaiveDate::from_ymd_opt(prev_year, 12, 31).unwrap();
         let mut prefs = prefs();
         enable_rules(&mut prefs);
+        prefs.set_holiday_reminder_public_holiday_enabled(false);
         crate::host::holiday_cache::write_disk_cache(
             &mut prefs,
             prev_year,
