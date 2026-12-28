@@ -1364,6 +1364,61 @@ fn reminder_date_rules_card(
     advanced_clicked
 }
 
+/// 每日提醒卡时间行(ReminderTimeRow, ReminderScreen.kt:1347-1365, 经典分支
+/// :1358-1374; glasmio 分支 :1349-1357 复用 SettingsListRow, 不在本函数范围内,
+/// 调用点目前只有经典态)。安卓是 `Row` + `Arrangement.spacedBy(controlGap)`:
+/// 左侧标签 `weight(1f)` 占满剩余宽度, 右侧时间定宽贴右; 整行
+/// `noRippleGlassClickable` 可点, 上下各留 12dp, 没有填充底色、没有描边、
+/// 没有悬停底色——与旧的 `time_picker::paint_time_field`(填充输入框样式,
+/// `TimePickerField`:519-614, 安卓侧用在新建/编辑场景, 不是这里)不同。
+/// 标签 `BodyMedium`/`on_surface`, 时间 `BodyLarge` 中等字重/`primary` 色,
+/// 两者水平间距 `CONTROL_GAP_DP`、垂直居中。`value` 是数据面原始时间文本,
+/// 不经 `resolve_string`; `label` 是资源键。返回本帧是否被点击, 供调用点
+/// 把"是否打开弹窗"这件事独立决定(弹窗绘制已抽到
+/// `time_picker_field::time_dialog_for_field`, 字段本体与弹窗开合解耦)。
+fn reminder_time_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    value: &str,
+    label: &str,
+) -> bool {
+    let width = ui.available_width();
+    let label_format = text_format(TypeToken::BodyMedium);
+    let mut time_format = text_format(TypeToken::BodyLarge);
+    time_format.font_id.family = crate::theme::fonts::medium_family();
+
+    let label_text = crate::render::strings::resolve_string(label);
+    let label_galley =
+        ui.painter()
+            .layout_no_wrap(label_text, label_format.font_id.clone(), scheme.on_surface);
+    let time_galley = ui.painter().layout_no_wrap(
+        value.to_string(),
+        time_format.font_id.clone(),
+        scheme.primary,
+    );
+
+    let content_h = label_galley.size().y.max(time_galley.size().y);
+    let row_h = content_h + 24.0; // 上 12 + 下 12 (ReminderTimeRow padding(vertical = 12.dp))
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::click());
+
+    let painter = ui.painter();
+    painter.galley(
+        egui::pos2(rect.left(), rect.center().y - label_galley.size().y / 2.0),
+        label_galley,
+        scheme.on_surface,
+    );
+    painter.galley(
+        egui::pos2(
+            rect.right() - time_galley.size().x,
+            rect.center().y - time_galley.size().y / 2.0,
+        ),
+        time_galley,
+        scheme.primary,
+    );
+
+    response.clicked()
+}
+
 /// ReminderScreen.kt 1003–1084。总开关(Icons.Outlined.AccessTime)决定下方内容;
 /// 子开关各自门控自己的时间行, 不受对方影响(:1035-1072 today/tomorrow 并列独立)。
 fn reminder_daily_card(
@@ -1450,25 +1505,38 @@ fn reminder_daily_card(
                         ui.add_space(8.0);
                     }
                     "reminder_daily_today_time" => {
-                        crate::render::time_picker_field::time_field_with_dialog(
+                        let id = egui::Id::unique("reminder_daily_today_time");
+                        let clicked = reminder_time_row(
                             ui,
                             scheme,
-                            egui::Id::unique("reminder_daily_today_time"),
+                            &choices.today_time,
+                            "reminder_daily_time_label",
+                        );
+                        crate::render::time_picker_field::time_dialog_for_field(
+                            ui,
+                            scheme,
+                            id,
                             &mut choices.today_time,
-                            &crate::render::strings::resolve_string("reminder_daily_today_time"),
-                            ui.available_width(),
-                            false,
+                            clicked,
                         );
                         ui.add_space(4.0);
                     }
                     "reminder_daily_today_preview" => {
-                        styled_label(
-                            ui,
-                            today_preview,
-                            TypeToken::BodySmall,
-                            scheme.on_surface_variant,
-                        );
-                        ui.add_space(8.0);
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin {
+                                left: 4,
+                                right: 4,
+                                top: 4,
+                                bottom: 8,
+                            })
+                            .show(ui, |ui| {
+                                styled_label(
+                                    ui,
+                                    today_preview,
+                                    TypeToken::BodySmall,
+                                    scheme.on_surface_variant,
+                                );
+                            });
                     }
                     "reminder_tomorrow_toggle" => {
                         reminder_sub_divider(ui, scheme, style);
@@ -1484,24 +1552,38 @@ fn reminder_daily_card(
                         ui.add_space(8.0);
                     }
                     "reminder_tomorrow_time" => {
-                        crate::render::time_picker_field::time_field_with_dialog(
+                        let id = egui::Id::unique("reminder_daily_tomorrow_time");
+                        let clicked = reminder_time_row(
                             ui,
                             scheme,
-                            egui::Id::unique("reminder_daily_tomorrow_time"),
+                            &choices.tomorrow_time,
+                            "reminder_tomorrow_time_label",
+                        );
+                        crate::render::time_picker_field::time_dialog_for_field(
+                            ui,
+                            scheme,
+                            id,
                             &mut choices.tomorrow_time,
-                            &crate::render::strings::resolve_string("reminder_tomorrow_time"),
-                            ui.available_width(),
-                            false,
+                            clicked,
                         );
                         ui.add_space(4.0);
                     }
                     "reminder_tomorrow_preview" => {
-                        styled_label(
-                            ui,
-                            tomorrow_preview,
-                            TypeToken::BodySmall,
-                            scheme.on_surface_variant,
-                        );
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin {
+                                left: 4,
+                                right: 4,
+                                top: 4,
+                                bottom: 8,
+                            })
+                            .show(ui, |ui| {
+                                styled_label(
+                                    ui,
+                                    tomorrow_preview,
+                                    TypeToken::BodySmall,
+                                    scheme.on_surface_variant,
+                                );
+                            });
                     }
                     _ => {}
                 }

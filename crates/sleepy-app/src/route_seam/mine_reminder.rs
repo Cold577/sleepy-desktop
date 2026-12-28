@@ -762,7 +762,7 @@ mod tests {
     // 每日提醒: 时间选择器点开, 表盘选时, 确认后新时间落入对应偏好。
     #[test]
     fn daily_time_picker_confirm_writes_selected_time() {
-        use sleepy_app::render::time_picker::{DIAL_DIAMETER_DP, HANDLE_RADIUS_DP};
+        use sleepy_app::render::time_picker::DIAL_DIAMETER_DP;
         let mut app = reminder_app();
         app.repo.prefs_mut().set_reminder_enabled(true);
         app.repo.prefs_mut().set_daily_reminder_enabled(true);
@@ -774,8 +774,9 @@ mod tests {
             |app: &mut ShellApp, input| paint_reminder_page(app, &ctx, &scheme, style, input);
 
         let frame = draw(&mut app, base_input());
-        let field_label = text_pos(&frame.shapes, &resolve_string("reminder_daily_time_label"));
-        let opened = draw(&mut app, click_at(field_label));
+        // 点时间行(reminder_time_row 整行可点, 不再是填充输入框)。
+        let time_row_label = text_pos(&frame.shapes, &resolve_string("reminder_daily_time_label"));
+        let opened = draw(&mut app, click_at(time_row_label));
         assert!(has_text(&opened, &resolve_string("select_time")));
 
         let dial_center = opened
@@ -792,16 +793,52 @@ mod tests {
             })
             .expect("表盘圆底色");
         // hour=10, outer 圈(时), 复用 handle_pos 同一套角度公式(:529 测试已验证)。
+        // 半径写死 101(= HANDLE_RADIUS_DP 当前取值), 不再引用该常量, 因为它马上
+        // 会被删掉(任务说明): 这里只需要一个落在外圈上的点击位置。
         let angle = (10.0 / 12.0) * std::f32::consts::TAU;
         let tap = egui::pos2(
-            dial_center.x + HANDLE_RADIUS_DP * angle.sin(),
-            dial_center.y - HANDLE_RADIUS_DP * angle.cos(),
+            dial_center.x + 101.0 * angle.sin(),
+            dial_center.y - 101.0 * angle.cos(),
         );
         let ticked = draw(&mut app, click_at(tap));
         let ok_pos = text_pos(&ticked.shapes, &resolve_string("ok"));
         draw(&mut app, click_at(ok_pos));
         assert_eq!(app.repo.prefs().get_daily_reminder_time(), "10:00");
         assert_eq!(app.repo.prefs().get_tomorrow_reminder_time(), "22:00");
+    }
+
+    // 每日提醒: 时间行右侧的时间文字是 primary 色, 且卡片里不再有
+    // surface_container_highest 底色的填充输入框矩形(旧 paint_time_field 画法)。
+    #[test]
+    fn daily_time_row_paints_primary_time_with_no_filled_field() {
+        let mut app = reminder_app();
+        app.repo.prefs_mut().set_reminder_enabled(true);
+        app.repo.prefs_mut().set_daily_reminder_enabled(true);
+        let ctx = new_ctx();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let frame = paint_reminder_page(&mut app, &ctx, &scheme, style, base_input());
+
+        let today_time = app.repo.prefs().get_daily_reminder_time();
+        let today_time_color = frame
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.job.text == today_time => {
+                    t.galley.job.sections.first().map(|s| s.format.color)
+                }
+                _ => None,
+            })
+            .expect("今日时间文字应上屏");
+        assert_eq!(today_time_color, scheme.primary, "时间文字应为 primary 色");
+
+        assert!(
+            !frame.shapes.iter().any(|shape| matches!(
+                &shape.shape,
+                egui::Shape::Rect(r) if r.fill == scheme.surface_container_highest
+            )),
+            "每日提醒卡不应再有填充输入框矩形"
+        );
     }
 
     // 上课免打扰: 总开关开时出现, 点击直接写真实设置(桌面无系统勿扰授权页,
