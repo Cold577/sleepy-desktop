@@ -435,6 +435,16 @@ mod tests {
     /// 响应页(南开 b356e2349 同族骨架夹具, 夹具头注记标明数值来源及
     /// 合成说明), 一路走到 `capture_bridge` 解析落地, 断言具体课程的
     /// 名称、星期(day, 1=周一)、节次(start/end_node)、周次(week)。
+    ///
+    /// 核实 PR 104 疑点(总台账 jw-wisedu-seu 第 3 条): 安卓
+    /// `JwClassicEamsParser.kt:83-96`(`generateCourseList`)对同一块
+    /// `TaskActivity` 先 `mergeConsecutiveNodes` 合并连堂节次, 再对
+    /// `task.weeks`(`bitmapToWeeks`, :250-252, 位图逐位展开, 不合段)
+    /// 逐周 `for` 循环各自 `out += JwCourse(...)`, 单周一条; 代码里未见
+    /// 任何按周合并/去重步骤(`JwImportActivity.kt` 入库段同样逐条
+    /// `CourseEntity` 插入, 未见合并), 高等代数 B 第 1-10 周样本在安卓
+    /// 侧最终是 10 行, 不是合并成一行——与下方 `gdds.len() == 10` 一致,
+    /// 桌面解析/预览/入库三阶段均未发现合并逻辑, 本条结论: 一致, 无需改。
     #[test]
     fn classic_eams_production_entry_reaches_parsed_course_fields() {
         let fixture_html = std::fs::read_to_string(format!(
