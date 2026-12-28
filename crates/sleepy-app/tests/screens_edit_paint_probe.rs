@@ -14,6 +14,7 @@ use sleepy_app::screens::edit::course_occurrence::CourseOccurrence;
 use sleepy_app::screens::edit::occurrence_editor::OccurrenceEditor;
 use sleepy_app::theme::fonts::install_fonts;
 use sleepy_app::theme::palette::light_scheme;
+use sleepy_app::theme::type_scale::{text_format, TypeToken};
 use sleepy_core::model::{Course, TimeTable};
 use sleepy_core::time_table::DEFAULT_TIME_JSON;
 
@@ -1084,5 +1085,142 @@ fn color_dot_row_height_bounded_and_next_control_follows_closely() {
     assert!(
         (0.0..80.0).contains(&gap),
         "颜色点行后应紧跟下一个控件(添加时段), 间距应是卡片内边距量级而非占满剩余高度: gap={gap}"
+    );
+}
+
+// ---- 折叠箭头旋转(render/edit_paint.rs: AccordionChevron :74-90 展开 0→180
+// 度) 与两行摘要限行(MeetingBlockSummary :1679-1760 maxLines=2) ----
+
+/// 取 y 最靠上的图标网格的顶点坐标(卡头箭头永远是卡里最先画的网格; 收起态
+/// 只有它一个, 展开态还有非常规选项栏的箭头, 但那个 y 更靠下不影响取最小值)。
+fn topmost_mesh_vertices(out: &egui::FullOutput) -> Vec<egui::Pos2> {
+    out.shapes
+        .iter()
+        .filter_map(|cl| match &cl.shape {
+            Shape::Mesh(mesh) => {
+                let y = mesh.calc_bounds().center().y;
+                let verts: Vec<egui::Pos2> = mesh.vertices.iter().map(|v| v.pos).collect();
+                Some((y, verts))
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
+        .map(|(_, verts)| verts)
+        .expect("应至少画出一个图标网格(卡头折叠箭头)")
+}
+
+#[test]
+fn block_chevron_rotates_between_collapsed_and_expanded() {
+    let scheme = light_scheme();
+
+    let c1 = ctx();
+    c1.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut collapsed = CourseEditor::new(None, None, None, 12);
+    collapsed.blocks[0].expanded = false;
+    let mut out_collapsed = c1.run_ui(base_input(), |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                show_course_editor(
+                    ui,
+                    &scheme,
+                    &mut collapsed,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    16,
+                    false,
+                );
+            });
+    });
+    out_collapsed.textures_delta.clear();
+    let collapsed_vertices = topmost_mesh_vertices(&out_collapsed);
+
+    let c2 = ctx();
+    c2.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut expanded = CourseEditor::new(None, None, None, 12);
+    expanded.blocks[0].expanded = true;
+    let mut out_expanded = c2.run_ui(base_input(), |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                show_course_editor(
+                    ui,
+                    &scheme,
+                    &mut expanded,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    16,
+                    false,
+                );
+            });
+    });
+    out_expanded.textures_delta.clear();
+    let expanded_vertices = topmost_mesh_vertices(&out_expanded);
+
+    assert_eq!(
+        collapsed_vertices.len(),
+        expanded_vertices.len(),
+        "同一个图标顶点数应一致, 只是转了角度"
+    );
+    let any_moved = collapsed_vertices
+        .iter()
+        .zip(expanded_vertices.iter())
+        .any(|(a, b)| (a.x - b.x).abs() > 0.5 || (a.y - b.y).abs() > 0.5);
+    assert!(
+        any_moved,
+        "展开态箭头应旋转 180 度, 顶点坐标应与收起态不同: {collapsed_vertices:?} vs {expanded_vertices:?}"
+    );
+}
+
+#[test]
+fn detail_summary_stays_within_two_lines_with_long_teacher_and_room() {
+    let scheme = light_scheme();
+    let c = ctx();
+    let mut ed = CourseEditor::new(None, None, None, 12);
+    ed.blocks[0].teacher = "一位教龄很长名字也很长的老师名字测试用例超长字符串".to_string();
+    ed.blocks[0].room = "一栋很远教学楼里编号很长的教室房间号测试用例超长字符串".to_string();
+    let mut out = c.run_ui(base_input(), |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                show_course_editor(
+                    ui,
+                    &scheme,
+                    &mut ed,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    16,
+                    false,
+                );
+            });
+    });
+    out.textures_delta.clear();
+    // 详情摘要(bodySmall)那一段: LabelSmall(日历摘要) 和 TitleSmall(标题)
+    // 都明显矮一截, 用行高判定详情摘要的 galley 不会错。
+    let detail_rows: Vec<usize> = out
+        .shapes
+        .iter()
+        .filter_map(|cl| match &cl.shape {
+            Shape::Text(t)
+                if t.galley.job.sections.first().is_some_and(|s| {
+                    (s.format.font_id.size - text_format(TypeToken::BodySmall).font_id.size).abs()
+                        < 0.01
+                }) =>
+            {
+                Some(t.galley.rows.len())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!detail_rows.is_empty(), "应找到详情摘要(bodySmall)那段文字");
+    assert!(
+        detail_rows.iter().all(|&rows| rows <= 2),
+        "老师和地点都很长时, 详情摘要不应超过两行: {detail_rows:?}"
     );
 }

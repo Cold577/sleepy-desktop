@@ -393,18 +393,22 @@ pub fn show_course_editor(
                             ui.set_width(title_width);
                             styled_label(ui, &title, TypeToken::TitleSmall, scheme.on_surface);
                             ui.add_space(3.0);
-                            styled_label(
+                            styled_label_wrapped(
                                 ui,
                                 &calendar_summary,
                                 TypeToken::LabelSmall,
                                 scheme.on_surface_variant,
+                                title_width,
+                                2,
                             );
                             ui.add_space(3.0);
-                            styled_label(
+                            styled_label_wrapped(
                                 ui,
                                 &detail_summary,
                                 TypeToken::BodySmall,
                                 scheme.on_surface_variant,
+                                title_width,
+                                2,
                             );
                         },
                     );
@@ -426,17 +430,32 @@ pub fn show_course_editor(
                             remove_clicked = true;
                         }
                     }
-                    let chevron_icon: &crate::render::icons::Icon = if glass {
-                        if block.expanded {
+                    if glass {
+                        let chevron_icon = if block.expanded {
                             &crate::render::icons::KEYBOARD_ARROW_UP_ROUNDED
                         } else {
                             &crate::render::icons::KEYBOARD_ARROW_DOWN_ROUNDED
+                        };
+                        if icon_tap_button(ui, chevron_icon, scheme.on_surface_variant).clicked() {
+                            toggle_clicked = true;
                         }
                     } else {
-                        &crate::render::icons::EXPAND_MORE_OUTLINED
-                    };
-                    if icon_tap_button(ui, chevron_icon, scheme.on_surface_variant).clicked() {
-                        toggle_clicked = true;
+                        // AccordionChevron(:74-90): 展开 0→180 度带动画, 经典主题
+                        // 靠旋转而不是换图标表示状态。
+                        let progress = ui.ctx().animate_bool(
+                            ui.scope_id().with(("block_chevron", id)),
+                            block.expanded,
+                        );
+                        if rotating_icon_tap_button(
+                            ui,
+                            &crate::render::icons::EXPAND_MORE_OUTLINED,
+                            scheme.on_surface_variant,
+                            progress,
+                        )
+                        .clicked()
+                        {
+                            toggle_clicked = true;
+                        }
                     }
                 });
                 if toggle_clicked {
@@ -537,15 +556,6 @@ pub fn show_course_editor(
                                 scheme.on_surface_variant,
                             );
                         });
-                        let chevron_icon: &crate::render::icons::Icon = if glass {
-                            if block.irregular_options_expanded {
-                                &crate::render::icons::KEYBOARD_ARROW_UP_ROUNDED
-                            } else {
-                                &crate::render::icons::KEYBOARD_ARROW_DOWN_ROUNDED
-                            }
-                        } else {
-                            &crate::render::icons::EXPAND_MORE_OUTLINED
-                        };
                         let (icon_rect, _) =
                             ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::hover());
                         if ui.is_rect_visible(icon_rect) {
@@ -553,12 +563,32 @@ pub fn show_course_editor(
                                 icon_rect.center(),
                                 egui::vec2(24.0, 24.0),
                             );
-                            crate::render::icons::paint_icon(
-                                ui.painter(),
-                                chevron_icon,
-                                painted_rect,
-                                scheme.on_surface_variant,
-                            );
+                            if glass {
+                                let chevron_icon = if block.irregular_options_expanded {
+                                    &crate::render::icons::KEYBOARD_ARROW_UP_ROUNDED
+                                } else {
+                                    &crate::render::icons::KEYBOARD_ARROW_DOWN_ROUNDED
+                                };
+                                crate::render::icons::paint_icon(
+                                    ui.painter(),
+                                    chevron_icon,
+                                    painted_rect,
+                                    scheme.on_surface_variant,
+                                );
+                            } else {
+                                // AccordionChevron(:74-90): 展开 0→180 度带动画。
+                                let progress = ui.ctx().animate_bool(
+                                    ui.scope_id().with(("irregular_chevron", id)),
+                                    block.irregular_options_expanded,
+                                );
+                                paint_rotating_icon(
+                                    ui.painter(),
+                                    &crate::render::icons::EXPAND_MORE_OUTLINED,
+                                    painted_rect,
+                                    scheme.on_surface_variant,
+                                    progress,
+                                );
+                            }
                         }
                     });
                     let irregular_header_hit = ui.interact(
@@ -1377,6 +1407,26 @@ fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32)
     ui.add(egui::Label::new(job));
 }
 
+/// 两行摘要各自独立限行(MeetingBlockSummary :1679-1760 `maxLines = 2`、
+/// `TextOverflow.Ellipsis`): 按可用宽度换行, 超过 `max_rows` 行用省略号
+/// 收尾(`Galley::elided`), 不是字符截断。
+fn styled_label_wrapped(
+    ui: &mut egui::Ui,
+    text: &str,
+    token: TypeToken,
+    color: Color32,
+    max_width: f32,
+    max_rows: usize,
+) {
+    let mut format = text_format(token);
+    format.color = color;
+    let mut job = egui::text::LayoutJob::single_section(text.to_string(), format);
+    job.wrap.max_width = max_width;
+    job.wrap.max_rows = max_rows;
+    job.wrap.overflow_character = Some('…');
+    ui.add(egui::Label::new(job));
+}
+
 /// 固定行高的横排(替代 `ui.horizontal_centered`): 后者会按
 /// `available_size_before_wrap()` 占满剩余高度, 在竖向滚动区里剩余高度
 /// 视为无穷大, 行会被错误地推到很远的地方。改用显式宽高分配 +
@@ -1410,6 +1460,51 @@ fn icon_tap_button(
     if ui.is_rect_visible(rect) {
         let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(24.0, 24.0));
         crate::render::icons::paint_icon(ui.painter(), icon, icon_rect, tint);
+    }
+    response
+}
+
+/// 旋转绘制图标(AccordionChevron :74-90: `Icons.Outlined.ExpandMore` 展开
+/// 0→180 度, 带动画); `progress`∈[0,1] 对应旋转 0..π, 绕图标矩形中心转。
+/// 复用 render/date_time_pickers.rs::paint_rotated_icon、
+/// render/choice_menu.rs::paint_rotated_icon 同一手法(两处都是模块私有,
+/// 不跨模块导出, 这里按同手法另起一份, 支持任意角度而非只有 0/180)。
+fn paint_rotating_icon(
+    painter: &egui::Painter,
+    icon: &crate::render::icons::Icon,
+    rect: egui::Rect,
+    tint: Color32,
+    progress: f32,
+) {
+    let rotation = progress * std::f32::consts::PI;
+    if rotation == 0.0 {
+        crate::render::icons::paint_icon(painter, icon, rect, tint);
+        return;
+    }
+    let mut mesh = crate::render::icons::icon_mesh(icon, rect, tint);
+    let center = rect.center();
+    let cos = rotation.cos();
+    let sin = rotation.sin();
+    for vertex in &mut mesh.vertices {
+        let v = vertex.pos - center;
+        vertex.pos = center + egui::vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// 48x48 点击区的旋转图标按钮(折叠箭头专用): 经典主题按 `rotation_progress`
+/// (通常取 `ctx.animate_bool` 的插值)把箭头绕中心转 0..180 度表示展开态;
+/// 玻璃主题走上下箭头换图标不旋转, 调用方传 0.0 即可。
+fn rotating_icon_tap_button(
+    ui: &mut Ui,
+    icon: &crate::render::icons::Icon,
+    tint: Color32,
+    rotation_progress: f32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(24.0, 24.0));
+        paint_rotating_icon(ui.painter(), icon, icon_rect, tint, rotation_progress);
     }
     response
 }
