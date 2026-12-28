@@ -22,6 +22,7 @@ pub mod cnu;
 pub mod common;
 pub mod cppu;
 pub mod cqu;
+pub mod cqu_capture;
 pub mod ctgu;
 pub mod cumtb;
 pub mod declared_jz;

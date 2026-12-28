@@ -14,8 +14,8 @@
 //! (新青果 NTSS, 逐周按页面 `#zc` 下拉动态取周并行请求, 非固定 1..22 周)、
 //! `parsers::seu_capture::FETCH_JS`(东南大学, WISEDU_FETCH_JS 两处替换,
 //! 单独走下方 `CaptureRoute::Seu` 分支, 不在本表里)。
-//! 其余协议分支(nuit/kust/yethan/cqu/whut/boya_pp/qz_app/bjtu/eams5/
-//! zf_new 等)桌面尚无脚本模板。sg_asset 分支安卓侧另依赖候选适配器/
+//! 其余协议分支(nuit/kust/yethan/fdu/fstvc/gdbh/whut/boya_pp/qz_app/
+//! bjtu/zf_new 等)桌面尚无脚本模板。sg_asset 分支安卓侧另依赖候选适配器/
 //! 已选适配器/文档是否已用过三项会话态(jw_capture_router.rs 模块头已记
 //! 的已知缺口, 拾光适配器的
 //! 二次选择与刷新提示不在本批), 同样不得编造脚本。以上分支一律按安卓
@@ -27,6 +27,11 @@
 //! 这一支, 本批(jw-treewise-5)补齐其余五校(jmu/nwpu/cumtb/ahnu/hfu)的
 //! 替换结果, 六个类型均由 `parsers::shuwei_new::script_for` 统一返回
 //! 对应脚本常量, 命中 `TreewiseJson` 时不再落回 Frame。
+//!
+//! `CaptureRoute::Cqu`(重庆大学 my.cqu.edu.cn 门户)单类型固定脚本, 脚本
+//! 来自 `parsers::cqu_capture::script_for`, 为总台账第五批 H
+//! (jw-scripts-h)落地, 命中时不再落回 Frame。fdu/Paged(fstvc/gdbh)留在
+//! 本批后续提交补齐。
 
 use sleepy_jw::jw_capture_router::CaptureRoute;
 
@@ -100,6 +105,20 @@ pub fn dispatch_capture(
     // `parsers::buaa_capture::script_for`, 不改表本身的形状假设。
     if decision.route == sleepy_jw::jw_capture_router::CaptureRoute::Buaa {
         return match sleepy_jw::parsers::buaa_capture::script_for(school_type) {
+            Some(js) => CaptureDispatch::Script {
+                js,
+                timeout_ms: decision.timeout_ms,
+            },
+            None => CaptureDispatch::Frame,
+        };
+    }
+    // cqu(重庆大学 my.cqu.edu.cn 门户): 单类型固定脚本, 令牌只在页面
+    // 脚本内从 localStorage 读取, 桌面侧不接触、不记录(见
+    // parsers::cqu_capture 模块头)。脚本常量不在 script_template_for_route
+    // 的表里, 本批(总台账第五批 H)补 cqu 的单独分派, 来自
+    // `parsers::cqu_capture::script_for`。
+    if decision.route == sleepy_jw::jw_capture_router::CaptureRoute::Cqu {
+        return match sleepy_jw::parsers::cqu_capture::script_for(school_type) {
             Some(js) => CaptureDispatch::Script {
                 js,
                 timeout_ms: decision.timeout_ms,
@@ -192,12 +211,24 @@ mod tests {
     #[test]
     fn protocols_without_desktop_script_fall_back_to_frame() {
         for ty in [
-            "fstvc", "sustech", "ustc", "fdu", "sues", "nuit", "kust", "yethan", "cqu", "whut",
+            "fstvc", "sustech", "ustc", "fdu", "sues", "nuit", "kust", "yethan", "whut",
             "boya_pp", "qz_app", "bjtu",
         ] {
             let d = dispatch_capture(Some(ty), "https://x.example", false, "");
             assert_eq!(d, CaptureDispatch::Frame, "type={ty}");
         }
+    }
+
+    #[test]
+    fn cqu_dispatches_script() {
+        let d = dispatch_capture(Some("cqu"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::cqu_capture::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
     }
 
     #[test]
