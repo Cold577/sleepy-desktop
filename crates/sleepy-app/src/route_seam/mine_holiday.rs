@@ -7,7 +7,8 @@
 //! 调休说明卡/映射卡/日期管理组/维护组(`:352-877`)属同一 `G10-057`
 //! 但分属 G10-060 起的后续条目, 本批(4/D)不实现, 留白不画(不做比安卓多
 //! 的行为), 待后续批次按台账顺序补齐——映射卡已于 E 批接入, 日期管理组
-//! 已于 F 批(plan_HOLIDAY_DATA.md)接入, 维护组仍留白待 G 批。
+//! 已于 F 批(plan_HOLIDAY_DATA.md)接入, 维护组已于 G 批接入, 编辑弹窗(H)与
+//! 两个占位路由入口的收敛接线(I)仍留白待后续批次。
 //!
 //! parity100 批次 D(plan_HOLIDAY_DATA.md): 数据源卡与年份翻页卡改接
 //! `ShellApp::holiday_pipeline`(`host::holiday_fetch_pipeline::
@@ -27,12 +28,17 @@ use crate::ShellApp;
 use sleepy_app::render::strings::resolve_string_locale;
 use sleepy_app::screens::mine::settings::holiday::active_table_name;
 use sleepy_app::screens::mine::settings::holiday::{
-    build_transfer_card, compute_workday_dates, data_source_action, data_source_line,
-    holiday_data_source_ui_state, transfer_group_key, year_next_enabled, year_prev_enabled,
-    DataSourceLine, DataSourceUiState, ExpansionState, MAX_YEAR, MIN_YEAR,
-    SOURCE_ACTION_TOUCH_TARGET_DP,
+    build_transfer_card, compute_holiday_dates, compute_workday_dates, data_source_action,
+    data_source_line, holiday_data_source_ui_state, maintenance_visible, orphan_entries,
+    restore_range, transfer_group_key, year_next_enabled, year_prev_enabled, DataSourceLine,
+    DataSourceUiState, ExpansionState, MAX_YEAR, MIN_YEAR, SOURCE_ACTION_TOUCH_TARGET_DP,
 };
+use sleepy_app::screens::mine::settings::holiday::{save_range, EditingTarget};
 use sleepy_app::screens::mine::settings::holiday_date_management::paint_date_management_group;
+use sleepy_app::screens::mine::settings::holiday_edit_dialog::{
+    paint_holiday_edit_dialog, DialogAction,
+};
+use sleepy_app::screens::mine::settings::holiday_maintenance::paint_maintenance_group;
 use sleepy_app::screens::mine::settings::holiday_transfer_card::paint_transfer_card;
 use sleepy_app::screens::mine::settings::layout::{group_corner_dp, SettingsStyle, CARD_GAP_DP};
 use sleepy_app::theme::palette::WakeUpColorScheme;
@@ -49,8 +55,8 @@ fn transfer_expansion_id(ui: &egui::Ui, year: i32, active_table_id: Option<i64>)
         .with(("holiday_settings_transfer_expansion", year, active_table_id))
 }
 
-/// 批次F: 日期管理组行点击/新增按钮产出的编辑目标暂存位(H 批接棒消费并清空,
-/// 本批不画弹窗)。
+/// 批次F起: 日期管理组行点击/新增按钮产出的编辑目标暂存位; H 批起由本文件
+/// 接棒每帧调用 `paint_holiday_edit_dialog` 消费并处理 Save/Delete/Cancel。
 fn editing_target_id(ui: &egui::Ui) -> egui::Id {
     ui.scope_id().with("holiday_settings_editing_target")
 }
@@ -343,12 +349,83 @@ pub(crate) fn paint(
         &merged.active,
         &user_range_ids,
     );
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(expansion_id, expansion));
+    let editing_id = editing_target_id(ui);
     if let Some(target) = editing {
-        let id = editing_target_id(ui);
-        ui.ctx().data_mut(|d| d.insert_temp(id, target));
+        // `Option<EditingTarget>` 作为 temp 存值类型(而非裸 `EditingTarget`):
+        // `HolidayRange` 含 `NaiveDate` 无 `Default`, 借 `Option<T>: Default`
+        // (恒 `None`)满足下方 `remove_temp` 的 `Default` 约束, 不新增占位
+        // `Default` 实现。
+        ui.ctx()
+            .data_mut(|d| d.insert_temp::<Option<EditingTarget>>(editing_id, Some(target)));
     }
 
+    // parity100 批次H(plan_HOLIDAY_DATA.md, 台账 G10-064): 编辑/新增弹窗
+    // (:932-1013)——只要暂存位有编辑目标, 每帧绘制弹窗; onSave/onDelete/
+    // onDismiss(:944-955)落地到 `save_range`/`delete_range`/置空暂存位,
+    // 与年份翻页卡/数据源卡同一帧内一并绘制(弹窗以独立 egui::Window 叠加,
+    // 不受本函数内布局顺序影响)。
+    if let Some(stored) = ui
+        .ctx()
+        .data(|d| d.get_temp::<Option<EditingTarget>>(editing_id))
+        .flatten()
+    {
+        let action = paint_holiday_edit_dialog(ui.ctx(), scheme, settings_style, &string, &stored);
+        match action {
+            Some(DialogAction::Save(range)) => {
+                let next = save_range(&overrides, range);
+                app.repo.prefs_mut().set_holiday_ranges(next);
+                ui.ctx()
+                    .data_mut(|d| d.remove_temp::<Option<EditingTarget>>(editing_id));
+            }
+            Some(DialogAction::Delete(range)) => {
+                let next =
+                    sleepy_app::screens::mine::settings::holiday::delete_range(&overrides, &range);
+                app.repo.prefs_mut().set_holiday_ranges(next);
+                ui.ctx()
+                    .data_mut(|d| d.remove_temp::<Option<EditingTarget>>(editing_id));
+            }
+            Some(DialogAction::Cancel) => {
+                ui.ctx()
+                    .data_mut(|d| d.remove_temp::<Option<EditingTarget>>(editing_id));
+            }
+            None => {}
+        }
+    }
+
+    // parity100 批次G(plan_HOLIDAY_DATA.md): 维护组(:466-521)——失效映射
+    // (孤儿)卡 + 已删除段恢复卡, 整组仅在两者至少一个非空时出现 (:473)。
+    // `year_holiday_dates` 对位 android `yearDates`(:461-463, 从本年生效
+    // `PUBLIC_HOLIDAY` 段逐日展开)。清除映射复用批次D已接通的
+    // `update_holiday_transfer`(target_date=None); 恢复复用已就绪的纯函数
+    // `restore_range`(移除该 id 覆盖, 含 REMOVED, 使网络段回归 `merged.active`)。
+    let year_holiday_dates = compute_holiday_dates(&merged.active);
+    let transfers_for_orphan = app.pipeline.transfers().to_vec();
+    let orphans = orphan_entries(&transfers_for_orphan, &year_holiday_dates);
+    if maintenance_visible(!orphans.is_empty(), !merged.removed.is_empty()) {
+        ui.add_space(CARD_GAP_DP);
+        let actions = paint_maintenance_group(
+            ui,
+            scheme,
+            settings_style,
+            &string,
+            &mut expansion,
+            &orphans,
+            &merged.removed,
+        );
+        if let (Some(table_id), Some(source_date)) = (active_table_id, actions.clear_orphan) {
+            // saveTransfer(source, null, "orphan") (:761)。
+            app.repo
+                .prefs_mut()
+                .update_holiday_transfer(table_id, source_date, None, "orphan");
+            app.pipeline.refresh_transfers(app.repo.prefs_mut());
+        }
+        if let Some(range) = actions.restore {
+            let next = restore_range(&overrides, &range);
+            app.repo.prefs_mut().set_holiday_ranges(next);
+        }
+    }
+
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(expansion_id, expansion));
     ui.ctx().data_mut(|d| d.insert_temp(year_id, year));
 }

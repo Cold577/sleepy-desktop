@@ -8,6 +8,8 @@ pub mod display;
 pub mod general;
 pub mod holiday;
 pub mod holiday_date_management;
+pub mod holiday_edit_dialog;
+pub mod holiday_maintenance;
 pub mod holiday_transfer_card;
 pub mod layout;
 pub mod reminder;

@@ -451,3 +451,27 @@ PR 79（`test/golden-nodate`）在 `tests/golden/scenes.json`、`tests/golden/ta
 四个 PR 合入后推送并开出指向 `feat/desktop-port` 的草稿 PR 101，`golden` 作业在运行 [52240385113](https://github.com/lingion/sleepy-desktop/actions/runs/52240385113) 中报告：`total` 216、`failed` 0、`missing` 0、`missing_baseline` 8，8 张缺基线场景为 `component/jw_import_capture_bar_idle` 与 `component/jw_import_capture_bar_capturing` 各自的 `classic_dark`/`classic_light`/`glass_dark`/`glass_light` 四种外观，与 PR 97 新增场景范围完全一致，既有 208 张基线逐一核对均无变化。已用该次运行 `golden-report` 产物里的 `actual/` 对应 8 张新场景图加入 `tests/golden/baselines`（提交 `5b777b9`），`git status` 核实改动仅为新增文件，既有 208 张未被触碰；入库后本地基线总数由 208 张增至 216 张。
 
 教务导入链路现状补充说明（本轮核实，未处理，留待后续批次）：本轮并入的教务导入按钮与抓取条绘制接线（PR 97）、cf_new 新协议分支（PR 92）、超星脚本抓取补证（PR 93）均只证明了对应单元测试与渲染场景层面的行为，没有使用任何真实学校账号验证过一次端到端的教务课表导入；也就是说，教务直连登录与导入链路在真实账号场景下尚未验证，当前只是各段分别通过测试与 CI 验收，不代表已对任意学校可用。
+
+
+### 2026 年 12 月 28 日本轮并入（int/wave18：PR 99、PR 104、PR 105、PR 108、PR 106）
+
+本轮在新建的汇总分支 `int/wave18`（从 `origin/feat/desktop-port` 的 `9c7e47b` 切出，即第十七轮已并入 PR 91/92/97/93 之后）上，先用 `gh pr checks` 逐一核实各草稿 PR 当前的线上结论，再按顺序合并，均为普通合并提交（`--no-ff`），保留原提交。
+
+| 批次 | 来源 PR | 合并提交 | 该 PR 线上运行（核对时点） | 结果 |
+| --- | --- | --- | --- | --- |
+| 节假日设置页接入维护组绘制 | PR 99（`feat/holiday-settings-g`） | `9604a95` | （`gh pr view` 报 CONFLICTING，但本地与汇总分支合并时 Git 自动完成，未产生冲突标记） | 按批次 F/G 均保留的原则合并，`route_seam/mine_holiday.rs` 与 `screens/mine/settings/mod.rs` 均由 Git 自动合并，两批功能均保留 |
+| 教务抓取经典正方协议补证 | PR 104（`feat/jw-classic-eams-proof`） | `d6d3ce1` | 核对时八项通过 | 八项通过，自动合并 `jw_login/host_wiring.rs` 无冲突 |
+| 教务抓取树维新版协议合并 | PR 105（`feat/jw-shuwei-new-merged`） | `7833448` | 核对时八项通过 | 八项通过，自动合并，PR 102 已由本 PR 取代未并入 |
+| 教务登录页底栏版式修复 | PR 108（`fix/jw-capture-bar-layout`） | `98a6151` | 核对时八项通过 | 八项通过，自动合并 |
+| 节假日设置页接入编辑与新增弹窗 | PR 106（`feat/holiday-settings-h`） | `133170d` | 核对时八项通过 | 八项通过，自动合并，与 PR 99 同样涉及 `route_seam/mine_holiday.rs`、`screens/mine/settings/mod.rs`，均由 Git 自动完成合并 |
+
+本轮未并入及原因：
+- PR 100（`fix/jw-login-retry`）：并入时点核对 `gh pr checks`，`fmt-clippy-test (windows-latest)` 仍为 `pending`，未满足八项全过条件，留给下一轮。
+- PR 107（`feat/jw-wisedu-seu`）：并入时点核对 `gh pr checks`，`fmt-clippy-test (ubuntu-latest, ubuntu:22.04)` 为 `fail`、`fmt-clippy-test (windows-latest)` 为 `pending`，未满足八项全过条件，留给下一轮。
+- PR 102：已由 PR 105（`feat/jw-shuwei-new-merged`）取代，未并入。
+
+PR 99 与 PR 106 均改动节假日设置相关组件：`route_seam/mine_holiday.rs`（批次 F 遗留的路由，G/H 各自追加状态流转分支）与 `screens/mine/settings/mod.rs`（模块导出列表）。两处合并时 Git 均未产生冲突标记，自动完成；人工核对两份 diff 后确认 G 新增的维护组绘制分支与 H 新增的编辑/新增弹窗分支互不覆盖对方新增的代码行，均保留在最终文件中。
+
+本轮合入后推送并开出指向 `feat/desktop-port` 的草稿 PR，golden 结果与基线变化、CI 运行编号见下。PR 108 预期让 `jw_import_capture_bar` 相关场景画面按版式修复发生变化，其余既有场景预期零变化。
+
+教务导入链路现状：截至本轮，仍未使用任何真实学校账号验证过一次端到端的教务课表导入；节假日设置页维护组（PR 99）与编辑/新增弹窗（PR 106）尚无法互相跳转衔接的正式入口（批次 I 尚未并入），此项按实际情况照实记录，未做。

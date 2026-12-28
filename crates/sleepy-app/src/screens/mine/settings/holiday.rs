@@ -147,6 +147,23 @@ pub fn compute_workday_dates(active: &[HolidayRange]) -> Vec<NaiveDate> {
     set.into_iter().collect()
 }
 
+/// G 批(:461-466 `yearDates`): 今年生效放假日段(`merged.active` 中
+/// `PUBLIC_HOLIDAY` 类型)逐日展开, 供 `orphan_entries` 判定孤儿映射。
+pub fn compute_holiday_dates(active: &[HolidayRange]) -> Vec<NaiveDate> {
+    let mut set = BTreeSet::new();
+    for segment in active.iter().filter(|s| s.kind == TYPE_PUBLIC_HOLIDAY) {
+        let mut date = segment.start_date;
+        loop {
+            set.insert(date);
+            if date >= segment.end_date {
+                break;
+            }
+            date = date.succ_opt().expect("date overflow");
+        }
+    }
+    set.into_iter().collect()
+}
+
 /// 段逐日展开 (含首尾)。
 fn segment_dates(segment: &HolidayRange) -> Vec<NaiveDate> {
     let mut dates = Vec::new();
