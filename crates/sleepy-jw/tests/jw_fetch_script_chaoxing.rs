@@ -14,7 +14,7 @@ mod support;
 use sleepy_jw::parsers::chaoxing::FETCH_JS;
 
 const ANDROID_JW_WEBVIEW_LOGIN_SCREEN_KT: &str =
-    include_str!("fixtures/android/jw/kotlin/JwWebViewLoginScreen.kt");
+    include_str!("../../../../tests/fixtures/android/jw/kotlin/JwWebViewLoginScreen.kt");
 
 #[test]
 fn chaoxing_fetch_js_matches_android_byte_for_byte() {
