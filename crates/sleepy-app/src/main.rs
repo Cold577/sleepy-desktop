@@ -4628,10 +4628,26 @@ impl ShellApp {
     /// 发生过的页面切换(`close_subpage`/`push_subpage`)再叠加一次、
     /// 多弹一次页面(`consume_jw_login_result` 对 `Closed` 分支的既有
     /// 处理是退回选校页, 本方法据此只对 `Parsed` 放行)。
+    /// 审查条目 9: 原先只判定"栈里完全不含登录页"才收口, 导致外部导入
+    /// (`begin_import_session` 把 `ImportEntry` 压在登录页上面, 不先
+    /// 弹出登录页, 对位 :1438)等流程把别的子页压在登录页上面时——登录
+    /// 页还留在栈里、只是不再是栈顶——这里误判成"登录页仍在使用"而不
+    /// 收口: 真实网页窗口(`host.webview`)原样悬在新页面上方
+    /// (`paint_subpage` 只画栈顶, 不会再调用 `sync_webview_visibility`
+    /// 把它藏起来), 旧抓取也继续经每帧的 `host.pump()` 推进, 一旦解析
+    /// 出 `Parsed` 就会被下面"终态收口"那段代码整体消费, 把新导入流程
+    /// 正在使用的 `import_preview`/`import_parsed` 等字段意外清空/覆盖
+    /// (`consume_jw_login_result`/`ingest_jw_login_parsed`)。改成按
+    /// "登录页是否正是当前栈顶"判断(对位安卓离开登录组合即释放视图,
+    /// JwWebViewLoginScreen.kt:977-982/JwImportActivity.kt:1109-1118),
+    /// 不是栈顶就该收口, 并把埋在栈里的残留登录页条目一并清掉——不留
+    /// 一个没有宿主、回退时只会退化成通用返回键页面的死条目。
     fn close_jw_login_host_if_left_page(&mut self) {
-        if self.subpages.contains(&Subpage::JwWebViewLogin) {
+        if self.subpages.last() == Some(&Subpage::JwWebViewLogin) {
             return;
         }
+        self.subpages
+            .retain(|page| *page != Subpage::JwWebViewLogin);
         let Some(mut host) = self.jw_login_host.take() else {
             return;
         };
@@ -13838,6 +13854,55 @@ mod app_closeout_a11y {
         );
         app.jw_login_host = Some(host);
         app
+    }
+
+    /// 审查条目 9: 外部导入(或任何会把别的子页压在登录页上面而不先
+    /// 弹出登录页的流程, 对位 `begin_import_session` 原样 `self.
+    /// subpages.push(Subpage::ImportEntry)`, 不先 `close_subpage()`)
+    /// 覆盖登录页后, 下一次 `close_jw_login_host_if_left_page` 必须
+    /// 把旧宿主收口、把埋在栈里的登录页条目一并清掉, 不能因为"栈里还
+    /// 含登录页"就当成仍在使用——否则真实网页窗口悬在新页面上方,
+    /// 旧抓取继续推进, 解析出 `Parsed` 还会把新流程的字段冲掉。
+    #[test]
+    fn login_host_closes_when_another_subpage_covers_it() {
+        let mut app = jw_login_app_with_host();
+        assert!(app.jw_login_host.is_some());
+        // 对位 begin_import_session(main.rs:1438)的原始手法: 不先弹出
+        // 登录页, 直接把新子页压在它上面。
+        app.subpages.push(Subpage::ImportEntry);
+
+        app.close_jw_login_host_if_left_page();
+
+        assert!(
+            app.jw_login_host.is_none(),
+            "登录页被别的子页压在下面时, 旧宿主必须收口, 不能继续悬着"
+        );
+        assert!(
+            !app.subpages.contains(&Subpage::JwWebViewLogin),
+            "埋在栈里的登录页条目必须一并清掉, 不留死条目"
+        );
+        assert_eq!(
+            app.subpages.last(),
+            Some(&Subpage::ImportEntry),
+            "新子页本身不应受影响, 仍留在栈顶"
+        );
+    }
+
+    /// 审查条目 9 回归锁: 登录页仍是当前栈顶(正常使用中)时,
+    /// `close_jw_login_host_if_left_page` 不应该收口——这是修复前就有
+    /// 的既有行为, 改判据后必须继续成立。
+    #[test]
+    fn login_host_stays_open_while_it_is_the_top_subpage() {
+        let mut app = jw_login_app_with_host();
+        assert_eq!(app.subpages.last(), Some(&Subpage::JwWebViewLogin));
+
+        app.close_jw_login_host_if_left_page();
+
+        assert!(
+            app.jw_login_host.is_some(),
+            "登录页仍是栈顶时不应该收口宿主"
+        );
+        assert_eq!(app.subpages.last(), Some(&Subpage::JwWebViewLogin));
     }
 
     /// 审查条目 10: 登录页自己的弹窗(`jw_login_open_error`)在场时,
