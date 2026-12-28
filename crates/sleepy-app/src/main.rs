@@ -3730,7 +3730,9 @@ impl ShellApp {
                 }
                 Subpage::Export => route_seam::export::paint(self, ui, scheme),
                 Subpage::TableReminder => route_seam::table_reminder::paint(self, ui, scheme),
-                Subpage::Holiday => route_seam::holiday_page::paint(self, ui, scheme, settings_style),
+                Subpage::Holiday => {
+                    route_seam::holiday_page::paint(self, ui, scheme, settings_style)
+                }
                 Subpage::CustomThemeEditor => {
                     route_seam::custom_theme_editor::paint(self, ui, scheme)
                 }

@@ -54,7 +54,8 @@ fn year_id(ui: &egui::Ui, page_key: Option<i64>) -> egui::Id {
 /// (`page_key` 不同)时自然落到一个全新的 key, 不会残留上一次打开时
 /// 页内切换留下的状态。
 fn active_table_state_id(ui: &egui::Ui, page_key: Option<i64>) -> egui::Id {
-    ui.scope_id().with(("holiday_settings_active_table", page_key))
+    ui.scope_id()
+        .with(("holiday_settings_active_table", page_key))
 }
 
 /// 映射卡展开集 id (:144-147 `remember(year, activeTableId)`): 换年/换表
@@ -67,7 +68,8 @@ fn transfer_expansion_id(ui: &egui::Ui, year: i32, active_table_id: Option<i64>)
 /// 批次F起: 日期管理组行点击/新增按钮产出的编辑目标暂存位; H 批起由本文件
 /// 接棒每帧调用 `paint_holiday_edit_dialog` 消费并处理 Save/Delete/Cancel。
 fn editing_target_id(ui: &egui::Ui, page_key: Option<i64>) -> egui::Id {
-    ui.scope_id().with(("holiday_settings_editing_target", page_key))
+    ui.scope_id()
+        .with(("holiday_settings_editing_target", page_key))
 }
 
 /// 卡片外框 (SettingsLayout.groupShape)。
@@ -292,9 +294,14 @@ pub(crate) fn paint(
         .iter()
         .map(|t| (t.id, t.name.clone()))
         .collect();
-    if let Some(picked) =
-        paint_makeup_info_card(ui, scheme, settings_style, &string, &tables, active_table_id)
-    {
+    if let Some(picked) = paint_makeup_info_card(
+        ui,
+        scheme,
+        settings_style,
+        &string,
+        &tables,
+        active_table_id,
+    ) {
         // 页内切换课表 (:118 `initialTableId ?: tableId` 消费点之一): 只改
         // 本页自己的暂存位, 不调 `pipeline.select_table`, 不改全局选中课表。
         active_table_id = Some(picked);

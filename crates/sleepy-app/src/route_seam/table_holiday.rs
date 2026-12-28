@@ -3,8 +3,8 @@
 //! `TableHoliday(tableId)` → `HolidaySettingsScreen(initialTableId)`)。
 //! 入口按钮接线留给后续批次。
 use crate::ShellApp;
-use sleepy_app::theme::palette::WakeUpColorScheme;
 use sleepy_app::screens::mine::settings::layout::SettingsStyle;
+use sleepy_app::theme::palette::WakeUpColorScheme;
 
 pub(crate) fn paint(
     app: &mut ShellApp,

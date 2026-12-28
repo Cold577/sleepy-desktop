@@ -37,8 +37,8 @@ use sleepy_jw::pipeline::smart_config::{
     SmartPeriodValidationError, MAX_PERIODS_PER_DAY,
 };
 
-use crate::render::measure::TextMeasurer as _;
 use crate::render::icons::{paint_icon, KEYBOARD_ARROW_RIGHT_ROUNDED};
+use crate::render::measure::TextMeasurer as _;
 use crate::screens::manage::courses::CourseGroup;
 use crate::screens::manage::edit_table::{
     assignment_cards_per_row, auto_derive_sync, break_display_label, duration_display_label,
@@ -1529,16 +1529,14 @@ fn paint_holiday_entry_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme) -> boo
     let title = crate::render::strings::resolve_string("settings_holiday_title_rules");
     let frame = egui::Frame::new()
         .fill(scheme.surface_container)
-        .corner_radius(egui::CornerRadius::same(corner_radius(ShapeToken::Medium) as u8))
+        .corner_radius(egui::CornerRadius::same(
+            corner_radius(ShapeToken::Medium) as u8
+        ))
         .inner_margin(egui::Margin::symmetric(16, 16));
     let mut clicked = false;
     let inner = frame.show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.add(egui::Label::new(
-                egui::RichText::new(&title)
-                    .color(scheme.on_surface)
-                    .size(text_format(TypeToken::BodyLarge).size),
-            ));
+            styled_label(ui, &title, TypeToken::BodyLarge, scheme.on_surface);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
