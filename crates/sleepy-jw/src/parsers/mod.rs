@@ -56,6 +56,7 @@ pub mod nwpu_post;
 pub mod nyist;
 pub mod old_qz_super;
 pub mod old_zf;
+pub mod paged_school_capture;
 pub mod peking;
 pub mod postgrad_school;
 pub mod qz;
