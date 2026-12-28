@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(descriptor_color(&s, true, true), s.error);
     }
 
-    fn run_once(width: f32, body: impl FnOnce(&mut Ui)) {
+    fn run_once(width: f32, mut body: impl FnMut(&mut Ui)) {
         let ctx = egui::Context::default();
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
