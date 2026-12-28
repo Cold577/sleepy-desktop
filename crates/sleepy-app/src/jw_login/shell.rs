@@ -35,7 +35,8 @@ use crate::jw_login::bridge_script::{
     parse_bridge_ipc_message, BridgeIpcMessage, SLEEPY_BRIDGE_INIT_JS,
 };
 use crate::jw_login::config::{
-    should_inject_viewport, DESKTOP_USER_AGENT, DESKTOP_VIEWPORT_JS, VIEWPORT_REINJECT_DELAY_MS,
+    should_inject_viewport, DESKTOP_USER_AGENT, DESKTOP_VIEWPORT_JS, MOBILE_USER_AGENT,
+    VIEWPORT_REINJECT_DELAY_MS,
 };
 use crate::jw_login::diag_network::DIAG_NETWORK_INSTALL_JS;
 use crate::jw_login::runtime::{
@@ -59,13 +60,22 @@ pub struct LoginShellConfig {
 }
 
 /// WebViewBuilder 的纯装配决策: UA 选择 (基线 :1006-1011: 桌面模式换
-/// Chrome 桌面 UA, 否则平台默认移动语义 UA — wry 默认 UA 由各平台内核决定,
-/// 桌面批不强行伪造 Android UA, 差异进报告)。
+/// Chrome 桌面 UA)。
+///
+/// 审查条目 12: 非桌面模式原先返回 `None`(不覆盖, 交给平台内核默认
+/// UA), 但三端桌面内核(WebView2/WebKitGTK/WKWebView)的默认 UA 都是
+/// 各自平台的桌面浏览器标识, 不会自然长成手机版——按 UA 分流的门户
+/// 因此在"手机版"下仍被当桌面版对待, 即使工具条图标/文案已经切到了
+/// 手机版(`render/jw_login_toolbar.rs` 的显示与这里的实际取值脱节)。
+/// 现在非桌面模式显式返回 `MOBILE_USER_AGENT`, 与安卓"手机版 = 真的
+/// 看起来像手机"同一语义; 默认模式(多数学校 `desktop_ua` 初值为
+/// `false`, 判据见 `config.rs` 模块头 :165 引用)因此也跟着自然获得
+/// 这条手机 UA, 不需要额外改默认值选择逻辑本身。
 pub fn user_agent_for(desktop_ua: bool) -> Option<&'static str> {
     if desktop_ua {
         Some(DESKTOP_USER_AGENT)
     } else {
-        None
+        Some(MOBILE_USER_AGENT)
     }
 }
 
