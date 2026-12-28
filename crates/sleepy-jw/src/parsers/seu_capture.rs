@@ -18,36 +18,10 @@
 //! `parsers::wisedu::FETCH_JS` 重新做同样的两次替换并与夹具比对, 替换
 //! 落空(目标串改名/消失)会让 assert 失败而不是悄悄吞掉。
 
-use super::wisedu;
-
-const PATH_OK_OLD: &str = "var pathOk = location.pathname.indexOf('/jwapp/') >= 0;";
-const PATH_OK_NEW: &str = "var pathOk = location.pathname.indexOf('/jwapp/') >= 0 || location.hostname.toLowerCase() === 'ehall.seu.edu.cn';";
-
-const SELECTS_OLD: &str = "var selects = document.querySelectorAll('select');";
-const SELECTS_NEW: &str = "var selected = document.querySelector('#dqxnxq2');
-  if (!selected) {
-    var frames = document.querySelectorAll('iframe');
-    for (var fi = 0; fi < frames.length && !selected; fi++) {
-      try { selected = frames[fi].contentDocument.querySelector('#dqxnxq2'); }
-      catch(e) { /* cross-origin frame cannot expose its selected term */ }
-    }
-  }
-  var selectedCode = selected && (selected.value || selected.getAttribute('value'));
-  if (selectedCode) xnxq = String(selectedCode);
-  var selects = document.querySelectorAll('select');";
-
 /// 逐字节锁进夹具的替换结果(与运行时重新替换 `wisedu::FETCH_JS` 的结果
 /// 互为校核, 见下方测试)。
 pub const FETCH_JS: &str =
     include_str!("../../../../tests/fixtures/android/jw/fixtures/seu_fetch.js");
-
-/// 在运行时对 `wisedu::FETCH_JS` 重放安卓 `TYPE_SEU` 分支的两次
-/// `String.replace`, 用于和锁定夹具的 `FETCH_JS` 互相校核(两处目标串
-/// 任一在上游变动导致替换落空, 测试会先发现)。
-fn rebuild_from_wisedu() -> String {
-    let once = wisedu::FETCH_JS.replacen(PATH_OK_OLD, PATH_OK_NEW, 1);
-    once.replacen(SELECTS_OLD, SELECTS_NEW, 1)
-}
 
 /// `onCapturePage` 对 `TYPE_SEU` 命中时的脚本选择: 直接给锁定夹具的
 /// `FETCH_JS`, 其余类型返回 `None`(调用方落回既有 Frame 抓取)。
@@ -62,6 +36,33 @@ pub fn script_for(school_type: Option<&str>) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 两处替换的目标串/替换文本及重放函数只在测试里用来和锁定夹具互相
+    // 校核, 挪进本模块避免非测试构建(release/clippy 对 lib 的检查不带
+    // cfg(test))把它们当死代码报错。
+    const PATH_OK_OLD: &str = "var pathOk = location.pathname.indexOf('/jwapp/') >= 0;";
+    const PATH_OK_NEW: &str = "var pathOk = location.pathname.indexOf('/jwapp/') >= 0 || location.hostname.toLowerCase() === 'ehall.seu.edu.cn';";
+
+    const SELECTS_OLD: &str = "var selects = document.querySelectorAll('select');";
+    const SELECTS_NEW: &str = "var selected = document.querySelector('#dqxnxq2');
+  if (!selected) {
+    var frames = document.querySelectorAll('iframe');
+    for (var fi = 0; fi < frames.length && !selected; fi++) {
+      try { selected = frames[fi].contentDocument.querySelector('#dqxnxq2'); }
+      catch(e) { /* cross-origin frame cannot expose its selected term */ }
+    }
+  }
+  var selectedCode = selected && (selected.value || selected.getAttribute('value'));
+  if (selectedCode) xnxq = String(selectedCode);
+  var selects = document.querySelectorAll('select');";
+
+    /// 在运行时对 `wisedu::FETCH_JS` 重放安卓 `TYPE_SEU` 分支的两次
+    /// `String.replace`, 用于和锁定夹具的 `FETCH_JS` 互相校核(两处目标
+    /// 串任一在上游变动导致替换落空, 测试会先发现)。
+    fn rebuild_from_wisedu() -> String {
+        let once = super::super::wisedu::FETCH_JS.replacen(PATH_OK_OLD, PATH_OK_NEW, 1);
+        once.replacen(SELECTS_OLD, SELECTS_NEW, 1)
+    }
 
     #[test]
     fn script_for_seu_returns_fetch_js() {
