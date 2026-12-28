@@ -1137,6 +1137,9 @@ mod tests {
         let scheme = crate::theme::palette::light_scheme();
         let mut state = TimePickerState::new(9, 0);
         assert!(state.editing_hour);
+        // 首帧是 sizing pass，控件不可点击；连画两帧空输入让窗口尺寸落定。
+        run_dial_frame(&ctx, &scheme, &mut state, timed_input(0.0, vec![]));
+        run_dial_frame(&ctx, &scheme, &mut state, timed_input(0.0, vec![]));
         // 点外圈 3 点方向，松手安排 100ms 后自动切换（`schedule_auto_switch`）。
         tap_dial_at(
             &ctx,
@@ -1158,6 +1161,9 @@ mod tests {
         let mut state = TimePickerState::new(9, 0);
         state.toggle_field();
         assert!(!state.editing_hour);
+        // 首帧是 sizing pass，控件不可点击；连画两帧空输入让窗口尺寸落定。
+        run_dial_frame(&ctx, &scheme, &mut state, timed_input(0.0, vec![]));
+        run_dial_frame(&ctx, &scheme, &mut state, timed_input(0.0, vec![]));
         let start = point_at_degrees(0.0, OUTER_RADIUS_DP);
         let end = point_at_degrees(37.0 * 6.0, OUTER_RADIUS_DP);
         drag_dial(&ctx, &scheme, &mut state, start, end, 0.0);
@@ -1174,6 +1180,9 @@ mod tests {
         let mut state = TimePickerState::new(9, 0);
         state.toggle_field();
         assert!(!state.editing_hour);
+        // 首帧是 sizing pass，控件不可点击；连画两帧空输入让窗口尺寸落定。
+        run_dial_frame(&ctx, &scheme, &mut state, timed_input(0.0, vec![]));
+        run_dial_frame(&ctx, &scheme, &mut state, timed_input(0.0, vec![]));
         let pos = point_at_degrees(37.0 * 6.0, OUTER_RADIUS_DP);
         tap_dial_at(&ctx, &scheme, &mut state, pos, 0.0);
         assert_eq!(state.minute, 35, "点选分钟就近吸附到 5 的倍数");

@@ -212,6 +212,9 @@ mod tests {
         let mut value = "09:00".to_string();
         let width = 120.0;
         // 字段矩形贴在 (0,0)，宽 120、高 56，点字段中心打开弹窗。
+        // 首帧是 sizing pass，字段控件还不可点击；连画两帧空输入让窗口尺寸落定。
+        run_field_frame(&ctx, &scheme, id, &mut value, width, screen_input(vec![]));
+        run_field_frame(&ctx, &scheme, id, &mut value, width, screen_input(vec![]));
         click_at(
             &ctx,
             &scheme,
@@ -220,6 +223,8 @@ mod tests {
             width,
             Pos2::new(width / 2.0, 28.0),
         );
+        // 弹窗刚打开，也要走一次 sizing pass；再加一帧让弹窗内控件尺寸落定。
+        run_field_frame(&ctx, &scheme, id, &mut value, width, screen_input(vec![]));
         run_field_frame(&ctx, &scheme, id, &mut value, width, screen_input(vec![]));
         let memory: DialogMemory = ctx
             .memory(|m| m.data.get_temp(id))
@@ -241,6 +246,9 @@ mod tests {
         let id = Id::unique("tp_field_inside_test");
         let mut value = "09:00".to_string();
         let width = 120.0;
+        // 首帧是 sizing pass，字段控件还不可点击；连画两帧空输入让窗口尺寸落定。
+        run_field_frame(&ctx, &scheme, id, &mut value, width, screen_input(vec![]));
+        run_field_frame(&ctx, &scheme, id, &mut value, width, screen_input(vec![]));
         click_at(
             &ctx,
             &scheme,
@@ -249,6 +257,8 @@ mod tests {
             width,
             Pos2::new(width / 2.0, 28.0),
         );
+        // 弹窗刚打开，也要走一次 sizing pass；再加一帧让弹窗内控件尺寸落定。
+        run_field_frame(&ctx, &scheme, id, &mut value, width, screen_input(vec![]));
         run_field_frame(&ctx, &scheme, id, &mut value, width, screen_input(vec![]));
         let memory: DialogMemory = ctx
             .memory(|m| m.data.get_temp(id))
