@@ -301,3 +301,79 @@ fn permissions_card_shows_desktop_runtime_note() {
         );
     }
 }
+
+// 权限卡精确闹钟/电池两行对位 ReminderReliabilityCard(:1522-1548)的
+// heightIn(min=44.dp).padding(vertical=8.dp): 两行文字中心间距应恰为 44
+// (行间无额外间距, DESCRIPTION_GAP_DP 已去掉改 0)。小组件行下应补一行
+// settings_reminder_widget_optional(安卓有, 桌面之前漏掉)。整卡顺序应为
+// 标题→通知→精确闹钟→电池→小组件→小组件说明→桌面运行说明。
+#[test]
+fn permissions_card_reliability_rows_match_android_geometry_and_order() {
+    use sleepy_app::render::strings::resolve_string;
+
+    let scheme = light_scheme();
+    let ctx = new_ctx();
+    let shapes = frame(&ctx, &scheme, false);
+
+    let text_center_y = |text: &str| -> f32 {
+        shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.pos.y + t.galley.size().y / 2.0)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("文案 {text:?} 未上屏"))
+    };
+
+    let reliability = sleepy_app::screens::mine::settings::reminder::desktop_reliability_snapshot();
+    let line =
+        |template_key: &str,
+         status: sleepy_app::screens::mine::settings::reminder::ReliabilityStatus| {
+            resolve_string(template_key).replacen("%1$s", &resolve_string(status.string_key()), 1)
+        };
+    let title = resolve_string("settings_reminder_permissions");
+    let notification = line(
+        "reminder_reliability_notification",
+        reliability.notification,
+    );
+    let exact_alarm = line("reminder_reliability_exact_alarm", reliability.exact_alarm);
+    let battery = line("reminder_reliability_battery", reliability.battery);
+    let widget = line("reminder_reliability_widget", reliability.widget);
+    let widget_optional = resolve_string("settings_reminder_widget_optional");
+    let runtime_note = resolve_string("reminder_desktop_runtime_note");
+
+    // 说明行存在。
+    assert!(
+        texts(&shapes).iter().any(|(t, _)| t == &widget_optional),
+        "应上屏小组件说明行(settings_reminder_widget_optional)"
+    );
+
+    // 精确闹钟/电池两行文字中心间距恰为 44。
+    let exact_y = text_center_y(&exact_alarm);
+    let battery_y = text_center_y(&battery);
+    assert!(
+        (battery_y - exact_y - 44.0).abs() < 0.6,
+        "精确闹钟/电池两行文字中心间距应为 44, 实为 {}",
+        battery_y - exact_y
+    );
+
+    // 顺序: 标题/通知/精确闹钟/电池/小组件/小组件说明/桌面运行说明。
+    let order = [
+        title.as_str(),
+        notification.as_str(),
+        exact_alarm.as_str(),
+        battery.as_str(),
+        widget.as_str(),
+        widget_optional.as_str(),
+        runtime_note.as_str(),
+    ];
+    let ys: Vec<f32> = order.iter().map(|t| text_center_y(t)).collect();
+    for pair in ys.windows(2) {
+        assert!(
+            pair[0] < pair[1],
+            "顺序应为标题/通知/精确闹钟/电池/小组件/小组件说明/桌面运行说明"
+        );
+    }
+}

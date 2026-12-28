@@ -1641,6 +1641,29 @@ fn reminder_class_dnd_card(
 /// (persistence.rs:13-14/28-29 注释), 重启后也不会倒查过去补发。因此完全退出期间
 /// 到点的提醒(每日/明日摘要、课前提醒)在下次启动后都不会被补发, 用户看不到这个
 /// 限制, 这行文字把它写明。
+/// 精确闹钟/电池两行(ReminderReliabilityCard:1522-1548
+/// `heightIn(min = 44.dp).padding(vertical = 8.dp)`): 整行最小高度 44, 文字垂直
+/// 居中(内容+16 超过 44 时按内容撑高, 否则固定 44), BodySmall、on_surface_variant。
+/// 桌面 reliability 快照只读给出纯文本, 不复刻点击态/高亮(既有先例), 这里只负责
+/// 高度几何, 以保证相邻两行文字中心间距恰为 44。
+fn reminder_reliability_min_height_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, text: &str) {
+    let width = ui.available_width();
+    let galley = styled_wrapped_galley(
+        ui,
+        text,
+        TypeToken::BodySmall,
+        scheme.on_surface_variant,
+        width,
+    );
+    let row_h = (galley.size().y + 16.0).max(44.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::hover());
+    ui.painter().galley(
+        egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
+        galley,
+        scheme.on_surface_variant,
+    );
+}
+
 fn reminder_permissions_card(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -1662,21 +1685,43 @@ fn reminder_permissions_card(
         .inner_margin(egui::Margin::same(REMINDER_CARD_PADDING_DP))
         .show(ui, |ui| {
             ui.set_width(outer_w - 2.0 * f32::from(REMINDER_CARD_PADDING_DP));
-            ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
+            // ReminderReliabilityCard 整卡是裸 Column, 无 verticalArrangement.spacedBy,
+            // 行间无额外间距(:1515-1561)。
+            ui.spacing_mut().item_spacing.y = 0.0;
             styled_bold_label(
                 ui,
                 "settings_reminder_permissions",
                 TypeToken::TitleSmall,
                 scheme.on_surface,
             );
-            for line in [
-                status_line("reminder_reliability_notification", snapshot.notification),
-                status_line("reminder_reliability_exact_alarm", snapshot.exact_alarm),
-                status_line("reminder_reliability_battery", snapshot.battery),
-                status_line("reminder_reliability_widget", snapshot.widget),
-            ] {
-                styled_label(ui, &line, TypeToken::BodySmall, scheme.on_surface_variant);
-            }
+            styled_label(
+                ui,
+                &status_line("reminder_reliability_notification", snapshot.notification),
+                TypeToken::BodySmall,
+                scheme.on_surface_variant,
+            );
+            reminder_reliability_min_height_row(
+                ui,
+                scheme,
+                &status_line("reminder_reliability_exact_alarm", snapshot.exact_alarm),
+            );
+            reminder_reliability_min_height_row(
+                ui,
+                scheme,
+                &status_line("reminder_reliability_battery", snapshot.battery),
+            );
+            styled_label(
+                ui,
+                &status_line("reminder_reliability_widget", snapshot.widget),
+                TypeToken::BodySmall,
+                scheme.on_surface_variant,
+            );
+            styled_label(
+                ui,
+                "settings_reminder_widget_optional",
+                TypeToken::BodySmall,
+                scheme.on_surface_variant,
+            );
             reminder_sub_divider(ui, scheme, style);
             styled_label(
                 ui,
