@@ -4250,41 +4250,48 @@ impl ShellApp {
             _ => egui::ScrollArea::vertical(),
         };
         scroll.show(ui, |ui| {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                // app-closeout 义务 8d: 子页返回键 contentDescription=back
-                // (SleepySubpageScaffold.kt:51 backLabel=R.string.back, :75/:83
-                // 两分支同标签; AllTablesScreen.kt:100/:103 同键)。视觉仍
-                // "←" 字符, 语义标签走 widget_info(week_nav desc 分支先例)。
-                let back = ui.button("←");
-                back.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, resolve_string("back"))
-                });
-                if back.clicked() {
-                    // app-closeout 义务 8c: 编辑页返回 = handleBack
-                    // (EditTableScreen.kt:222-227 pendingNew → 丢弃)。
-                    if page == Subpage::EditTable {
-                        self.handle_edit_table_back();
-                    } else {
-                        self.close_subpage();
-                    }
-                }
-                styled_label(
-                    ui,
-                    &sleepy_app::render::strings::resolve_string_locale(
-                        subpage_title(page),
-                        &self.repo.prefs().get_language(),
-                    ),
-                    TypeToken::TitleLarge,
-                    scheme.on_background,
-                );
-                if page == Subpage::WidgetManagement {
-                    let action = sleepy_app::screens::widgets::ui::management_add_button(ui);
-                    route_seam::widget_management::dispatch(self, action);
-                }
-            });
-            if !matches!(page, Subpage::WidgetEdit(_)) {
+            // jw-login-toolbar-only 批: 登录网页宿主存在时登录页自己的
+            // 工具条已经顶在最上面(含返回键), 不再画通用返回键标题行,
+            // 纯函数判据见 `should_paint_generic_subpage_header`。
+            let paint_generic_header =
+                should_paint_generic_subpage_header(page, self.jw_login_host.is_some());
+            if paint_generic_header {
                 ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    // app-closeout 义务 8d: 子页返回键 contentDescription=back
+                    // (SleepySubpageScaffold.kt:51 backLabel=R.string.back, :75/:83
+                    // 两分支同标签; AllTablesScreen.kt:100/:103 同键)。视觉仍
+                    // "←" 字符, 语义标签走 widget_info(week_nav desc 分支先例)。
+                    let back = ui.button("←");
+                    back.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, resolve_string("back"))
+                    });
+                    if back.clicked() {
+                        // app-closeout 义务 8c: 编辑页返回 = handleBack
+                        // (EditTableScreen.kt:222-227 pendingNew → 丢弃)。
+                        if page == Subpage::EditTable {
+                            self.handle_edit_table_back();
+                        } else {
+                            self.close_subpage();
+                        }
+                    }
+                    styled_label(
+                        ui,
+                        &sleepy_app::render::strings::resolve_string_locale(
+                            subpage_title(page),
+                            &self.repo.prefs().get_language(),
+                        ),
+                        TypeToken::TitleLarge,
+                        scheme.on_background,
+                    );
+                    if page == Subpage::WidgetManagement {
+                        let action = sleepy_app::screens::widgets::ui::management_add_button(ui);
+                        route_seam::widget_management::dispatch(self, action);
+                    }
+                });
+                if !matches!(page, Subpage::WidgetEdit(_)) {
+                    ui.add_space(8.0);
+                }
             }
             match page {
                 Subpage::Mine(route) => self.paint_mine_route(ui, route, scheme, settings_style),
@@ -6524,6 +6531,50 @@ fn subpage_title(page: Subpage) -> &'static str {
         Subpage::TableHoliday(_) => "节假日与调休",
         Subpage::CreatePeriodTable => "作息表",
         Subpage::JwWebViewLogin => "教务登录",
+    }
+}
+
+/// 教务登录页工具条批: 通用子页返回键+标题行是否要画。登录网页宿主
+/// (`LoginHost`) 存在时, 登录页自己的工具条(含返回键)已经顶在页面
+/// 最上面, 对位安卓 `JwWebViewLoginScreen` 只有一条工具条, 这时不再
+/// 画通用返回键标题行(及其前后留白), 避免两个"返回"入口。宿主还不
+/// 存在时(打开中或打开失败, 没有工具条)仍画通用返回键, 否则会退不
+/// 出去。其他子页不受影响, 恒为真。
+fn should_paint_generic_subpage_header(page: Subpage, has_login_host: bool) -> bool {
+    !(page == Subpage::JwWebViewLogin && has_login_host)
+}
+
+#[cfg(test)]
+mod generic_subpage_header_gating {
+    //! jw-login-toolbar-only 批: 三种情况各自的判据锁。
+    use super::*;
+
+    #[test]
+    fn jw_login_page_with_host_skips_generic_header() {
+        assert!(!should_paint_generic_subpage_header(
+            Subpage::JwWebViewLogin,
+            true
+        ));
+    }
+
+    #[test]
+    fn jw_login_page_without_host_keeps_generic_header() {
+        assert!(should_paint_generic_subpage_header(
+            Subpage::JwWebViewLogin,
+            false
+        ));
+    }
+
+    #[test]
+    fn other_subpage_keeps_generic_header_regardless_of_host() {
+        assert!(should_paint_generic_subpage_header(
+            Subpage::EditTable,
+            true
+        ));
+        assert!(should_paint_generic_subpage_header(
+            Subpage::EditTable,
+            false
+        ));
     }
 }
 
@@ -13642,6 +13693,30 @@ mod app_closeout_a11y {
         assert!(
             !labels.iter().any(|l| l == "←"),
             "语义标签必须是 back 文案而非箭头字符(视觉字形不承载读屏)",
+        );
+    }
+
+    /// jw-login-toolbar-only 批: 登录网页宿主还不存在时(打开中或打开
+    /// 失败, `paint_jw_login_toolbar` 对 `jw_login_host` 为 `None` 是
+    /// no-op, 不画工具条)通用返回键必须保留, 否则用户退不出去。
+    #[test]
+    fn jw_login_page_without_host_keeps_generic_back_button() {
+        let mut app = a11y_app();
+        app.push_subpage(Subpage::JwWebViewLogin);
+        assert!(app.jw_login_host.is_none());
+        let c = egui::Context::default();
+        install_fonts(&c);
+        c.enable_accesskit();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let mut out = c.run_ui(a11y_input(), |ui| {
+            app.paint_subpage(ui, Subpage::JwWebViewLogin, &scheme, style);
+        });
+        clear_textures(&mut out);
+        let labels = node_labels(&out);
+        assert!(
+            labels.iter().any(|l| *l == resolve_string("back")),
+            "宿主不存在时登录页仍须有通用返回键, 实际: {labels:?}",
         );
     }
 
