@@ -481,7 +481,10 @@ pub fn open_login_webview<W: wry::raw_window_handle::HasWindowHandle>(
         let ua = user_agent_for(config.desktop_ua).map(str::to_string);
         builder = attach_sep_protocol(builder, sep_jar, Arc::new(transport), ua);
     }
-    builder.build_as_child(parent)
+    // fix/jw-login-webview: 建窗先隐藏, `LoginHost` 第一次下发真实区域
+    // (`set_bounds`)并确认后才显示, 避免 wry 默认 200x200 边界先在左上角
+    // 闪现一下。
+    builder.with_visible(false).build_as_child(parent)
 }
 
 /// UA 切换生产入口 (测试禁调用 — 重建闭包创建真实 WebView):

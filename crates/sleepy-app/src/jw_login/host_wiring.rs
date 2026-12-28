@@ -72,6 +72,24 @@ use sleepy_jw::registry::ParserOutput;
 pub(crate) const SG_ASSET_DATA_DIR: &str = "desktop";
 
 /// 生产时钟: 系统时间毫秒 (测试一律传假时钟, 本函数只服务 `open` 生产路径)。
+
+/// fix/jw-login-webview 纯函数: egui 点坐标矩形(随当前 `pixels_per_point`
+/// 缩放)换算成 wry 子窗口要用的物理像素 `Rect`。宽或高换算后不足 1 物理
+/// 像素时返回 `None`, 调用方据此跳过这次下发, 不传负数或零尺寸的 bounds
+/// 给 `set_bounds`(wry 0.58.2 对零/负尺寸的行为未定义)。
+pub fn egui_rect_to_webview_bounds(rect: egui::Rect, pixels_per_point: f32) -> Option<wry::Rect> {
+    let width_px = rect.width().max(0.0) * pixels_per_point;
+    let height_px = rect.height().max(0.0) * pixels_per_point;
+    if width_px < 1.0 || height_px < 1.0 {
+        return None;
+    }
+    let x_px = rect.min.x * pixels_per_point;
+    let y_px = rect.min.y * pixels_per_point;
+    Some(wry::Rect {
+        position: wry::dpi::PhysicalPosition::new(x_px as i32, y_px as i32).into(),
+        size: wry::dpi::PhysicalSize::new(width_px as u32, height_px as u32).into(),
+    })
+}
 pub fn system_now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -99,6 +117,19 @@ pub enum LoginHostResult {
     EmptyCourses,
     /// 用户关闭登录窗口 (断点 F 用户返回对位), 且会话尚未产出任何终态结果。
     Closed,
+}
+
+/// fix/jw-login-webview 纯函数: 离开登录页(用户返回/切到别的底部页面/
+/// 子页栈里不再有 `JwWebViewLogin`)收尾时, 判定这次已经拿到的
+/// `LoginHostResult` 是否仍要经 `consume_jw_login_result` 往下走——
+/// 只有解析成功(`Parsed`)需要放行, 继续走既有落库预览流程;
+/// `Closed`/`FetchError`/`ParseError`/`EmptyCourses`/`Pending` 均已对位
+/// "用户已经主动离开, 不必再额外导航"(`consume_jw_login_result` 对
+/// `Closed` 分支本会退回选校页, 但那是给"用户点击登录窗内返回"这条
+/// 未来才接线的入口用的, 不该在"切到别的页面"这种已经发生过页面切换
+/// 的收尾路径上再叠加一次)。
+pub fn should_consume_result_on_leaving_page(result: &LoginHostResult) -> bool {
+    matches!(result, LoginHostResult::Parsed(_))
 }
 
 /// jw_login 宿主登录接线壳。`F` = `JwFetchSession` 时钟, 生产固定传
@@ -146,10 +177,6 @@ pub struct LoginHost<F: Fn() -> i64 + Clone> {
     /// 错误文案), 键身份按当前待答请求的 `id` 换新(`paint_sg_interaction_
     /// dialog` 内部据 `active_request_id` 判定, 本字段只存值不存键)。
     sg_dialog_state: Option<SgDialogEditState>,
-    /// jw-sg-asset 第 3 步: 弹窗占用期间临时隐藏的 WebView 原生层——
-    /// `set_visible` 调用失败(平台不支持等)时退化为"弹窗可能被网页盖住"
-    /// 而非 panic, 本字段记最近一次是否已隐藏, 避免每帧重复调用。
-    webview_hidden_for_dialog: bool,
     /// jw-sg-asset 第 4 步: 当前学校的候选适配器清单(`open`/`new_without_
     /// window` 时算一次, 内嵌资源编译期固定, 不随帧变化, 候选判断与
     /// 弹窗渲染都读这份缓存而非每次重新解析 manifest)。
@@ -159,10 +186,6 @@ pub struct LoginHost<F: Fn() -> i64 + Clone> {
     /// 选择框跨帧编辑态(与 `sg_dialog_state` 分离持有, 两个弹窗互斥
     /// 显示但键身份与生命周期彼此独立, 不共用一个字段)。
     sg_adapter_dialog_state: Option<SgDialogEditState>,
-    /// 选择框占用期间的网页隐藏标记, 语义同 `webview_hidden_for_dialog`,
-    /// 两个弹窗各自独立记, 避免一个弹窗的收起误把另一个弹窗期间的隐藏
-    /// 状态提前复位。
-    webview_hidden_for_adapter_dialog: bool,
     /// 对位 `chooseSgAdapter` 回调里的 `wv.loadUrl(choice.importUrl)`:
     /// 确认选择后产生的导航请求。测试环境无真实 `WebView` 时只落在这个
     /// 字段供断言; 生产环境 `open` 之后每帧一并消费并真正调用
@@ -176,6 +199,26 @@ pub struct LoginHost<F: Fn() -> i64 + Clone> {
     pending_sg_reload: bool,
     /// 重新加载提示的一次性槽位, take_notice 取走后清空。
     notice: Option<String>,
+    /// fix/jw-login-webview: 最近一次成功下发给 `set_bounds` 的物理像素
+    /// 矩形, 与下一次换算结果相同时跳过重复调用(wry 后端每次 `set_bounds`
+    /// 都触发一次真实平台调用, 同值不重复下发避免无谓抖动)。`None` =
+    /// 尚未成功下发过任何区域。
+    web_bounds: Option<wry::Rect>,
+    /// fix/jw-login-webview: 原生网页当前的真实可见状态缓存, 与统一
+    /// 显隐判定(`sync_webview_visibility`)结果相同时跳过重复
+    /// `set_visible` 调用。建窗时 `with_visible(false)`, 故初始为
+    /// `false`, 与之保持一致。
+    webview_visible: bool,
+    /// 测试专用记录槽: 每次真正(非去重跳过)要下发的 `set_bounds`
+    /// 矩形依次追加在这里, 供测试断言"相同区域不重复下发", 不影响生产
+    /// 行为(仅 `cfg(test)` 编译)。
+    #[cfg(test)]
+    dispatched_bounds: Vec<wry::Rect>,
+    /// 测试专用记录槽: 每次真正(非去重跳过)要下发的 `set_visible` 目标
+    /// 可见状态依次追加在这里, 供测试断言四种遮挡条件各自隐藏/恢复,
+    /// 不影响生产行为。
+    #[cfg(test)]
+    dispatched_visible: Vec<bool>,
 }
 
 impl<F: Fn() -> i64 + Clone> LoginHost<F> {
@@ -212,15 +255,19 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             context: None,
             result: LoginHostResult::Pending,
             sg_dialog_state: None,
-            webview_hidden_for_dialog: false,
             sg_adapter_dialog_open: decision.open_dialog,
             sg_adapter_candidates,
             sg_adapter_dialog_state: None,
-            webview_hidden_for_adapter_dialog: false,
             pending_sg_navigation: None,
             sg_document_used: false,
             pending_sg_reload: false,
             notice: None,
+            web_bounds: None,
+            webview_visible: false,
+            #[cfg(test)]
+            dispatched_bounds: Vec::new(),
+            #[cfg(test)]
+            dispatched_visible: Vec::new(),
         }
     }
 
@@ -347,21 +394,9 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             .active_request()
             .cloned()
         else {
-            if self.webview_hidden_for_dialog {
-                if let Some(webview) = &self.webview {
-                    let _ = webview.set_visible(true);
-                }
-                self.webview_hidden_for_dialog = false;
-            }
             self.sg_dialog_state = None;
             return;
         };
-        if !self.webview_hidden_for_dialog {
-            if let Some(webview) = &self.webview {
-                let _ = webview.set_visible(false);
-            }
-            self.webview_hidden_for_dialog = true;
-        }
         let mut state = self
             .sg_dialog_state
             .take()
@@ -399,8 +434,8 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     /// `Cancelled` 语义天然覆盖, 本方法不重复判定。
     ///
     /// 与 `paint_sg_interaction_dialog` 同样临时隐藏原生 WebView 层
-    /// (各自独立的隐藏标记, 见字段文档), 两弹窗按会话状态互斥, 不会
-    /// 同帧都要求显示。
+    /// (统一显隐判定收在 `sync_webview_visibility`, 本方法不直接调用
+    /// `set_visible`), 两弹窗按会话状态互斥, 不会同帧都要求显示。
     pub fn paint_sg_adapter_dialog(
         &mut self,
         ctx: &egui::Context,
@@ -408,20 +443,8 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
         locale: &str,
     ) {
         if !self.sg_adapter_dialog_open {
-            if self.webview_hidden_for_adapter_dialog {
-                if let Some(webview) = &self.webview {
-                    let _ = webview.set_visible(true);
-                }
-                self.webview_hidden_for_adapter_dialog = false;
-            }
             self.sg_adapter_dialog_state = None;
             return;
-        }
-        if !self.webview_hidden_for_adapter_dialog {
-            if let Some(webview) = &self.webview {
-                let _ = webview.set_visible(false);
-            }
-            self.webview_hidden_for_adapter_dialog = true;
         }
         let request = InteractionRequest {
             session_id: String::new(),
@@ -520,6 +543,72 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     /// 的在界面上最终可见, 桌面单槽位覆盖写同样效果)。
     pub fn take_notice(&mut self) -> Option<String> {
         self.notice.take()
+    }
+
+    /// fix/jw-login-webview: `main.rs` 每帧把中间给网页的 egui 区域(点,
+    /// 随当前 `pixels_per_point`)传进来, 换算成物理像素后下发
+    /// `webview.set_bounds`——窗口缩放、显示比例变化时区域自然跟着变
+    /// (每帧都传, 换算用纯函数 `egui_rect_to_webview_bounds`)。换算结果
+    /// 与上一次成功下发的相同时跳过调用; 宽或高换算后不足 1 物理像素时
+    /// (子页刚进入布局未稳定等)原样跳过, 不下发。无真实 `WebView`(测试
+    /// 环境)时只更新内部记账, 不触及平台调用。
+    pub fn set_web_area(&mut self, rect: egui::Rect, pixels_per_point: f32) {
+        let Some(bounds) = egui_rect_to_webview_bounds(rect, pixels_per_point) else {
+            return;
+        };
+        if self.web_bounds == Some(bounds) {
+            return;
+        }
+        if let Some(webview) = &self.webview {
+            let _ = webview.set_bounds(bounds);
+        }
+        self.web_bounds = Some(bounds);
+        #[cfg(test)]
+        self.dispatched_bounds.push(bounds);
+    }
+
+    /// fix/jw-login-webview: 原生登录网页的统一显隐判定——区域已成功
+    /// 下发过至少一次(`web_bounds` 非空, 对位"建窗先隐藏, 首次定好区域
+    /// 再显示", 避免 200x200 默认边界先闪一下)、没有脚本弹窗
+    /// (`SgInteraction::active_request`)、没有适配器选择框
+    /// (`sg_adapter_dialog_open`)、也没有登录出错弹窗(`login_error_
+    /// present`, 由 `main.rs` 的 `jw_login_open_error` 字段传入, 本结构
+    /// 不持有该字段)时才显示, 其余四种任一条件成立都隐藏——四处遮挡
+    /// 来源统一在本方法一处决定, 不再各自直接调用 `set_visible` 互相
+    /// 覆盖。与上一次已下发的可见状态相同时跳过调用。
+    pub fn sync_webview_visibility(&mut self, login_error_present: bool) {
+        let desired = self.web_bounds.is_some()
+            && self
+                .session
+                .runtime()
+                .sg_interaction()
+                .active_request()
+                .is_none()
+            && !self.sg_adapter_dialog_open
+            && !login_error_present;
+        if self.webview_visible == desired {
+            return;
+        }
+        if let Some(webview) = &self.webview {
+            let _ = webview.set_visible(desired);
+        }
+        self.webview_visible = desired;
+        #[cfg(test)]
+        self.dispatched_visible.push(desired);
+    }
+
+    /// 测试专用: 只读访问每次真正下发(未被去重跳过)的 `set_bounds`
+    /// 矩形序列。
+    #[cfg(test)]
+    pub(crate) fn test_dispatched_bounds(&self) -> &[wry::Rect] {
+        &self.dispatched_bounds
+    }
+
+    /// 测试专用: 只读访问每次真正下发(未被去重跳过)的 `set_visible`
+    /// 目标可见状态序列。
+    #[cfg(test)]
+    pub(crate) fn test_dispatched_visible(&self) -> &[bool] {
+        &self.dispatched_visible
     }
 
     /// `LoginShellEvent::FrameSnapshot` 消费点 (基线 captureOnce 回调
@@ -800,6 +889,11 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
         if matches!(self.result, LoginHostResult::Pending) {
             self.result = LoginHostResult::Closed;
         }
+        // fix/jw-login-webview: 离开登录页时取消正在进行的抓取(Script
+        // 分支的会话态与整帧抓取的 `frame_host` 状态机均收口), 与
+        // 窗口句柄一并释放, 不留下一个仍在等结果的半截抓取。
+        self.session.runtime_mut().cancel_capture();
+        self.frame_host = None;
         self.webview = None;
         self.context = None;
     }
@@ -2693,5 +2787,177 @@ mod tests {
                 other => panic!("kind={kind} 应落 FetchError, 实际 {other:?}"),
             }
         }
+    }
+
+    // fix/jw-login-webview: 登录网页铺满页面并随窗口变化——换算纯函数、
+    // 区域去重、四种遮挡条件统一显隐、离开登录页释放宿主四组测试。
+
+    #[test]
+    fn egui_rect_to_webview_bounds_scales_with_pixels_per_point() {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(300.0, 150.0));
+        for ppp in [1.0_f32, 1.5, 2.0] {
+            let bounds = egui_rect_to_webview_bounds(rect, ppp).expect("区域足够大不应为 None");
+            let position: wry::dpi::PhysicalPosition<i32> = bounds.position.to_physical(ppp as f64);
+            let size: wry::dpi::PhysicalSize<u32> = bounds.size.to_physical(ppp as f64);
+            assert_eq!(position.x, (10.0 * ppp) as i32, "ppp={ppp}");
+            assert_eq!(position.y, (20.0 * ppp) as i32, "ppp={ppp}");
+            assert_eq!(size.width, (300.0 * ppp) as u32, "ppp={ppp}");
+            assert_eq!(size.height, (150.0 * ppp) as u32, "ppp={ppp}");
+        }
+    }
+
+    #[test]
+    fn egui_rect_to_webview_bounds_rejects_sub_pixel_regions() {
+        let tiny = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(0.4, 0.4));
+        assert!(
+            egui_rect_to_webview_bounds(tiny, 1.0).is_none(),
+            "换算后不足 1 物理像素的宽高不应下发(也不应产出负数/零尺寸)"
+        );
+        let zero_height = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 0.0));
+        assert!(egui_rect_to_webview_bounds(zero_height, 2.0).is_none());
+    }
+
+    #[test]
+    fn set_web_area_same_region_is_not_redispatched() {
+        let mut host = LoginHost::new_without_window(fake_school(), || 0);
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 64.0), egui::vec2(800.0, 400.0));
+        host.set_web_area(rect, 1.0);
+        host.set_web_area(rect, 1.0);
+        host.set_web_area(rect, 1.0);
+        assert_eq!(
+            host.test_dispatched_bounds().len(),
+            1,
+            "相同区域重复传入不应重复下发 set_bounds"
+        );
+        // 换算后的区域真的变了(窗口缩放), 才应该再下发一次。
+        host.set_web_area(rect, 2.0);
+        assert_eq!(host.test_dispatched_bounds().len(), 2);
+    }
+
+    #[test]
+    fn webview_visibility_stays_hidden_until_area_is_ready() {
+        let mut host = LoginHost::new_without_window(fake_school(), || 0);
+        host.sync_webview_visibility(false);
+        assert_eq!(
+            host.test_dispatched_visible(),
+            [false],
+            "区域尚未下发过时, 统一显隐判定不应显示网页"
+        );
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 64.0), egui::vec2(800.0, 400.0));
+        host.set_web_area(rect, 1.0);
+        host.sync_webview_visibility(false);
+        assert_eq!(
+            host.test_dispatched_visible(),
+            [false, true],
+            "区域下发后且没有任何遮挡时应显示"
+        );
+        // 相同可见状态不重复下发。
+        host.sync_webview_visibility(false);
+        assert_eq!(host.test_dispatched_visible().len(), 2);
+    }
+
+    #[test]
+    fn webview_visibility_hides_for_sg_interaction_dialog_and_restores() {
+        let mut host = LoginHost::new_without_window(fake_school(), || 0);
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 64.0), egui::vec2(800.0, 400.0));
+        host.set_web_area(rect, 1.0);
+        host.sync_webview_visibility(false);
+        assert_eq!(host.test_dispatched_visible(), [true]);
+
+        let request = serde_json::json!({
+            "sessionId": "cap-1",
+            "requestId": 1,
+            "kind": "alert",
+            "title": "提示",
+            "content": "示例",
+            "confirmText": "确定",
+            "tip": "",
+            "defaultText": "",
+            "items": [],
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::SgInteraction(request));
+        host.pump();
+        host.sync_webview_visibility(false);
+        assert_eq!(
+            host.test_dispatched_visible(),
+            [true, false],
+            "脚本弹窗在场时应隐藏网页"
+        );
+
+        // 用户确认弹窗 → 待答请求消失 → 解除遮挡应恢复显示。
+        {
+            let interaction = host.session.runtime_mut().sg_interaction_mut();
+            interaction.click_positive();
+        }
+        host.sync_webview_visibility(false);
+        assert_eq!(host.test_dispatched_visible(), [true, false, true]);
+    }
+
+    #[test]
+    fn webview_visibility_hides_for_sg_adapter_dialog_and_restores() {
+        let mut host = LoginHost::new_without_window(fake_school(), || 0);
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 64.0), egui::vec2(800.0, 400.0));
+        host.set_web_area(rect, 1.0);
+        host.sync_webview_visibility(false);
+        assert_eq!(host.test_dispatched_visible(), [true]);
+
+        host.sg_adapter_dialog_open = true;
+        host.sync_webview_visibility(false);
+        assert_eq!(
+            host.test_dispatched_visible(),
+            [true, false],
+            "适配器选择框打开时应隐藏网页"
+        );
+
+        host.sg_adapter_dialog_open = false;
+        host.sync_webview_visibility(false);
+        assert_eq!(host.test_dispatched_visible(), [true, false, true]);
+    }
+
+    #[test]
+    fn webview_visibility_hides_for_login_open_error_and_restores() {
+        let mut host = LoginHost::new_without_window(fake_school(), || 0);
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 64.0), egui::vec2(800.0, 400.0));
+        host.set_web_area(rect, 1.0);
+        host.sync_webview_visibility(false);
+        assert_eq!(host.test_dispatched_visible(), [true]);
+
+        host.sync_webview_visibility(true);
+        assert_eq!(
+            host.test_dispatched_visible(),
+            [true, false],
+            "main.rs 的 jw_login_open_error 在场时应隐藏网页"
+        );
+
+        host.sync_webview_visibility(false);
+        assert_eq!(host.test_dispatched_visible(), [true, false, true]);
+    }
+
+    #[test]
+    fn should_consume_result_on_leaving_page_only_for_parsed() {
+        let parsed = LoginHostResult::Parsed(Box::new(ParsedCapture {
+            courses: Vec::new(),
+            attempts: Vec::new(),
+            school: fake_school(),
+            start_date: String::new(),
+            snackbars: Vec::new(),
+            protocol_type: String::new(),
+            raw_source: String::new(),
+            captured_periods: Vec::new(),
+        }));
+        assert!(should_consume_result_on_leaving_page(&parsed));
+        assert!(!should_consume_result_on_leaving_page(
+            &LoginHostResult::Closed
+        ));
+        assert!(!should_consume_result_on_leaving_page(
+            &LoginHostResult::Pending
+        ));
+        assert!(!should_consume_result_on_leaving_page(
+            &LoginHostResult::FetchError(String::new())
+        ));
+        assert!(!should_consume_result_on_leaving_page(
+            &LoginHostResult::EmptyCourses
+        ));
     }
 }

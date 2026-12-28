@@ -3549,6 +3549,7 @@ impl eframe::App for ShellApp {
         // pump 之前取走并消费——与安卓 onSchoolSelected 后立刻进
         // WebViewLogin 同一拍, 不跨帧滞留。
         self.consume_pending_login_open(frame);
+        self.close_jw_login_host_if_left_page();
         // M-071 批次 3: 教务登录壳宿主每帧推进一次。
         if let Some(host) = self.jw_login_host.as_mut() {
             host.pump();
@@ -4274,23 +4275,58 @@ impl ShellApp {
                 Subpage::CreatePeriodTable => {
                     route_seam::create_period_table::paint(self, ui, scheme)
                 }
-                // M-071 批次 3: 登录窗是 wry 子窗口, 不在 egui 里绘制内容;
-                // 本子页只给用户一个"登录窗已打开"的占位提示, 真实窗口
-                // 生命周期由 jw_login_host 字段持有, 每帧 pump 一次
-                // (见 eframe::App::ui 里的调用)。
+                // fix/jw-login-webview: 登录窗是 wry 子窗口, 不在 egui 里
+                // 绘制内容; 本子页负责给它留出三段布局——顶部 64 点高的
+                // 空白区域(留给以后的工具条, 本批先不放任何内容)、底部
+                // 既有的抓取条、中间剩下的全部区域原样换算成物理像素
+                // 每帧下发给 `LoginHost::set_web_area`, 窗口缩放或显示
+                // 比例变化时网页区域自然跟着变。真实窗口生命周期由
+                // `jw_login_host` 字段持有, 每帧 pump 一次(见
+                // `eframe::App::ui` 里的调用)。
                 Subpage::JwWebViewLogin => {
-                    styled_label(
-                        ui,
-                        "登录网页窗口已打开，请在弹出的窗口里完成登录。",
-                        TypeToken::BodyMedium,
-                        scheme.on_surface,
+                    let full_rect = ui.available_rect_before_wrap();
+                    let toolbar_height = 64.0_f32.min(full_rect.height());
+                    let toolbar_rect = egui::Rect::from_min_size(
+                        full_rect.min,
+                        egui::vec2(full_rect.width(), toolbar_height),
                     );
-                    ui.add_space(8.0);
+                    // 顶部工具条占位区域: 本批先保持空白。
+                    ui.allocate_rect(toolbar_rect, egui::Sense::hover());
+                    let below_toolbar = egui::Rect::from_min_max(
+                        egui::pos2(full_rect.left(), toolbar_rect.bottom()),
+                        full_rect.max,
+                    );
                     // M-071 批次 0: 「导入此页」真实可点入口——对位安卓
                     // `CaptureBar`/`onCapturePage`, 画在主窗口(登录网页是
                     // 独立 wry 子窗口, 不在 egui 树里, 这一处布局与安卓
-                    // 不同, 在回复里单独记档)。
-                    self.paint_jw_import_capture_bar(ui, scheme, settings_style.liquid_glass);
+                    // 不同, 在回复里单独记档)。固定贴在底部, 用它实际
+                    // 占用的高度反推中间给网页的区域, 条本身高度变化时
+                    // (语言切换折行等)网页区域跟着重算, 不写死常量。
+                    let capture_bar_rect = ui
+                        .scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(below_toolbar)
+                                .layout(egui::Layout::bottom_up(egui::Align::Min)),
+                            |ui| {
+                                self.paint_jw_import_capture_bar(
+                                    ui,
+                                    scheme,
+                                    settings_style.liquid_glass,
+                                );
+                            },
+                        )
+                        .response
+                        .rect;
+                    let web_rect = egui::Rect::from_min_max(
+                        below_toolbar.min,
+                        egui::pos2(below_toolbar.right(), capture_bar_rect.top()),
+                    );
+                    let pixels_per_point = ui.ctx().pixels_per_point();
+                    let login_error_present = self.jw_login_open_error.is_some();
+                    if let Some(host) = self.jw_login_host.as_mut() {
+                        host.set_web_area(web_rect, pixels_per_point);
+                        host.sync_webview_visibility(login_error_present);
+                    }
                 }
             }
             // C05a 续批: 打开失败(wry 建窗错误)的用户可见反馈, 复用教务
@@ -4472,6 +4508,30 @@ impl ShellApp {
                     sleepy_app::jw_login::open_request::open_failure_message(&err),
                 );
             }
+        }
+    }
+
+    /// fix/jw-login-webview: 子页栈里不再有 `JwWebViewLogin`(用户点返回、
+    /// 切到别的底部页面等)时关闭并释放登录宿主——网页随 `webview` 句柄
+    /// drop 一并消失, 正在进行的抓取经 `LoginHost::close` 内部取消。
+    /// 这里只处理"离开已经发生"的收尾, 不在此触发任何额外导航: 已经
+    /// 拿到解析成功结果(`Parsed`)时仍要经 `consume_jw_login_result`
+    /// 走既有落库预览流程; 其余(`Closed` 等)只释放, 不再调用
+    /// `apply_jw_login_outcome_action` 的退回选校页动作, 避免对已经
+    /// 发生过的页面切换(`close_subpage`/`push_subpage`)再叠加一次、
+    /// 多弹一次页面(`consume_jw_login_result` 对 `Closed` 分支的既有
+    /// 处理是退回选校页, 本方法据此只对 `Parsed` 放行)。
+    fn close_jw_login_host_if_left_page(&mut self) {
+        if self.subpages.contains(&Subpage::JwWebViewLogin) {
+            return;
+        }
+        let Some(mut host) = self.jw_login_host.take() else {
+            return;
+        };
+        host.close();
+        let result = host.into_result();
+        if sleepy_app::jw_login::host_wiring::should_consume_result_on_leaving_page(&result) {
+            self.consume_jw_login_result(result);
         }
     }
 
