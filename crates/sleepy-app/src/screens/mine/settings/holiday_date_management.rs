@@ -268,12 +268,24 @@ mod tests {
 
     #[test]
     fn clicking_header_expands_group_without_emitting_edit() {
+        // 不猜测像素坐标: 先定位标题文本("settings_holiday_dates", 测试用
+        // `string` 回显 key 本身)的绘制位置, 在其正上方一点点击整行标题头,
+        // 与 clicking_add_button_* 用填色定位控件同一思路, 避免布局细节
+        // (内边距/行高)变化导致坐标漂移。
         let ctx = new_ctx();
         let mut expansion = ExpansionState::default();
         let segs: Vec<HolidayRange> = vec![];
-        // 标题头顶端对位最外层卡片顶端(card_frame inner_margin=ZERO, 标题
-        // 头是第一个绘制元素), 取卡片顶部偏下一点的坐标点击。
-        let click_pos = pos2(PANE_W / 2.0, 12.0);
+        let (shapes, _) = frame(&ctx, &mut expansion, &segs, vec![]);
+        let title_pos = shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.job.text.contains("settings_holiday_dates") => {
+                    Some(t.pos)
+                }
+                _ => None,
+            })
+            .expect("title text shape present");
+        let click_pos = pos2(title_pos.x + 4.0, title_pos.y + 2.0);
         let (_, editing) = frame(&ctx, &mut expansion, &segs, click_at(click_pos));
         assert!(expansion.is_expanded(DATES_GROUP_KEY));
         assert!(editing.is_none());
