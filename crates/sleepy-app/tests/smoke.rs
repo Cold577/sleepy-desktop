@@ -655,6 +655,19 @@ fn smoke_scene_gtk_coexist() {
     );
     assert!(result.is_ok(), "eframe run_native failed: {result:?}");
     println!("[smoke-scene-ok] gtk_coexist");
+    // fix/smoke-gtk-exit: 成功标记打印后在子进程路径(CHILD_ENV 存在,
+    // 已在函数开头提前返回排除非子进程路径)直接 flush+exit(0), 跳过
+    // 测试线程后续的线程局部析构。现象(非本次修复根因): 场景判据全部
+    // 通过、已打印成功标记后进程不退出, 线程快照显示主线程与测试线程
+    // 停在 futex_do_wait, 同时 WebKit 的 ReceiveQueue/VBlankMonitor/
+    // WebsiteDataStore 等线程仍活着, 卡在测试函数返回之后的线程收尾,
+    // 不在场景逻辑里; gdb 因作业容器无 ptrace 权限(ptrace: Inappropriate
+    // ioctl for device)抓不到调用栈, 根因尚未定位。此处只是绕过收尾
+    // 阶段, 不是修复根因。断言全部已在上面完成, 任何断言失败都会在
+    // 到达这里之前以 panic 结束子进程(非零退出码), 不受此 exit 影响。
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(0);
 }
 
 #[test]
