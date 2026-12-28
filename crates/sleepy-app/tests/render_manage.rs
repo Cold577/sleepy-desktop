@@ -343,3 +343,127 @@ fn edit_table_save_button_above_delete_button_with_correct_label() {
         .expect("删除按钮应上屏");
     assert!(save_y < delete_y, "保存按钮应排在删除按钮上方");
 }
+
+/// 待执行提示条窄宽度(360): 按钮文字完整落在卡片内, 不与说明文字重叠;
+/// 点按钮得到 ModifyPolicy(点击前先空画两帧)。
+#[test]
+fn pending_policy_banner_modify_button_fits_card_at_narrow_width() {
+    use egui::{Context, Event, Modifiers, PointerButton, RawInput, Shape};
+    use sleepy_app::render::manage::EditTableAction;
+    use sleepy_app::screens::manage::edit_table::{
+        EditTableForm, SchedulePolicy, TimeSlotEditorUiState,
+    };
+    use sleepy_app::theme::fonts::install_fonts;
+    use sleepy_app::theme::palette::light_scheme;
+
+    const SCREEN_W: f32 = 360.0;
+    // 页面外边距16 + 提示条卡内边距16, 两侧各一次 = 卡内容右边界。
+    const CARD_RIGHT_EDGE: f32 = SCREEN_W - 16.0 - 16.0;
+
+    fn base_input() -> RawInput {
+        RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(SCREEN_W, 900.0),
+            )),
+            ..Default::default()
+        }
+    }
+
+    fn frame(
+        c: &Context,
+        input: RawInput,
+        form: &mut EditTableForm,
+        editor: &mut TimeSlotEditorUiState,
+    ) -> (egui::FullOutput, Option<EditTableAction>) {
+        let scheme = light_scheme();
+        let mut action = None;
+        let mut out = c.run_ui(input, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    action = sleepy_app::render::manage::show_edit_table_form_with_editor(
+                        ui,
+                        &scheme,
+                        form,
+                        SchedulePolicy::DetachCopy,
+                        true,
+                        false,
+                        None,
+                        editor,
+                        &[],
+                        None,
+                    );
+                });
+        });
+        out.textures_delta.clear();
+        (out, action)
+    }
+
+    fn find_text_rect(out: &egui::FullOutput, text: &str) -> egui::Rect {
+        out.shapes
+            .iter()
+            .find_map(|cl| match &cl.shape {
+                Shape::Text(t) if t.galley.job.text == text => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("应画出文本 {text}"))
+    }
+
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let mut form = EditTableForm {
+        name: "大三上".to_owned(),
+        start_date: "2026-09-07".to_owned(),
+        max_week_text: "20".to_owned(),
+        rows: Vec::new(),
+        stored_config: None,
+        baseline_time_json: String::new(),
+        baseline_config_json: String::new(),
+    };
+    let mut editor = TimeSlotEditorUiState::default();
+    let base = base_input();
+    // 点击前先空画两帧。
+    frame(&ctx, base.clone(), &mut form, &mut editor);
+    let (laid_out, _) = frame(&ctx, base.clone(), &mut form, &mut editor);
+
+    let button_rect = find_text_rect(&laid_out, "修改");
+    let banner_text = "待执行：只改本课表作息 · 再次保存后生效";
+    let text_rect = find_text_rect(&laid_out, banner_text);
+    assert!(
+        button_rect.max.x <= CARD_RIGHT_EDGE + 0.5,
+        "按钮文字必须完整落在卡片右边界之内, 实得 {button_rect:?}, 卡右边界 {CARD_RIGHT_EDGE}",
+    );
+    assert!(
+        !button_rect.intersects(text_rect),
+        "按钮矩形不得与说明文字矩形重叠: 按钮 {button_rect:?}, 文字 {text_rect:?}",
+    );
+
+    let pos = button_rect.center();
+    let press = RawInput {
+        events: vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+        ],
+        ..base.clone()
+    };
+    frame(&ctx, press, &mut form, &mut editor);
+    let release = RawInput {
+        events: vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }],
+        ..base
+    };
+    let (_, action) = frame(&ctx, release, &mut form, &mut editor);
+    assert_eq!(Some(EditTableAction::ModifyPolicy), action);
+}

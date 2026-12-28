@@ -38,8 +38,8 @@ use sleepy_jw::pipeline::smart_config::{
 };
 
 use crate::render::icons::{
-    paint_icon, CHECK_OUTLINED, DELETE_OUTLINED, INFO_OUTLINED, KEYBOARD_ARROW_DOWN_ROUNDED,
-    KEYBOARD_ARROW_RIGHT_ROUNDED, KEYBOARD_ARROW_UP_ROUNDED,
+    paint_icon, CHECK_OUTLINED, DELETE_OUTLINED, EXPAND_MORE_OUTLINED, INFO_OUTLINED,
+    KEYBOARD_ARROW_DOWN_ROUNDED, KEYBOARD_ARROW_RIGHT_ROUNDED, KEYBOARD_ARROW_UP_ROUNDED,
 };
 use crate::render::measure::TextMeasurer as _;
 use crate::screens::manage::courses::CourseGroup;
@@ -1675,12 +1675,40 @@ fn paint_basic_info_card(
         });
 }
 
+/// 任意进度旋转图标(choice_menu.rs `paint_rotated_icon` 只支持 0/180 两态,
+/// 本函数支持连续 progress∈[0,1] 以配合 animate_bool_with_time 动画)。
+fn paint_icon_rotated_progress(
+    painter: &egui::Painter,
+    icon: &crate::render::icons::Icon,
+    rect: egui::Rect,
+    tint: Color32,
+    progress: f32,
+) {
+    if progress <= 0.0 {
+        paint_icon(painter, icon, rect, tint);
+        return;
+    }
+    let angle = progress * std::f32::consts::PI;
+    let (sin, cos) = angle.sin_cos();
+    let mut mesh = crate::render::icons::icon_mesh(icon, rect, tint);
+    let center = rect.center();
+    for vertex in &mut mesh.vertices {
+        let v = vertex.pos - center;
+        vertex.pos = center + egui::vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// 节次卡表头(EditTableScreen.kt :284-320 AccordionHeader 两行 + 24dp 箭头):
 /// 第一行标题同卡标题字阶, 第二行 BodySmall on_surface_variant 节数+展开态
-/// 文案; 整行可点, 返回是否被点击(调用方据此切换折叠态)。
+/// 文案; 整行可点, 返回是否被点击(调用方据此切换折叠态)。箭头经典主题用
+/// EXPAND_MORE_OUTLINED 按 animate_bool_with_time 连续旋转 0°→180°
+/// (AccordionChevron, AccordionControls.kt:74-90); 液态玻璃主题换符号不转
+/// (单独箭头按钮形态, 现状已对)。
 fn paint_time_slots_header(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
+    glass: bool,
     row_count: usize,
     expanded: bool,
 ) -> bool {
@@ -1688,6 +1716,9 @@ fn paint_time_slots_header(
     const PAD_Y: f32 = 16.0;
     const ARROW_DP: f32 = 24.0;
     const LINE_GAP: f32 = 4.0;
+    // 经典 accordionEffectsSpec 未钉死具体数值(基线记 None, 走
+    // MaterialTheme.motionScheme 默认档); 桌面取一个近似的 fast 档时长。
+    const CHEVRON_ANIM_MS: f32 = 200.0;
     let mut title_format = text_format(TypeToken::TitleSmall);
     title_format.font_id.family = crate::theme::fonts::bold_family();
     title_format.color = scheme.on_surface;
@@ -1737,12 +1768,27 @@ fn paint_time_slots_header(
         egui::pos2(rect.max.x - PAD_X - ARROW_DP * 0.5, rect.center().y),
         egui::vec2(ARROW_DP, ARROW_DP),
     );
-    let icon = if expanded {
-        &KEYBOARD_ARROW_UP_ROUNDED
+    if glass {
+        let icon = if expanded {
+            &KEYBOARD_ARROW_UP_ROUNDED
+        } else {
+            &KEYBOARD_ARROW_DOWN_ROUNDED
+        };
+        paint_icon(ui.painter(), icon, icon_rect, scheme.on_surface_variant);
     } else {
-        &KEYBOARD_ARROW_DOWN_ROUNDED
-    };
-    paint_icon(ui.painter(), icon, icon_rect, scheme.on_surface_variant);
+        let progress = ui.ctx().animate_bool_with_time(
+            ui.scope_id().with("time_slots_chevron"),
+            expanded,
+            CHEVRON_ANIM_MS / 1000.0,
+        );
+        paint_icon_rotated_progress(
+            ui.painter(),
+            &EXPAND_MORE_OUTLINED,
+            icon_rect,
+            scheme.on_surface_variant,
+            progress,
+        );
+    }
     response.clicked()
 }
 
@@ -1763,7 +1809,7 @@ fn paint_time_slots_card(
         .corner_radius(form_card_corner(glass))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            if paint_time_slots_header(ui, scheme, form.rows.len(), editor.slots_expanded) {
+            if paint_time_slots_header(ui, scheme, glass, form.rows.len(), editor.slots_expanded) {
                 editor.slots_expanded = !editor.slots_expanded;
             }
             if editor.slots_expanded {
@@ -1935,15 +1981,19 @@ pub fn time_slot_row_label(row: &TimeSlotRow) -> String {
 }
 /// 待执行策略提示条(PendingPolicyBanner.kt 对照, 整宽卡): secondaryContainer
 /// 底, 横16竖12内边距, 经典圆角 ShapeToken::Large / 液态玻璃 26; 左 18dp
-/// INFO_OUTLINED(on_secondary_container), 间距8, 中间 BodyMedium 可换行文案
-/// 占满剩余宽, 间距8, 右侧"修改"文字按钮(最小高48, 内边距横12竖6,
-/// LabelLarge primary)。返回按钮是否被点击。
+/// INFO_OUTLINED(on_secondary_container), 间距8, 中间 BodyMedium 可换行文案,
+/// 间距8, 右侧"修改"文字按钮(最小高48, 内边距横12竖6, LabelLarge 半粗
+/// primary)。先量按钮宽度, 说明文字按"剩余宽度-按钮宽度-两段间距"的宽度
+/// 换行, 不再被按钮挤出卡片; 整行按钮纵向居中。返回按钮是否被点击。
 fn paint_pending_policy_banner(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     glass: bool,
     pending_policy: SchedulePolicy,
 ) -> bool {
+    const ICON_DP: f32 = 18.0;
+    const GAP_DP: f32 = 8.0;
+    const BUTTON_PAD_X: f32 = 12.0;
     let policy_title_key = match pending_policy {
         SchedulePolicy::DetachCopy => "schedule_conflict_option_detach_title",
         SchedulePolicy::CreateNew => "schedule_conflict_option_create_title",
@@ -1964,40 +2014,66 @@ fn paint_pending_policy_banner(
         .corner_radius(corner)
         .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (icon_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-                paint_icon(
-                    ui.painter(),
-                    &INFO_OUTLINED,
-                    icon_rect,
-                    scheme.on_secondary_container,
-                );
-                ui.add_space(8.0);
-                let mut text_format_banner = text_format(TypeToken::BodyMedium);
-                text_format_banner.color = scheme.on_secondary_container;
-                let text_job =
-                    egui::text::LayoutJob::single_section(banner_text.clone(), text_format_banner);
-                ui.add(egui::Label::new(text_job).wrap());
-                ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.scope(|ui| {
-                        ui.spacing_mut().button_padding = egui::vec2(12.0, 6.0);
-                        let mut button_format = text_format(TypeToken::LabelLarge);
-                        button_format.color = scheme.primary;
-                        let button_job = egui::text::LayoutJob::single_section(
-                            modify_label.clone(),
-                            button_format,
-                        );
-                        let button = egui::Button::new(egui::WidgetText::from(button_job))
-                            .frame(false)
-                            .min_size(egui::vec2(0.0, ACTION_TOUCH_TARGET_DP));
-                        if ui.add(button).clicked() {
-                            clicked = true;
-                        }
-                    });
-                });
-            });
+            ui.set_width(ui.available_width());
+            // 先量按钮宽度(半粗 LabelLarge primary), 再决定说明文字换行宽度。
+            let mut button_format = text_format(TypeToken::LabelLarge);
+            button_format.font_id.family = crate::theme::fonts::medium_family();
+            button_format.color = scheme.primary;
+            let button_galley = ui
+                .painter()
+                .layout_job(egui::text::LayoutJob::single_section(
+                    modify_label.clone(),
+                    button_format,
+                ));
+            let button_w = button_galley.size().x + BUTTON_PAD_X * 2.0;
+            let button_h = ACTION_TOUCH_TARGET_DP;
+            let text_col_w = (ui.available_width() - ICON_DP - GAP_DP - button_w - GAP_DP).max(0.0);
+            let mut text_format_banner = text_format(TypeToken::BodyMedium);
+            text_format_banner.color = scheme.on_secondary_container;
+            let mut text_job =
+                egui::text::LayoutJob::single_section(banner_text.clone(), text_format_banner);
+            text_job.wrap.max_width = text_col_w;
+            let text_galley = ui.painter().layout_job(text_job);
+            let row_h = text_galley.size().y.max(ICON_DP).max(button_h);
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), row_h),
+                egui::Sense::hover(),
+            );
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(rect.min.x + ICON_DP * 0.5, rect.center().y),
+                egui::vec2(ICON_DP, ICON_DP),
+            );
+            paint_icon(
+                ui.painter(),
+                &INFO_OUTLINED,
+                icon_rect,
+                scheme.on_secondary_container,
+            );
+            let text_x = rect.min.x + ICON_DP + GAP_DP;
+            let text_y = rect.center().y - text_galley.size().y * 0.5;
+            ui.painter().galley(
+                egui::pos2(text_x, text_y),
+                text_galley.clone(),
+                scheme.on_secondary_container,
+            );
+            let button_rect = egui::Rect::from_min_size(
+                egui::pos2(rect.max.x - button_w, rect.center().y - button_h * 0.5),
+                egui::vec2(button_w, button_h),
+            );
+            let button_response = ui.interact(
+                button_rect,
+                ui.scope_id().with("pending_policy_modify"),
+                egui::Sense::click(),
+            );
+            let button_text_pos = egui::pos2(
+                button_rect.center().x - button_galley.size().x * 0.5,
+                button_rect.center().y - button_galley.size().y * 0.5,
+            );
+            ui.painter()
+                .galley(button_text_pos, button_galley.clone(), scheme.primary);
+            if button_response.clicked() {
+                clicked = true;
+            }
         });
     clicked
 }
