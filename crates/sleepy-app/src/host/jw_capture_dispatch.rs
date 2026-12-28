@@ -238,12 +238,15 @@ mod tests {
     #[test]
     fn eams5_ahu_dispatches_ahu_template_not_plain() {
         // :798-800 两处 contains(ignoreCase=true) 任一命中 ahu.edu.cn 都
-        // 走 JwAhuCapture.FETCH_JS, 不是常规 EAMS5_FETCH_JS。
+        // 走 JwAhuCapture.FETCH_JS, 不是常规 EAMS5_FETCH_JS。前缀取自
+        // school.url(:793 eams5PathPrefixFor(school.url)), 与 AHU 判定
+        // (:798-800, school.url 或 wv.url 任一命中即可)各走各的取值
+        // 来源, 这里 school_url 同时命中两者以贴近真实安大场景。
         let d = dispatch_capture(
             Some("eams5"),
             "https://jw.ahu.edu.cn/student/for-std/x",
             false,
-            "",
+            "https://jw.ahu.edu.cn/student/for-std/x",
         );
         match d {
             CaptureDispatch::Script { js, timeout_ms } => {
@@ -316,16 +319,12 @@ mod tests {
     }
 
     #[test]
-    fn classic_eams_and_eams_and_zf_new_fall_back_to_frame() {
-        assert_eq!(
-            dispatch_capture(
-                Some("eams5"),
-                "https://portal.example",
-                false,
-                "https://jw.ahu.edu.cn",
-            ),
-            CaptureDispatch::Frame,
-        );
+    fn zf_new_falls_back_to_frame() {
+        // eams5(含 AHU)本批(jw-buaa-eams5)已接上脚本, 不再落回 Frame,
+        // 旧测试把"桌面尚无脚本"的回落当预期锁死, 随脚本接入已失效,
+        // 迁到 eams5_dispatches_prefix_substituted_script /
+        // eams5_ahu_dispatches_ahu_template_not_plain 覆盖; 这里只留
+        // zf_new(桌面仍无脚本模板, 继续按既有行为落回 Frame)。
         assert_eq!(
             dispatch_capture(Some("zf_new"), "https://x.example", false, ""),
             CaptureDispatch::Frame,

@@ -885,7 +885,10 @@ mod tests {
         assert_eq!(math.day, 1, "星期一(weekday=1)");
         assert_eq!((math.start_node, math.end_node), (1, 2));
         assert_eq!((math.start_week, math.end_week), (1, 16));
-        assert_eq!(math.room, "A101");
+        // JwEams5Parser.kt:254-262 AHU 形态 room 是 campus+building+room 三段
+        // 空格拼接(非 HFUT 单字符串 room.nameZh), 夹具 campus=龙河校区/
+        // building=博学南楼/room=A101。
+        assert_eq!(math.room, "龙河校区 博学南楼 A101");
         assert_eq!(math.teacher, "张教授");
     }
 
