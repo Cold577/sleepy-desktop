@@ -43,7 +43,10 @@ use wry::{WebContext, WebView};
 use crate::host::jw_capture_dispatch;
 use crate::host::jw_fetch_runtime::JwFetchRuntime;
 use crate::host::jw_fetch_session::{JwFetchSession, JwFetchSessionAction};
-use crate::jw_login::capture_bridge::{bridge_capture, CaptureBridgeError, ParsedCapture};
+use crate::host::jw_wisedu::WiseduCapture;
+use crate::jw_login::capture_bridge::{
+    bridge_capture, resolve_protocol_type, CaptureBridgeError, ParsedCapture,
+};
 use crate::jw_login::runtime::{NavigationUrlState, ViewportTimer};
 use crate::jw_login::shell::{
     drain_login_shell_commands, open_login_webview, request_frame_capture, LoginCaptureState,
@@ -79,6 +82,15 @@ pub enum LoginHostResult {
     FetchError(String),
     /// 抓取成功但协议判定或解析失败 (同上 `catch` 分支, 解析子因)。
     ParseError(CaptureBridgeError),
+    /// 上海交大医学院(shsmu)按日期排课、尚无可确认开学日期的抓取(对位
+    /// 安卓 :1288 `isDatedCapture` 为真分支的弹框前置): 调用方(main.rs)
+    /// 收到后应弹 `jw_shsmu_start_date` 对话, 确认后把绑定产物经
+    /// `bridge_capture` 走同一条成功路径, 本结构不自行弹框(断点
+    /// C/D 不碰任何 GUI)。
+    NeedsStartDate {
+        capture: Box<WiseduCapture>,
+        current_url: String,
+    },
     /// 用户关闭登录窗口 (断点 F 用户返回对位), 且会话尚未产出任何终态结果。
     Closed,
 }
@@ -197,10 +209,25 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
                     .lock()
                     .map(|n| n.last_url().to_string())
                     .unwrap_or_default();
-                self.result = match bridge_capture(&capture, &current_url) {
-                    Ok(parsed) => LoginHostResult::Parsed(Box::new(parsed)),
-                    Err(err) => LoginHostResult::ParseError(err),
-                };
+                // jw-shsmu-start-date 批: 对位安卓 :1288-1291——协议判定
+                // 出 shsmu 且 `isDatedCapture` 为真时, 先弹框拿第一周日期,
+                // 不直接调 `bridge_capture`(安卓同一分支下 `parseHtml` 同样
+                // 要等 `bind` 之后才跑)。协议判定复用 `bridge_capture` 内部
+                // 同一个 `resolve_protocol_type`, 不重写一份判定逻辑。
+                let is_shsmu_dated = resolve_protocol_type(&capture, &current_url).as_deref()
+                    == Some("shsmu")
+                    && sleepy_jw::calendar::shsmu::is_dated_capture(&capture.data);
+                if is_shsmu_dated {
+                    self.result = LoginHostResult::NeedsStartDate {
+                        capture: Box::new(capture),
+                        current_url,
+                    };
+                } else {
+                    self.result = match bridge_capture(&capture, &current_url) {
+                        Ok(parsed) => LoginHostResult::Parsed(Box::new(parsed)),
+                        Err(err) => LoginHostResult::ParseError(err),
+                    };
+                }
             }
             JwFetchSessionAction::Error(err) => {
                 self.result = LoginHostResult::FetchError(err.hint.clone());
@@ -993,5 +1020,117 @@ mod tests {
             sleepy_jw::parsers::eams5_capture::FETCH_JS,
             sleepy_jw::parsers::eams5_capture::AHU_FETCH_JS
         );
+    }
+
+    /// jw-shsmu-start-date 批: 上海交大医学院按日期排课样本(沿用
+    /// `sleepy-jw` 既有核实夹具 `longtail_undergrad_clock.rs` 的
+    /// `CAPTURE` 同款 JSON 形状, 本文件不新编课表字段语义)。
+    const SHSMU_DATED_CAPTURE: &str = r#"{"sleepyShsmuCapture":true,"rangeStart":"2026-10-12","rangeEnd":"2026-10-18","list":[{"Curriculum":"解剖学","Start":"2026-10-13T08:00:00","End":"2026-10-13T09:30:00","Teacher":"张老师","ClassroomAcademy":"实验室"}]}"#;
+
+    fn shsmu_wisedu_envelope(capture_id: &str) -> String {
+        serde_json::json!({
+            "ok": true,
+            "captureId": capture_id,
+            "data": SHSMU_DATED_CAPTURE,
+            "periods": [],
+        })
+        .to_string()
+    }
+
+    /// 对位安卓 :1288 `isDatedCapture` 为真分支的弹框前置: 未绑定的
+    /// shsmu 按日期排课抓取不该直接落 `Parsed`(那样会跳过弹框, 等同
+    /// "没有问, 解析结果为空课表"的桌面缺口本身), 必须停在
+    /// `NeedsStartDate` 上等调用方弹框。
+    #[test]
+    fn unbound_shsmu_dated_capture_needs_start_date_not_parsed() {
+        let mut school = fake_school();
+        school.ty = Some("shsmu".to_string());
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.session
+            .runtime_mut()
+            .evaluate_fetch_with_timeout("js", 5000, "cap-shsmu", false);
+        host.push_event_for_test(LoginShellEvent::WiseduResult(shsmu_wisedu_envelope(
+            "cap-shsmu",
+        )));
+        host.pump();
+        match host.into_result() {
+            LoginHostResult::NeedsStartDate { capture, .. } => {
+                assert_eq!(capture.data, SHSMU_DATED_CAPTURE);
+            }
+            other => panic!("未绑定的 shsmu 按日期排课抓取应落 NeedsStartDate, 实际 {other:?}"),
+        }
+    }
+
+    /// 确认第一周日期之后(对位 main.rs 消费 `NeedsStartDate` 的接线):
+    /// `bind` → `bridge_capture` 应得到非空课程、正确周次、且
+    /// `dated_origin` 是所选日期所在周的周一。
+    #[test]
+    fn bound_shsmu_dated_capture_bridges_into_courses_with_dated_origin() {
+        let mut school = fake_school();
+        school.ty = Some("shsmu".to_string());
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.session
+            .runtime_mut()
+            .evaluate_fetch_with_timeout("js", 5000, "cap-shsmu", false);
+        host.push_event_for_test(LoginShellEvent::WiseduResult(shsmu_wisedu_envelope(
+            "cap-shsmu",
+        )));
+        host.pump();
+        let (mut capture, current_url) = match host.into_result() {
+            LoginHostResult::NeedsStartDate {
+                capture,
+                current_url,
+            } => (*capture, current_url),
+            other => panic!("应先落 NeedsStartDate, 实际 {other:?}"),
+        };
+        let first_week_date = "2026-10-13";
+        let bound = sleepy_jw::calendar::shsmu::bind(
+            &capture.data,
+            first_week_date,
+            sleepy_jw::calendar::shsmu::Basis::UserConfirmed,
+        )
+        .expect("范围内日期应可成功绑定");
+        capture.data = bound;
+        let parsed =
+            bridge_capture(&capture, &current_url).expect("绑定后的 JSON 应可正常解析出课程");
+        assert!(!parsed.courses.is_empty(), "绑定后课表不应为空");
+        assert_eq!(
+            parsed.courses[0].start_week, 1,
+            "周次应按绑定的第一周重新计算"
+        );
+        let expected_monday = sleepy_jw::calendar::shsmu::monday(first_week_date)
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            parsed.dated_origin.as_deref(),
+            Some(expected_monday.as_str())
+        );
+    }
+
+    /// 非 shsmu 协议不受影响: 同一套 `Captured` 分流逻辑下, cnu 样本
+    /// 应继续直接落 `Parsed`(回归锁, 复用上方
+    /// `wisedu_result_bridge_reaches_insertable_courses` 同一夹具形状)。
+    #[test]
+    fn non_shsmu_capture_is_unaffected_by_dated_capture_gate() {
+        let html = r#"<table><tbody><tr><td>节次</td><td><div class='curriculum-item'><div><span>课程甲</span></div><div>张</div><div>1-2周[1-2节]</div><div>A</div></div></td><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody></table>"#;
+        let mut school = fake_school();
+        school.ty = Some("cnu".to_string());
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.session
+            .runtime_mut()
+            .evaluate_fetch_with_timeout("js", 5000, "cap-cnu2", false);
+        let wisedu_json = serde_json::json!({
+            "ok": true,
+            "captureId": "cap-cnu2",
+            "data": html,
+            "periods": [],
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::WiseduResult(wisedu_json));
+        host.pump();
+        match host.into_result() {
+            LoginHostResult::Parsed(capture) => assert!(!capture.courses.is_empty()),
+            other => panic!("非 shsmu 协议应继续直接落 Parsed, 实际 {other:?}"),
+        }
     }
 }

@@ -39,7 +39,12 @@ pub enum JwLoginOutcomeAction {
 /// 分支调用本函数, 后者归断点 E 既有落库尾段处理, 不在本函数职责内）。
 pub fn decide_jw_login_outcome_action(result: &LoginHostResult) -> Option<JwLoginOutcomeAction> {
     match result {
-        LoginHostResult::Pending | LoginHostResult::Parsed(_) => None,
+        // `NeedsStartDate` 同 `Parsed` 一样不是本收口处理的结局(调用方
+        // 在 `consume_jw_login_result` 里先于本函数拦下, 弹
+        // `jw_shsmu_start_date` 对话, 不落本函数的两种动作)。
+        LoginHostResult::Pending
+        | LoginHostResult::Parsed(_)
+        | LoginHostResult::NeedsStartDate { .. } => None,
         LoginHostResult::FetchError(hint) => {
             Some(JwLoginOutcomeAction::ShowErrorAndReturnToSchoolSelect {
                 message: hint.clone(),
@@ -83,6 +88,7 @@ mod tests {
             protocol_type: String::new(),
             raw_source: String::new(),
             captured_periods: Vec::new(),
+            dated_origin: None,
         };
         assert_eq!(
             decide_jw_login_outcome_action(&LoginHostResult::Parsed(Box::new(capture))),

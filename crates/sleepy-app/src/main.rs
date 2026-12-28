@@ -328,6 +328,17 @@ struct JwCatalogNotice {
     school: sleepy_jw::catalog::School,
 }
 
+/// jw-shsmu-start-date 批: `LoginHostResult::NeedsStartDate` 落地后的
+/// 待确认态(对位安卓 `shsmuStartReply` 挂起点 :1134-1141 + 弹框文本态
+/// `firstWeekDate`/`calendarError` :1289-1290), 只在用户确认/取消之前
+/// 存在, 本批不跨会话持久化。
+struct JwShsmuStartDatePending {
+    capture: Box<sleepy_app::host::jw_wisedu::WiseduCapture>,
+    current_url: String,
+    text: String,
+    is_error: bool,
+}
+
 /// P2-4 (c): 宣布后待执行的排查包组装作业。snapshot/school 于宣布时捕获
 /// (对位 exportDiagnosticDump 闭包捕获 :371 snapshot 与 school 入参),
 /// 帧相位走 DumpFramePhase 单点(宣布帧上屏 → 下一帧执行 → 终态帧清)。
@@ -451,6 +462,10 @@ struct ShellApp {
     /// C05a 续批: 选校未通过准入 (`!canImport || isUnverified`) 时的
     /// catalogNotice 提示弹窗态, 对位安卓同名文案、不跳转。
     jw_catalog_notice: Option<JwCatalogNotice>,
+    /// jw-shsmu-start-date 批: 对位安卓 `shsmuStartReply`(:1134-1141 挂起
+    /// 点 + :1288 弹框)——`LoginHostResult::NeedsStartDate` 落地后挂进本
+    /// 字段等用户确认/取消, 不跨帧外的其它用途。
+    jw_shsmu_start_date: Option<JwShsmuStartDatePending>,
     /// C05a 续批: 登录窗口创建失败 (wry 建窗错误, 安卓同一入口不会出现
     /// 这个失败态, 是桌面平台特有分支) 的用户可见反馈, 复用
     /// `show_jw_error_dialog` 骨架渲染。
@@ -777,6 +792,7 @@ impl ShellApp {
             jw_login_host: None,
             pending_login_open: None,
             jw_catalog_notice: None,
+            jw_shsmu_start_date: None,
             jw_login_open_error: None,
             last_diagnostic_snapshot: None,
             diag_dump_busy: false,
@@ -3762,6 +3778,12 @@ impl ShellApp {
             // 同一条消息要能在 `SchoolSelect` 子页继续显示, 不该只在登录
             // 窗子页才画得出来。
             self.paint_jw_login_open_error(ui, scheme);
+            // jw-shsmu-start-date 批: 对位安卓 `shsmuStartReply?.let` 弹框
+            // 落在 `when(stage)` 之外, 与上面一行同一个"不挑子页"道理——
+            // `NeedsStartDate` 落地时仍停在 `JwWebViewLogin` 子页(窗口已随
+            // host 一起丢弃, 本行只管弹框), 取消后才会跳回选校页, 跳转后
+            // 本字段已清空不会再画。
+            self.paint_jw_shsmu_start_date(ui, scheme);
         });
     }
 
@@ -3947,11 +3969,101 @@ impl ShellApp {
         use sleepy_app::jw_login::host_wiring::LoginHostResult;
         match result {
             LoginHostResult::Parsed(capture) => self.ingest_jw_login_parsed(*capture),
+            LoginHostResult::NeedsStartDate {
+                capture,
+                current_url,
+            } => {
+                self.jw_shsmu_start_date = Some(JwShsmuStartDatePending {
+                    capture,
+                    current_url,
+                    text: String::new(),
+                    is_error: false,
+                });
+            }
             other => {
                 if let Some(action) =
                     sleepy_app::jw_login::outcome::decide_jw_login_outcome_action(&other)
                 {
                     self.apply_jw_login_outcome_action(action);
+                }
+            }
+        }
+    }
+
+    /// jw-shsmu-start-date 批: 弹框绘制 + 动作消费(对位安卓 :1288-1315)。
+    /// 确认: 校验通过才 `bind` → 换 `capture.data` → 走与 `Captured` 分支
+    /// 同一个 `bridge_capture`, 成功进 `ingest_jw_login_parsed`, 失败走与
+    /// `ParseError` 相同的提示路径(`decide_jw_login_outcome_action`)。
+    /// 取消: 清掉待确认字段, 按登录窗静默返回选校页处理(同
+    /// `JwLoginOutcomeAction::ReturnToSchoolSelectSilently`, 对位安卓
+    /// `reply(null)` 分支——没有 errorMsg, 不该凭空造一条提示)。
+    fn paint_jw_shsmu_start_date(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+        let Some(pending) = self.jw_shsmu_start_date.as_mut() else {
+            return;
+        };
+        let locale = self.repo.prefs().get_language();
+        let action = sleepy_app::render::jw_shsmu_start_date::show_jw_shsmu_start_date(
+            ui.ctx(),
+            scheme,
+            &mut pending.text,
+            &mut pending.is_error,
+            &locale,
+        );
+        use sleepy_app::render::jw_shsmu_start_date::JwShsmuStartDateAction;
+        match action {
+            JwShsmuStartDateAction::None => {}
+            JwShsmuStartDateAction::Cancelled => {
+                self.jw_shsmu_start_date = None;
+                self.apply_jw_login_outcome_action(
+                    sleepy_app::jw_login::outcome::JwLoginOutcomeAction::ReturnToSchoolSelectSilently,
+                );
+            }
+            JwShsmuStartDateAction::Confirmed(first_week_date) => {
+                let Some(pending) = self.jw_shsmu_start_date.take() else {
+                    return;
+                };
+                let mut capture = *pending.capture;
+                match sleepy_jw::calendar::shsmu::bind(
+                    &capture.data,
+                    &first_week_date,
+                    sleepy_jw::calendar::shsmu::Basis::UserConfirmed,
+                ) {
+                    Ok(bound) => {
+                        capture.data = bound;
+                        match sleepy_app::jw_login::capture_bridge::bridge_capture(
+                            &capture,
+                            &pending.current_url,
+                        ) {
+                            Ok(parsed) => self.ingest_jw_login_parsed(parsed),
+                            Err(err) => {
+                                if let Some(action) =
+                                    sleepy_app::jw_login::outcome::decide_jw_login_outcome_action(
+                                        &sleepy_app::jw_login::host_wiring::LoginHostResult::ParseError(err),
+                                    )
+                                {
+                                    self.apply_jw_login_outcome_action(action);
+                                }
+                            }
+                        }
+                    }
+                    Err(message) => {
+                        // bind 出错走原有的解析出错提示(对位安卓同一异常
+                        // 分支的 `catch`): 包成 `ParseError`, 复用
+                        // `jw_parse_failed` 两段拼接文案, 不另造一条。
+                        let err = sleepy_app::jw_login::capture_bridge::CaptureBridgeError {
+                            message,
+                            attempts: Vec::new(),
+                        };
+                        if let Some(action) =
+                            sleepy_app::jw_login::outcome::decide_jw_login_outcome_action(
+                                &sleepy_app::jw_login::host_wiring::LoginHostResult::ParseError(
+                                    err,
+                                ),
+                            )
+                        {
+                            self.apply_jw_login_outcome_action(action);
+                        }
+                    }
                 }
             }
         }

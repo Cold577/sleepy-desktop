@@ -221,6 +221,7 @@ mod jw_capture_tests {
             protocol_type: "wisedu".to_string(),
             raw_source: String::new(),
             captured_periods: Vec::new(),
+            dated_origin: None,
         }
     }
 
