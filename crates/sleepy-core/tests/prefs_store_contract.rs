@@ -253,48 +253,62 @@ fn persist_if_changed_writes_only_when_dirty_and_content_differs() {
 
 #[test]
 fn persist_if_changed_keeps_pending_state_on_write_failure() {
-    // 目录只读(临时文件写不进去)时 persist_if_changed 必须把真实 IO 错误
-    // 透传给调用方, 并保留 dirty/旧内容基线, 不悄悄吞错或假装写成功;
-    // 恢复目录可写后立即重试应当成功, 磁盘内容是重试那次写入的新值
-    // (之前失败那次没有留下半个文件)。仅 Unix 适用(chmod 语义)。
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let dir =
-            std::env::temp_dir().join(format!("sleepy-prefs-failwrite-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("sleepy_prefs.json");
-        let mut store = JsonFilePrefs::open(&path).unwrap();
-        store.put_bool(KEY_DARK, true);
-        store.persist().unwrap();
-        assert!(store.persist_if_changed().is_ok(), "刚写完应是无改动空操作");
+    // 与权限无关的失败方式(线上 Linux 容器以 root 运行, chmod 只读对 root 无效):
+    // 写好一次后把目标文件移走, 在目标路径上建一个同名非空目录, 让 write_atomic
+    // 最后一步 rename 必然失败(目标是非空目录)。persist_if_changed 必须把这次
+    // 真实 IO 错误透传给调用方, 并保留 dirty/旧内容基线, 不悄悄吞错或假装写成功;
+    // 删掉占位目录恢复后立即重试应当成功, 磁盘内容是重试那次写入的新值。失败
+    // 那次在同目录留下的临时文件(write_atomic 用固定的 .{file_name}.tmp-{pid}
+    // 路径)必须被重试覆盖并改名掉, 不留残余。Unix/Windows 都适用。
+    let dir = std::env::temp_dir().join(format!("sleepy-prefs-failwrite-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sleepy_prefs.json");
+    let mut store = JsonFilePrefs::open(&path).unwrap();
+    store.put_bool(KEY_DARK, true);
+    store.persist().unwrap();
+    assert!(store.persist_if_changed().is_ok(), "刚写完应是无改动空操作");
 
-        store.put_string(KEY_DISPLAY_MODE, "grid");
-        assert!(store.has_pending_changes());
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let write_result = store.persist_if_changed();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(
-            write_result.is_err(),
-            "只读目录应让临时文件写入失败并透传错误"
-        );
-        assert!(
-            store.has_pending_changes(),
-            "写失败必须保留待写状态, 不能悄悄清掉 dirty"
-        );
-        // 原文件应完好(没有被半截临时文件顶替), 仍是失败前的旧值。
-        let on_disk = JsonFilePrefs::open(&path).unwrap();
-        assert!(on_disk.get_bool(KEY_DARK, false));
-        assert_eq!(on_disk.get_string(KEY_DISPLAY_MODE, "time"), "time");
+    store.put_string(KEY_DISPLAY_MODE, "grid");
+    assert!(store.has_pending_changes());
 
-        // 恢复可写后重试, 成功且磁盘读到最新值。
-        store.persist_if_changed().unwrap();
-        assert!(!store.has_pending_changes());
-        let retried = JsonFilePrefs::open(&path).unwrap();
-        assert_eq!(retried.get_string(KEY_DISPLAY_MODE, "time"), "grid");
+    // 把目标文件挪开, 在同一路径上建一个非空目录, 让随后的 rename 必然失败。
+    let moved_aside = dir.join("sleepy_prefs.json.bak");
+    std::fs::rename(&path, &moved_aside).unwrap();
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("placeholder"), b"x").unwrap();
 
-        std::fs::remove_dir_all(&dir).ok();
-    }
+    let write_result = store.persist_if_changed();
+    assert!(
+        write_result.is_err(),
+        "目标路径被非空目录占用应让 rename 失败并透传错误"
+    );
+    assert!(
+        store.has_pending_changes(),
+        "写失败必须保留待写状态, 不能悄悄清掉 dirty"
+    );
+    // 原文件应完好(没有被半截临时文件顶替), 仍是失败前的旧值。
+    let on_disk = JsonFilePrefs::open(&moved_aside).unwrap();
+    assert!(on_disk.get_bool(KEY_DARK, false));
+    assert_eq!(on_disk.get_string(KEY_DISPLAY_MODE, "time"), "time");
+
+    // 清掉占位目录, 把旧文件挪回原路径, 恢复可写后重试。
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::rename(&moved_aside, &path).unwrap();
+    store.persist_if_changed().unwrap();
+    assert!(!store.has_pending_changes());
+    let retried = JsonFilePrefs::open(&path).unwrap();
+    assert_eq!(retried.get_string(KEY_DISPLAY_MODE, "time"), "grid");
+
+    // 失败那次留下的同目录临时文件(固定路径, 与重试同名)应已被重试覆盖并
+    // 改名掉, 目录里不应有残留的 .tmp 文件。
+    let leftover_tmp: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+        .collect();
+    assert!(leftover_tmp.is_empty(), "重试后不应留下同目录临时文件");
+
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
