@@ -1101,6 +1101,16 @@ struct ShellApp {
     /// `sleepy_app::render::import::show_import_message`)。
     about_toast: Option<String>,
     about_toast_until: Option<f64>,
+    /// G10-004: 关于页「获取更新」按钮真实检查状态机(基线
+    /// AboutScreen.kt:203-222/256-262), 与启动静默检查
+    /// (update_notice/update_check_rx)各自独立、互不影响。
+    about_update_state: sleepy_app::screens::mine::about::UpdateUiState,
+    /// 拉取器可替换: 生产默认真实网络, 测试换成 fixture 闭包, 零外呼。
+    about_update_fetcher: sleepy_app::host::update_notice::UpdateFetcher,
+    /// 后台线程检查结果管道(帧泵 drain; 发送端在线程内附带
+    /// `ctx.request_repaint()`, 保证结果到达后尽快重绘)。
+    about_update_rx:
+        Option<std::sync::mpsc::Receiver<Option<sleepy_app::screens::mine::update::UpdateInfo>>>,
 }
 
 /// 教务更新请求(SleepyNavHost onUpdateFromJw → JwImportActivity
@@ -1379,6 +1389,11 @@ impl ShellApp {
             external_opener: Box::new(sleepy_app::host::external_open::open_external),
             about_toast: None,
             about_toast_until: None,
+            about_update_state: sleepy_app::screens::mine::about::UpdateUiState::Idle,
+            about_update_fetcher: std::sync::Arc::new(
+                sleepy_app::host::update_notice::fetch_update_info,
+            ),
+            about_update_rx: None,
         }
     }
 
@@ -8236,6 +8251,145 @@ mod host_data_wiring {
             Some(sleepy_app::render::strings::resolve_string(
                 "about_qq_no_qq"
             ))
+        );
+    }
+
+    /// G10-004 测试共用: 轮询 drain 直至后台拉取线程落结果或超时, 不真的
+    /// 联网(fetcher 由调用方注入 fixture 闭包, 线程体只跑 fixture)。
+    fn wait_for_about_update_drain(app: &mut ShellApp) {
+        for _ in 0..200 {
+            crate::route_seam::mine_about::drain_about_update_check(app);
+            if app.about_update_rx.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("about_update_rx 迟迟未落结果, 测试 fixture 未在预期时间内完成");
+    }
+
+    #[test]
+    fn about_update_button_checking_guard_blocks_reentrant_click() {
+        // AboutScreen.kt:207-209 checkUpdate() 重入直接 return。
+        use sleepy_app::render::settings::AboutPageAction;
+        let mut app = wired_app();
+        let ctx = app_ctx();
+        app.about_update_state = sleepy_app::screens::mine::about::UpdateUiState::Checking;
+        app.handle_about_page_action(&ctx, Some(AboutPageAction::Card("about_update")));
+        assert!(
+            app.about_update_rx.is_none(),
+            "Checking 态重复点击不应新起后台线程"
+        );
+        assert_eq!(
+            app.about_update_state,
+            sleepy_app::screens::mine::about::UpdateUiState::Checking
+        );
+    }
+
+    #[test]
+    fn about_update_button_click_fetches_new_version_and_sets_update_available() {
+        use sleepy_app::render::settings::AboutPageAction;
+        use sleepy_app::screens::mine::update::UpdateInfo;
+        let mut app = wired_app();
+        let ctx = app_ctx();
+        app.about_update_fetcher = std::sync::Arc::new(|_current| {
+            Some(UpdateInfo {
+                version: "9.9.9".into(),
+                changelog: "新版说明".into(),
+                download_url: "https://example.invalid/app.apk".into(),
+                is_update_available: true,
+            })
+        });
+        app.handle_about_page_action(&ctx, Some(AboutPageAction::Card("about_update")));
+        assert_eq!(
+            app.about_update_state,
+            sleepy_app::screens::mine::about::UpdateUiState::Checking
+        );
+        wait_for_about_update_drain(&mut app);
+        assert_eq!(
+            app.about_update_state,
+            sleepy_app::screens::mine::about::UpdateUiState::UpdateAvailable {
+                version: "9.9.9".into(),
+                changelog: "新版说明".into(),
+                url: "https://example.invalid/app.apk".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn about_update_button_click_no_update_toasts_latest_and_returns_to_idle() {
+        // AboutScreen.kt:256-262: 已是最新 → 弹 about_update_latest(填版本号)
+        // 后立即回到 Idle。
+        use sleepy_app::render::settings::AboutPageAction;
+        use sleepy_app::screens::mine::update::UpdateInfo;
+        let mut app = wired_app();
+        let ctx = app_ctx();
+        app.about_update_fetcher = std::sync::Arc::new(|_current| {
+            Some(UpdateInfo {
+                version: "1.1.0".into(),
+                changelog: String::new(),
+                download_url: String::new(),
+                is_update_available: false,
+            })
+        });
+        app.handle_about_page_action(&ctx, Some(AboutPageAction::Card("about_update")));
+        wait_for_about_update_drain(&mut app);
+        assert_eq!(
+            app.about_update_state,
+            sleepy_app::screens::mine::about::UpdateUiState::Idle
+        );
+        assert_eq!(
+            app.about_toast,
+            Some(
+                sleepy_app::render::strings::resolve_string("about_update_latest")
+                    .replacen("%1$s", "1.1.0", 1)
+            )
+        );
+    }
+
+    #[test]
+    fn about_update_button_click_fetch_failure_sets_failed_check_state() {
+        use sleepy_app::render::settings::AboutPageAction;
+        let mut app = wired_app();
+        let ctx = app_ctx();
+        app.about_update_fetcher = std::sync::Arc::new(|_current| None);
+        app.handle_about_page_action(&ctx, Some(AboutPageAction::Card("about_update")));
+        wait_for_about_update_drain(&mut app);
+        assert_eq!(
+            app.about_update_state,
+            sleepy_app::screens::mine::about::UpdateUiState::Failed {
+                message: sleepy_app::render::strings::resolve_string("error_unknown"),
+                version: String::new(),
+                changelog: String::new(),
+                url: String::new(),
+                is_check_failure: true,
+            }
+        );
+    }
+
+    #[test]
+    fn about_update_button_fetcher_panic_disconnect_sets_failed_check_state() {
+        // 线程断开(fixture panic 导致 tx 未发送即析构)也按失败处理,
+        // 同 fetch 返回 None 的提示口径。
+        use sleepy_app::render::settings::AboutPageAction;
+        let mut app = wired_app();
+        let ctx = app_ctx();
+        app.about_update_fetcher = std::sync::Arc::new(|_current| {
+            panic!("fixture: 模拟后台线程异常断开, 不联网");
+        });
+        let prev_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        app.handle_about_page_action(&ctx, Some(AboutPageAction::Card("about_update")));
+        wait_for_about_update_drain(&mut app);
+        std::panic::set_hook(prev_hook);
+        assert_eq!(
+            app.about_update_state,
+            sleepy_app::screens::mine::about::UpdateUiState::Failed {
+                message: sleepy_app::render::strings::resolve_string("error_unknown"),
+                version: String::new(),
+                changelog: String::new(),
+                url: String::new(),
+                is_check_failure: true,
+            }
         );
     }
 

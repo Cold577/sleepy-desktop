@@ -12,6 +12,9 @@ pub(crate) fn paint(
     scheme: &WakeUpColorScheme,
     settings_style: SettingsStyle,
 ) {
+    // G10-004: 先消费上一帧发起的后台检查结果(有新版/已最新/失败), 再用
+    // 落定后的 about_update_state 构造本帧 AboutUpdateUi。
+    drain_about_update_check(app);
     // P2-4: 版本详情消费基线 about_version_detail 双槽模板,
     // 版本真源 = about.rs VERSION_NAME/VERSION_CODE(基线 v1.1.0/10100)。
     let version = resolve_string("about_version_detail")
@@ -30,6 +33,10 @@ pub(crate) fn paint(
             .filter(|_| app.update_notice.visible())
             .map(|u| u.version.clone()),
         update_check_enabled: app.repo.prefs().is_update_check_enabled(),
+        checking: matches!(
+            app.about_update_state,
+            sleepy_app::screens::mine::about::UpdateUiState::Checking
+        ),
     };
     let about_action = show_about_page(ui, scheme, settings_style, &version, &mut update_ui);
     app.handle_about_page_action(ui.ctx(), about_action);
@@ -162,10 +169,86 @@ pub(crate) fn dispatch(
     ctx: &egui::Context,
     action: &sleepy_app::render::settings::AboutPageAction,
 ) {
+    use sleepy_app::render::settings::AboutPageAction;
+    if matches!(action, AboutPageAction::Card("about_update")) {
+        start_about_update_check(app, ctx);
+        return;
+    }
     if dispatch_feedback_and_qq(app, ctx, action) {
         return;
     }
     if let Some(target) = open_action_target(app, action) {
         let _ = (app.external_opener)(target.as_ref());
+    }
+}
+
+/// G10-004: 获取更新按钮点击入口。基线 AboutScreen.kt:203-222 checkUpdate():
+/// Checking 时重入直接 return(`check_update_guard`); 否则置 Checking 并起
+/// 后台线程拉取, 线程发完结果必须 `ctx.request_repaint()`(帧泵不轮询,
+/// 靠重绘请求触发 `drain_about_update_check` 消费)。与启动静默检查
+/// (`start_update_check`/`update_check_rx`)各自独立管道, 不互相干扰。
+fn start_about_update_check(app: &mut ShellApp, ctx: &egui::Context) {
+    use sleepy_app::screens::mine::about::{check_update_guard, UpdateUiState};
+    if !check_update_guard(&app.about_update_state) {
+        return;
+    }
+    app.about_update_state = UpdateUiState::Checking;
+    let current = sleepy_app::screens::mine::about::VERSION_NAME.to_owned();
+    let fetcher = app.about_update_fetcher.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let result = fetcher(&current);
+        let _ = tx.send(result);
+        ctx.request_repaint();
+    });
+    app.about_update_rx = Some(rx);
+}
+
+/// 帧泵: 后台结果到达即落 `about_update_state`(基线 AboutScreen.kt:256-262
+/// 已是最新→弹提示后立即回到 Idle; 其余结果留态待 UI 消费; 失败/线程断开
+/// 统一归 `Failed{is_check_failure: true}`, message 用 `error_unknown`)。
+pub(crate) fn drain_about_update_check(app: &mut ShellApp) {
+    use sleepy_app::render::strings::resolve_string;
+    use sleepy_app::screens::mine::about::UpdateUiState;
+    let Some(rx) = &app.about_update_rx else {
+        return;
+    };
+    let outcome = match rx.try_recv() {
+        Ok(result) => Some(result),
+        Err(std::sync::mpsc::TryRecvError::Empty) => None,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
+    };
+    let Some(result) = outcome else {
+        return;
+    };
+    app.about_update_rx = None;
+    match result {
+        Some(info) if info.is_update_available => {
+            app.about_update_state = UpdateUiState::UpdateAvailable {
+                version: info.version,
+                changelog: info.changelog,
+                url: info.download_url,
+            };
+        }
+        Some(info) => {
+            // AboutScreen.kt:256-262: NoUpdate(版本) 只为触发提示, 不停留,
+            // 弹完 about_update_latest 立即回到 Idle。
+            app.show_about_toast(resolve_string("about_update_latest").replacen(
+                "%1$s",
+                &info.version,
+                1,
+            ));
+            app.about_update_state = UpdateUiState::Idle;
+        }
+        None => {
+            app.about_update_state = UpdateUiState::Failed {
+                message: resolve_string("error_unknown"),
+                version: String::new(),
+                changelog: String::new(),
+                url: String::new(),
+                is_check_failure: true,
+            };
+        }
     }
 }

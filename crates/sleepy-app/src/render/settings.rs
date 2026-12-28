@@ -1988,6 +1988,9 @@ pub fn show_backup_page(
 pub struct AboutUpdateUi {
     pub update_version: Option<String>,
     pub update_check_enabled: bool,
+    /// G10-004: 「获取更新」按钮真实检查态(AboutScreen.kt:390-407), 宿主
+    /// (main.rs/route_seam) 跨帧持有, 本结构只透传给按钮绘制。
+    pub checking: bool,
 }
 
 /// 关于页交互出口(宿主消费: dismiss 持久化 / clearCache / 外链平台面)。
@@ -2501,10 +2504,9 @@ pub fn show_about_page(
                             );
                         });
                     });
-                    // G10-004: 真实检查态(Checking)尚未接线 — 需要宿主在
-                    // main.rs/ShellApp 跨帧持有状态, 本批不改 main.rs, 固定未
-                    // 检查态, 按钮可点并回传动作, 真实状态机留待后续批次。
-                    if about_update_action_button(ui, scheme, false) {
+                    // G10-004: 真实检查态由宿主(ShellApp::about_update_state)
+                    // 跨帧持有, 经 AboutUpdateUi::checking 透传。
+                    if about_update_action_button(ui, scheme, update.checking) {
                         action = Some(AboutPageAction::Card("about_update"));
                     }
                 });
