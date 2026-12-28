@@ -81,6 +81,8 @@ mod tests {
             start_date: String::new(),
             snackbars: Vec::new(),
             protocol_type: String::new(),
+            raw_source: String::new(),
+            captured_periods: Vec::new(),
         };
         assert_eq!(
             decide_jw_login_outcome_action(&LoginHostResult::Parsed(Box::new(capture))),
