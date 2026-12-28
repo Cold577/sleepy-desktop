@@ -174,7 +174,7 @@ fn paint_populated_schedule(
         .collect();
     let grey_days: Vec<i32> = app
         .pipeline
-        .week_grey_days(&mut app.repo, week)
+        .week_grey_days(&mut app.repo, &mut app.holiday_pipeline, week)
         .into_iter()
         .collect();
     // G8: remember(selectedTableId) 会话态同步(切表两值重建为偏好值),
@@ -280,7 +280,7 @@ pub(crate) fn paint_full_week_page(
         .collect();
     let grey_days: Vec<i32> = app
         .pipeline
-        .week_grey_days(&mut app.repo, week)
+        .week_grey_days(&mut app.repo, &mut app.holiday_pipeline, week)
         .into_iter()
         .collect();
     let hue_map: HashMap<String, f32> = {
