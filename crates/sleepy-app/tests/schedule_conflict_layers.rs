@@ -189,3 +189,28 @@ fn non_conflicting_course_still_occupies_full_column_width() {
         rect.width()
     );
 }
+
+#[test]
+fn plain_course_alongside_conflict_cluster_all_three_register_in_cards() {
+    // 修复轮回归: 同一天一门不冲突课 + 一组两门冲突课, 三门课都应在
+    // snapshot.cards 各出现一次且矩形非空(此前 paint_single_card 不返回
+    // 矩形, 不冲突课整条漏登记, 点不开也不能长按浮起); 不冲突课不应
+    // 出现在 conflict_hits(点击要走详情, 不是切换)。
+    let courses = vec![course(1, 1, 1, 1), course(2, 1, 3, 1), course(3, 1, 3, 1)];
+    let cfg = conflict_cfg("rail", 7.0, 7.0);
+    let snapshot = paint_and_snapshot(&courses, &[1], &cfg);
+
+    for id in [1_i64, 2, 3] {
+        let hits: Vec<_> = snapshot.cards.iter().filter(|(c, _)| c.id == id).collect();
+        assert_eq!(hits.len(), 1, "课程 {id} 应在 cards 里恰好出现一次");
+        let rect = hits[0].1;
+        assert!(
+            rect.width() > 0.0 && rect.height() > 0.0,
+            "课程 {id} 的命中矩形不应退化, 实得 {rect:?}"
+        );
+    }
+    assert!(
+        !snapshot.conflict_hits.iter().any(|h| h.course_id == 1),
+        "不冲突课不应出现在 conflict_hits"
+    );
+}

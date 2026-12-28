@@ -1162,17 +1162,23 @@ pub fn show_schedule_page_dated(
                 palette_dark,
                 is_grey: grey_set.contains(dow),
             };
-            let hits = crate::render::conflict_paint::paint_day_conflicts(
+            let paint = crate::render::conflict_paint::paint_day_conflicts(
                 &ctx,
                 &day_courses,
                 json,
                 cfg,
                 &color_of,
             );
+            // 修复轮: 不冲突的普通单卡矩形(不论是否退化)都登记进
+            // snapshot.cards, 与旧 grid_day_lanes 分支同口径, 否则普通课
+            // 全点不开也不能长按浮起。
+            for (course, r) in paint.plain_cards {
+                card_hits.push((course, r.translate(-rect.left_top().to_vec2())));
+            }
             // 第 2 步: 手势层(main.rs feed_float_gestures)对前层/后层卡与普通
             // 单卡走同一套 snapshot.cards 长按浮起判型(安卓同一 onLongClick 回调);
             // 标记(Mark)不是真卡, 不进 cards, 只进 conflict_hits 供点击/长按分流。
-            for hit in &hits {
+            for hit in &paint.conflict_hits {
                 if matches!(
                     hit.kind,
                     crate::render::conflict_paint::ConflictHitKind::FrontCard
@@ -1184,7 +1190,7 @@ pub fn show_schedule_page_dated(
                     ));
                 }
             }
-            conflict_hits.extend(hits.into_iter().map(|mut h| {
+            conflict_hits.extend(paint.conflict_hits.into_iter().map(|mut h| {
                 h.rect = h.rect.translate(-rect.left_top().to_vec2());
                 h
             }));

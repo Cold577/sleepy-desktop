@@ -103,16 +103,24 @@ fn argb_to_color32(argb: u32) -> Color32 {
     )
 }
 
-/// 一列(单日)内绘制全部课卡: 不在冲突簇里的课走普通单卡(占满列宽);
-/// 簇内课交给 paint_cluster 叠层画。返回本列产出的冲突命中矩形
-/// (普通单卡不产出, 与旧 grid_day_lanes 路径一致不接手势)。
+/// paint_day_conflicts 产出(修复轮: 普通单卡命中矩形与冲突命中矩形分两条
+/// 通道, pages.rs 按各自口径接 snapshot.cards/conflict_hits, 互不混入)。
+pub struct DayConflictPaint {
+    pub plain_cards: Vec<(Course, Rect)>,
+    pub conflict_hits: Vec<ConflictHit>,
+}
+
+/// 一列(单日)内绘制全部课卡: 不在冲突簇里的课走普通单卡(占满列宽), 命中
+/// 矩形落 plain_cards(与旧 grid_day_lanes 路径同口径, 不论矩形是否退化都
+/// 登记, 供宿主长按浮起/轻点详情入口); 簇内课交给 paint_cluster 叠层画,
+/// 命中矩形落 conflict_hits(不进 plain_cards, 点击走切换而非详情)。
 pub fn paint_day_conflicts(
     ctx: &ConflictColumnCtx,
     day_courses: &[Course],
     time_json: &str,
     cfg: &ConflictPaintConfig,
     color_of: &dyn Fn(&Course) -> u32,
-) -> Vec<ConflictHit> {
+) -> DayConflictPaint {
     let clusters = layout_for_with_session(
         day_courses,
         &cfg.style,
@@ -125,21 +133,33 @@ pub fn paint_day_conflicts(
         .flat_map(|(_, laid)| laid.iter().map(|l| l.course.id))
         .collect();
 
-    let mut hits = Vec::new();
+    let mut plain_cards = Vec::new();
     for course in day_courses {
         if clustered_ids.contains(&course.id) {
             continue;
         }
-        paint_single_card(ctx, course, color_of);
+        let rect = paint_single_card(ctx, course, color_of);
+        plain_cards.push((course.clone(), rect));
     }
+    let mut hits = Vec::new();
     for (key, laid) in &clusters {
         hits.extend(paint_cluster(ctx, key, laid, cfg, color_of));
     }
-    hits
+    DayConflictPaint {
+        plain_cards,
+        conflict_hits: hits,
+    }
 }
 
 /// 不冲突课的普通单卡(占满列宽, 几何与旧 grid_day_lanes 全宽道同口径)。
-fn paint_single_card(ctx: &ConflictColumnCtx, course: &Course, color_of: &dyn Fn(&Course) -> u32) {
+/// 修复轮: 矩形退化(宽或高不大于 0)也要返回并登记 — 旧 grid_day_lanes
+/// 分支本就无守卫, 逐卡矩形恒 push 进 card_hits, 这里补齐同一口径
+/// (此前的提前 return 漏登记, 把所有不冲突课从快照里丢了)。
+fn paint_single_card(
+    ctx: &ConflictColumnCtx,
+    course: &Course,
+    color_of: &dyn Fn(&Course) -> u32,
+) -> Rect {
     let start_idx = (course.start_node - 1).max(0) as f32;
     let end_idx = start_idx + course.step.max(1) as f32;
     let y0 = ctx.body_y0
@@ -155,7 +175,7 @@ fn paint_single_card(ctx: &ConflictColumnCtx, course: &Course, color_of: &dyn Fn
         egui::pos2(ctx.col_x + ctx.col_w - outer, y1 - outer),
     );
     if card_rect.width() <= 0.0 || card_rect.height() <= 0.0 {
-        return;
+        return card_rect;
     }
     paint_course_card(
         ctx.painter,
@@ -168,6 +188,7 @@ fn paint_single_card(ctx: &ConflictColumnCtx, course: &Course, color_of: &dyn Fn
         ctx.is_grey,
         ctx.palette_dark,
     );
+    card_rect
 }
 
 /// 一簇叠层绘制: 层序/顶层已由 layout_for_with_session 解出(会话态遮蔽持久化
