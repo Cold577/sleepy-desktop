@@ -1730,7 +1730,8 @@ fn paint_settings_page_frame(
                 use sleepy_app::render::choice_menu::ChoiceSession;
                 let mut session = ChoiceSession::idle();
                 let mut high_refresh = false;
-                let mut undo_text = String::new();
+                let mut undo_state =
+                    sleepy_app::screens::mine::settings::general::UndoState::initial(0);
                 let _ = sleepy_app::render::settings::show_general_page(
                     ui,
                     scheme,
@@ -1738,7 +1739,7 @@ fn paint_settings_page_frame(
                     "zh-CN",
                     &mut session,
                     &mut high_refresh,
-                    &mut undo_text,
+                    &mut undo_state,
                 );
             }
             SettingsRoute::Appearance => {

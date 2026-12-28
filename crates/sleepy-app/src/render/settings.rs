@@ -990,17 +990,6 @@ fn settings_dropdown(
     picked
 }
 
-/// 通用设置页(GeneralSettingsScreen 消费面): 行序走 general_page_rows 单点。
-/// 撤回三段的选择回传由宿主按 key 路由, 本层只画行与开关。
-/// 语言行(I18N-07/M-156): 接 B05 下拉选择器组件(render::choice_menu), 经典/玻璃
-/// 两态共用 GlassLanguageMenu 等价呈现(GeneralSettingsScreen.kt:73-84); 选中回传
-/// 给宿主写 set_language, 本层不持久化、不触发重绘(桌面无 Activity.recreate,
-/// 宿主按返回值写偏好后下一帧自然生效)。弹层只做静止展开(无弹簧动画), 记档于
-/// 批 V09 验收说明。菜单展开时下拉浮层画入独立 egui::Area(Order::Foreground),
-/// 下方各行照常按原行序绘制(安卓 DropdownMenu/GlassLanguageMenu 的 Popup 悬浮
-/// 其他内容之上, 不吞没下方内容); 浮层内先铺一张全屏透明接收层再画菜单项, 借
-/// Foreground 层序盖住下方 Middle 层的全部行, 点击浮层外部(含字段本身)只关闭
-/// 菜单、不下穿触发下方行的点击, 点击菜单项才选中。
 /// `show_general_page` 的回传: 语言切换(:73-84)与撤回深度待持久化值(:51-55
 /// `setUndoDepth` 双写, 本层只产出决策, 双写由接缝消费方 `mine_general.rs` 执行)。
 pub struct GeneralPageOutcome {
@@ -1122,6 +1111,17 @@ fn show_undo_card(
     persist
 }
 
+/// 通用设置页(GeneralSettingsScreen 消费面): 行序走 general_page_rows 单点。
+/// 撤回三段的选择回传由宿主按 key 路由, 本层只画行与开关。
+/// 语言行(I18N-07/M-156): 接 B05 下拉选择器组件(render::choice_menu), 经典/玻璃
+/// 两态共用 GlassLanguageMenu 等价呈现(GeneralSettingsScreen.kt:73-84); 选中回传
+/// 给宿主写 set_language, 本层不持久化、不触发重绘(桌面无 Activity.recreate,
+/// 宿主按返回值写偏好后下一帧自然生效)。弹层只做静止展开(无弹簧动画), 记档于
+/// 批 V09 验收说明。菜单展开时下拉浮层画入独立 egui::Area(Order::Foreground),
+/// 下方各行照常按原行序绘制(安卓 DropdownMenu/GlassLanguageMenu 的 Popup 悬浮
+/// 其他内容之上, 不吞没下方内容); 浮层内先铺一张全屏透明接收层再画菜单项, 借
+/// Foreground 层序盖住下方 Middle 层的全部行, 点击浮层外部(含字段本身)只关闭
+/// 菜单、不下穿触发下方行的点击, 点击菜单项才选中。
 pub fn show_general_page(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -2854,7 +2854,7 @@ mod general_language_tests {
         let mut session = ChoiceSession::idle();
         assert!(session.open(true, 5), "会话应能从 Idle 打开");
         let mut high_refresh = false;
-        let mut undo_text = String::new();
+        let mut undo_state = crate::screens::mine::settings::general::UndoState::initial(0);
         let mut picked: Option<&'static str> = None;
 
         // Area 首次使用的那一帧是 egui 的量尺寸帧(隐形、不可交互), 真实尺寸要到
@@ -2868,8 +2868,9 @@ mod general_language_tests {
                 "zh-CN",
                 &mut session,
                 &mut high_refresh,
-                &mut undo_text,
-            );
+                &mut undo_state,
+            )
+            .selected_language;
         });
         primed.textures_delta.clear();
 
@@ -2881,8 +2882,9 @@ mod general_language_tests {
                 "zh-CN",
                 &mut session,
                 &mut high_refresh,
-                &mut undo_text,
-            );
+                &mut undo_state,
+            )
+            .selected_language;
         });
         first.textures_delta.clear();
         assert_eq!(picked, None, "未点击任何项前不应有选中回传");
@@ -2924,8 +2926,9 @@ mod general_language_tests {
                 "zh-CN",
                 &mut session,
                 &mut high_refresh,
-                &mut undo_text,
-            );
+                &mut undo_state,
+            )
+            .selected_language;
         });
         second.textures_delta.clear();
         assert_eq!(picked, Some("en"), "点击 English 行必须回传 en 码");
@@ -2949,7 +2952,7 @@ mod general_language_tests {
         };
         let mut session = ChoiceSession::idle();
         let mut high_refresh = false;
-        let mut undo_text = String::new();
+        let mut undo_state = crate::screens::mine::settings::general::UndoState::initial(0);
         let mut picked: Option<&'static str> = None;
         let first = ctx.run_ui(base, |ui| {
             picked = show_general_page(
@@ -2959,8 +2962,9 @@ mod general_language_tests {
                 "zh-CN",
                 &mut session,
                 &mut high_refresh,
-                &mut undo_text,
-            );
+                &mut undo_state,
+            )
+            .selected_language;
         });
         let mut first = first;
         first.textures_delta.clear();
@@ -2988,7 +2992,7 @@ mod general_language_tests {
         let mut session = ChoiceSession::idle();
         assert!(session.open(true, 5), "会话应能从 Idle 打开");
         let mut high_refresh = false;
-        let mut undo_text = String::new();
+        let mut undo_state = crate::screens::mine::settings::general::UndoState::initial(0);
         let mut picked: Option<&'static str> = None;
 
         // 先垫一帧让 Area 首次量尺寸(隐形帧)落盘, 下一帧才是真正可见展开帧。
@@ -3000,8 +3004,9 @@ mod general_language_tests {
                 "zh-CN",
                 &mut session,
                 &mut high_refresh,
-                &mut undo_text,
-            );
+                &mut undo_state,
+            )
+            .selected_language;
         });
         primed.textures_delta.clear();
 
@@ -3013,8 +3018,9 @@ mod general_language_tests {
                 "zh-CN",
                 &mut session,
                 &mut high_refresh,
-                &mut undo_text,
-            );
+                &mut undo_state,
+            )
+            .selected_language;
         });
         output.textures_delta.clear();
         assert_eq!(picked, None, "展开帧本身不应产生选中回传");
@@ -3051,7 +3057,7 @@ mod general_language_tests {
         let mut session = ChoiceSession::idle();
         assert!(session.open(true, 5), "会话应能从 Idle 打开");
         let mut high_refresh = false;
-        let mut undo_text = String::new();
+        let mut undo_state = crate::screens::mine::settings::general::UndoState::initial(0);
         let mut picked: Option<&'static str> = None;
 
         // 先垫一帧让 Area 首次量尺寸(隐形帧)落盘, 下一帧起才是真正可见可点帧。
@@ -3063,8 +3069,9 @@ mod general_language_tests {
                 "zh-CN",
                 &mut session,
                 &mut high_refresh,
-                &mut undo_text,
-            );
+                &mut undo_state,
+            )
+            .selected_language;
         });
         primed.textures_delta.clear();
 
@@ -3076,8 +3083,9 @@ mod general_language_tests {
                 "zh-CN",
                 &mut session,
                 &mut high_refresh,
-                &mut undo_text,
-            );
+                &mut undo_state,
+            )
+            .selected_language;
         });
         first.textures_delta.clear();
 
@@ -3125,8 +3133,9 @@ mod general_language_tests {
                 "zh-CN",
                 &mut session,
                 &mut high_refresh,
-                &mut undo_text,
-            );
+                &mut undo_state,
+            )
+            .selected_language;
         });
         second.textures_delta.clear();
         assert_eq!(picked, None, "点击菜单外部不应产生语言选中回传");
