@@ -83,7 +83,7 @@ pub fn paint_date_management_group(
                 if ui
                     .interact(
                         header.response.rect,
-                        ui.id().with("holiday_dates_group_toggle"),
+                        ui.scope_id().with("holiday_dates_group_toggle"),
                         egui::Sense::click(),
                     )
                     .clicked()
@@ -133,7 +133,7 @@ pub fn paint_date_management_group(
                                     if ui
                                         .interact(
                                             row_frame.response.rect,
-                                            ui.id().with(("holiday_date_row", idx)),
+                                            ui.scope_id().with(("holiday_date_row", idx)),
                                             egui::Sense::click(),
                                         )
                                         .clicked()
@@ -233,10 +233,7 @@ mod tests {
         (output.shapes, editing)
     }
 
-    fn rects_filled<'a>(
-        shapes: &'a [ClippedShape],
-        fill: egui::Color32,
-    ) -> Vec<&'a egui::epaint::RectShape> {
+    fn rects_filled(shapes: &[ClippedShape], fill: egui::Color32) -> Vec<&egui::epaint::RectShape> {
         shapes
             .iter()
             .filter_map(|c| match &c.shape {
