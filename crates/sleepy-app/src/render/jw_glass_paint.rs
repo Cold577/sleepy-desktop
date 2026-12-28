@@ -811,16 +811,37 @@ mod tests {
         let fill = prominent_button_fill(&light, true);
         // 取自 scheme.primary 的 RGB(GlassTokens.kt `prominentContainer
         // = accent.copy(alpha=...)`), 不是 surface/surface_container_high。
-        assert_eq!((fill.r(), fill.g(), fill.b()), {
-            let p = light.primary;
-            (p.r(), p.g(), p.b())
-        });
-        assert_ne!((fill.r(), fill.g(), fill.b()), {
-            let s = light.surface;
-            (s.r(), s.g(), s.b())
-        });
+        // `Color32::r()/g()/b()`按文档"乘过 alpha", 即使用
+        // `from_rgba_unmultiplied`构造也一样(ecolor 0.38.0 `color32.rs`
+        // 的 `from_rgba_unmultiplied_const`内部调用 `mul_frac_round`
+        // 把分量预乘进存储字节, `lib.rs:140-144`: `p = val*frac+128;
+        // ((p+(p>>8))>>8)`), 所以这里不能直接拿 `fill.r()`和
+        // `light.primary.r()`相等比较, 要按同一个预乘公式算出期望值。
+        fn mul_frac_round(val: u8, frac: u8) -> u8 {
+            let p = (val as u16) * (frac as u16) + 128;
+            ((p + (p >> 8)) >> 8) as u8
+        }
+        let alpha = (0.84_f32 * 255.0).round() as u8;
+        let p = light.primary;
+        assert_eq!(
+            (fill.r(), fill.g(), fill.b()),
+            (
+                mul_frac_round(p.r(), alpha),
+                mul_frac_round(p.g(), alpha),
+                mul_frac_round(p.b(), alpha)
+            )
+        );
+        let s = light.surface;
+        assert_ne!(
+            (fill.r(), fill.g(), fill.b()),
+            (
+                mul_frac_round(s.r(), alpha),
+                mul_frac_round(s.g(), alpha),
+                mul_frac_round(s.b(), alpha)
+            )
+        );
         // 浅色主题 alpha 0.84(GlassTokens.kt `defaultGlassColors()`)。
-        assert_eq!(fill.a(), (0.84_f32 * 255.0).round() as u8);
+        assert_eq!(fill.a(), alpha);
     }
 
     #[test]
