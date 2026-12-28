@@ -361,7 +361,7 @@
     {
       "id": "settings",
       "batch": "P1",
-      "enabled": false,
+      "enabled": true,
       "kind": "settings",
       "layouts": [
         "dual_pane",
@@ -373,19 +373,14 @@
         "custom_light"
       ],
       "routes": [
-        "all_tables",
-        "course_list",
-        "period_tables",
-        "appearance",
-        "schedule_display",
-        "reminder",
-        "holiday",
-        "widget",
         "general",
-        "backup",
-        "about"
+        "appearance",
+        "reminder",
+        "widget",
+        "about",
+        "backup"
       ],
-      "blocked_by": "修复批 B"
+      "note": "G13H/B06 接线审计: all_tables/course_list/period_tables/schedule_display 原列此组但属 Manage 页签绘制单点(render::manage), 非 Mine>Settings 子页, 移出此组范围; holiday 子页只有 route_seam::holiday_page::paint(&SleepyApp,...) 这一绘制入口, 需要完整 App 状态, 本批金像 harness 不构造 App (bin-only), 未接入, 留作后续修复批。本组 routes 现仅保留 show_general_page/show_appearance_sections/show_reminder_page/show_widget_page/show_about_page/show_backup_page 六个已有的独立绘制入口(crates/sleepy-app/src/render/settings.rs), 画布复用单栏壳尺寸(layouts 字段对此组不再适用, 由 targets.rs settings 分支固定取 single_pane 尺寸)。"
     },
     {
       "id": "settings_editors",
@@ -475,6 +470,32 @@
       "themes": ["classic_light", "glass_dark", "custom_light"],
       "states": ["schedule_target", "period_table_target", "picker_open", "empty"],
       "blocked_by": "MineRoute 无 Export 变体 + 我的页菜单入口未接线(main.rs, 批9范围外)"
+    },
+    {
+      "id": "week_page",
+      "batch": "G13H",
+      "enabled": true,
+      "kind": "week_page",
+      "themes": [
+        "classic_light",
+        "classic_dark",
+        "glass_light",
+        "glass_dark"
+      ],
+      "variants": [
+        {
+          "id": "normal",
+          "width": 412,
+          "height": 915
+        },
+        {
+          "id": "narrow",
+          "width": 220,
+          "height": 915,
+          "note": "窄宽度核对 WeekStrip 日期胶囊换行 (CourseTableView.kt:1948-1963 逐日等宽拉伸, 220dp/7 日不足以单行排布胶囊)"
+        }
+      ],
+      "fixture": "golden"
     }
   ]
 }

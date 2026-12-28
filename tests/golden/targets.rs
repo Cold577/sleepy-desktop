@@ -29,6 +29,12 @@ pub enum GoldenFamily {
     Picker,
     /// 独立组件场景 (可展开分组卡/子页通用外壳 B03, 分段切换器 B02), 画面为组件本身, 非整页。
     Component,
+    /// 设置子页整页场景 (B06): 已有独立绘制入口(show_general_page 等)的 Mine>Settings
+    /// 子页, 画面为整页(含容器/标题), 复用 "component/" 基线前缀归类(非完整壳)。
+    SettingsPage,
+    /// 周视图整页场景 (B06): render::pages::show_week_page, 画面为整页(WeekStrip+DetailPanel),
+    /// 复用 "shell/" 基线前缀归类。
+    WeekPage,
 }
 
 /// B05 组件场景组件族。
@@ -99,6 +105,47 @@ fn component_form_from_id(id: &str) -> ComponentForm {
     match id {
         "segmented" => ComponentForm::Segmented,
         other => panic!("scenes.json 未知 component form: {other}"),
+    }
+}
+
+/// B06: 设置子页场景(SettingsPage 族)路由 — 只收已有独立绘制入口
+/// (show_general_page/show_appearance_sections/show_reminder_page/
+/// show_widget_page/show_about_page/show_backup_page), 不含需要
+/// &SleepyApp 才能调用的子页(如 holiday_page::paint)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SettingsRoute {
+    General,
+    Appearance,
+    Reminder,
+    Widget,
+    About,
+    Backup,
+}
+
+impl SettingsRoute {
+    pub fn slug(self) -> &'static str {
+        match self {
+            SettingsRoute::General => "settings_general",
+            SettingsRoute::Appearance => "settings_appearance",
+            SettingsRoute::Reminder => "settings_reminder",
+            SettingsRoute::Widget => "settings_widget",
+            SettingsRoute::About => "settings_about",
+            SettingsRoute::Backup => "settings_backup",
+        }
+    }
+}
+
+fn settings_route_from_id(id: &str) -> SettingsRoute {
+    match id {
+        "general" => SettingsRoute::General,
+        "appearance" => SettingsRoute::Appearance,
+        "reminder" => SettingsRoute::Reminder,
+        "widget" => SettingsRoute::Widget,
+        "about" => SettingsRoute::About,
+        "backup" => SettingsRoute::Backup,
+        other => panic!(
+            "scenes.json settings 组路由 {other} 未接独立绘制入口 (以实际存在的绘制入口为准)"
+        ),
     }
 }
 
@@ -176,6 +223,8 @@ pub struct GoldenTarget {
     pub component_family: Option<ComponentFamily>,
     /// B02: 组件族形态; 非组件目标一律 None。
     pub component_form: Option<ComponentForm>,
+    /// B06: SettingsPage 族的子页路由; 其余家族为 None。
+    pub settings_route: Option<SettingsRoute>,
 }
 
 impl GoldenTarget {
@@ -208,7 +257,9 @@ pub fn target_meta(target: &GoldenTarget) -> TargetMeta {
         | GoldenFamily::Nav
         | GoldenFamily::Dropdown
         | GoldenFamily::Picker
-        | GoldenFamily::Component => None,
+        | GoldenFamily::Component
+        | GoldenFamily::SettingsPage
+        | GoldenFamily::WeekPage => None,
     };
     let border_rgb8 = match target.theme {
         ThemeVariant::GlassLight => Some(glass_border_rgb8(false)),
@@ -374,6 +425,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 picker_component: None,
                                 component_family: None,
                                 component_form: None,
+                                settings_route: None,
                             });
                         }
                     }
@@ -413,6 +465,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 picker_component: None,
                                 component_family: None,
                                 component_form: None,
+                                settings_route: None,
                             });
                         }
                     }
@@ -450,6 +503,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 picker_component: None,
                                 component_family: None,
                                 component_form: None,
+                                settings_route: None,
                             });
                         }
                     }
@@ -484,6 +538,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                             picker_component: None,
                             component_family: None,
                             component_form: None,
+                            settings_route: None,
                         });
                     }
                 }
@@ -514,6 +569,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 picker_component: None,
                                 component_family: None,
                                 component_form: None,
+                                settings_route: None,
                             });
                         }
                     }
@@ -548,6 +604,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                     picker_component: None,
                                     component_family: None,
                                     component_form: None,
+                                    settings_route: None,
                                 });
                             }
                         }
@@ -583,6 +640,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                             picker_component: Some(component),
                             component_family: None,
                             component_form: None,
+                            settings_route: None,
                         });
                     }
                 }
@@ -616,6 +674,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                             picker_component: None,
                             component_family: Some(component),
                             component_form: None,
+                            settings_route: None,
                         });
                     }
                 }
@@ -642,6 +701,64 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                             picker_component: None,
                             component_family: None,
                             component_form: Some(form),
+                            settings_route: None,
+                        });
+                    }
+                }
+            }
+            "settings" => {
+                // B06: 设置子页整页场景, 只收已有独立绘制入口的路由 (settings_route_from_id
+                // 对未接线路由 panic, 防止静默漏判); 画布尺寸复用单栏壳尺寸。
+                let (width, height) = layout_size(&doc, "single_pane");
+                for route in g["routes"].as_array().expect("routes") {
+                    let route = settings_route_from_id(route.as_str().expect("route id"));
+                    for theme in &themes {
+                        out.push(GoldenTarget {
+                            id: leak_id(format!("component/{}/{}.png", route.slug(), theme.slug())),
+                            family: GoldenFamily::SettingsPage,
+                            theme: *theme,
+                            widget_form: None,
+                            width,
+                            height,
+                            seed: GOLDEN_SEED,
+                            tab: None,
+                            nav_dock: false,
+                            long_names: false,
+                            header_variant: "default",
+                            dropdown_component: None,
+                            picker_component: None,
+                            component_family: None,
+                            component_form: None,
+                            settings_route: Some(route),
+                        });
+                    }
+                }
+            }
+            "week_page" => {
+                // B06: 周视图整页, variants[] 给出宽度变体 (normal/narrow), narrow 用于核对
+                // WeekStrip 日期胶囊在窄宽度下的换行。
+                for variant in g["variants"].as_array().expect("variants") {
+                    let vname = variant["id"].as_str().expect("variant id");
+                    let width = variant["width"].as_u64().expect("variant width") as u32;
+                    let height = variant["height"].as_u64().expect("variant height") as u32;
+                    for theme in &themes {
+                        out.push(GoldenTarget {
+                            id: leak_id(format!("shell/week_page/{vname}/{}.png", theme.slug())),
+                            family: GoldenFamily::WeekPage,
+                            theme: *theme,
+                            widget_form: None,
+                            width,
+                            height,
+                            seed: GOLDEN_SEED,
+                            tab: None,
+                            nav_dock: false,
+                            long_names: false,
+                            header_variant: "default",
+                            dropdown_component: None,
+                            picker_component: None,
+                            component_family: None,
+                            component_form: None,
+                            settings_route: None,
                         });
                     }
                 }
@@ -939,6 +1056,15 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
             w,
             h,
         ),
+        GoldenFamily::SettingsPage => paint_settings_page_frame(
+            ui,
+            &scheme2,
+            ui_style,
+            target.settings_route.expect("settings route"),
+            w,
+            h,
+        ),
+        GoldenFamily::WeekPage => paint_week_page_frame(ui, &scheme2, dark, w, h),
     });
     let primitives = ctx.tessellate(output.shapes, 1.0);
     ComposedFrame {
@@ -1269,6 +1395,152 @@ fn paint_component_frame(
                 );
             }
         }
+    });
+}
+
+/// B06: 设置子页整页场景 — 只接已有独立绘制入口(不经 &SleepyApp)的子页。
+/// 画布底色 = 主题 background, 顶部留一行返回按钮占位(主壳子页统一外观),
+/// 下方整页滚动区按该路由的既有绘制单点消费。夹具状态为最小占位态,
+/// 不复刻安卓逐字内容(内容归各自绘制单点的既有单测覆盖)。
+fn paint_settings_page_frame(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    ui_style: UiStyle,
+    route: SettingsRoute,
+    w: f32,
+    h: f32,
+) {
+    use sleepy_app::screens::mine::settings::layout::SettingsStyle;
+    ui.painter()
+        .rect_filled(ui.max_rect(), 0.0, scheme.background);
+    let glass = ui_style == UiStyle::LiquidGlass;
+    let style = SettingsStyle::resolve(glass, glass);
+    let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+        ui.set_clip_rect(area);
+        egui::ScrollArea::vertical().show(ui, |ui| match route {
+            SettingsRoute::General => {
+                use sleepy_app::render::choice_menu::ChoiceSession;
+                let mut session = ChoiceSession::idle();
+                let mut high_refresh = false;
+                let mut undo_text = String::new();
+                let _ = sleepy_app::render::settings::show_general_page(
+                    ui,
+                    scheme,
+                    style,
+                    "zh-CN",
+                    &mut session,
+                    &mut high_refresh,
+                    &mut undo_text,
+                );
+            }
+            SettingsRoute::Appearance => {
+                sleepy_app::render::settings::show_appearance_sections(
+                    ui,
+                    scheme,
+                    style,
+                    |ui, key| {
+                        ui.label(key);
+                    },
+                );
+            }
+            SettingsRoute::Reminder => {
+                let gates = sleepy_app::screens::mine::settings::reminder::ReminderGatesSnapshot {
+                    master_enabled: true,
+                    before_class_enabled: true,
+                    fluid_enabled: true,
+                    daily_enabled: true,
+                    date_rules_enabled: true,
+                };
+                let mut master = true;
+                let _ = sleepy_app::render::settings::show_reminder_page(
+                    ui,
+                    scheme,
+                    style,
+                    &gates,
+                    false,
+                    &mut master,
+                );
+            }
+            SettingsRoute::Widget => {
+                let mut colorless = false;
+                let mut separator = true;
+                let mut vert_punct = false;
+                let _ = sleepy_app::render::settings::show_widget_page(
+                    ui,
+                    scheme,
+                    style,
+                    true,
+                    &mut colorless,
+                    &mut separator,
+                    &mut vert_punct,
+                );
+            }
+            SettingsRoute::About => {
+                let mut update = sleepy_app::render::settings::AboutUpdateUi {
+                    update_version: None,
+                    update_check_enabled: true,
+                };
+                let _ = sleepy_app::render::settings::show_about_page(
+                    ui,
+                    scheme,
+                    style,
+                    "1.1.0",
+                    &mut update,
+                );
+            }
+            SettingsRoute::Backup => {
+                let _ =
+                    sleepy_app::render::settings::show_backup_page(ui, scheme, style, false, false);
+            }
+        });
+    });
+}
+
+/// B06: 周视图整页场景 — render::pages::show_week_page(:2702) 直消费,
+/// 固定种子课表/课程(golden_table/golden_courses), 周一到周日全可见,
+/// 窄宽度变体(narrow width)用于核对 WeekStrip 日期胶囊在空间不足时换行。
+fn paint_week_page_frame(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    dark: bool,
+    w: f32,
+    h: f32,
+) {
+    use sleepy_app::render::pages::WeekPageContext;
+    ui.painter()
+        .rect_filled(ui.max_rect(), 0.0, scheme.background);
+    let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+        ui.set_clip_rect(area);
+        let table = golden_table();
+        let courses = golden_courses();
+        let visible_days: Vec<i32> = (1..=7).collect();
+        let grey_days: Vec<i32> = Vec::new();
+        let ctx = WeekPageContext {
+            start_date: table.start_date.clone(),
+            current_week: 15,
+            today: golden_date(),
+            show_date: true,
+            dark,
+            ..WeekPageContext::default()
+        };
+        let _ = sleepy_app::render::pages::show_week_page(
+            ui,
+            scheme,
+            &courses,
+            &visible_days,
+            Some(table.time_json.as_str()),
+            &grey_days,
+            1.0,
+            1.0,
+            false,
+            "auto",
+            false,
+            false,
+            &ctx,
+            |_course| 0xFF6750A4,
+        );
     });
 }
 

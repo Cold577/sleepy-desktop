@@ -151,7 +151,9 @@ fn widget_targets_carry_16dp_pane_outline_and_theme_growth_direction() {
             | GoldenFamily::Nav
             | GoldenFamily::Dropdown
             | GoldenFamily::Picker
-            | GoldenFamily::Component => assert!(meta.pane_outline.is_none(), "{}", t.id),
+            | GoldenFamily::Component
+            | GoldenFamily::SettingsPage
+            | GoldenFamily::WeekPage => assert!(meta.pane_outline.is_none(), "{}", t.id),
         }
         let expected = match t.theme {
             ThemeVariant::GlassLight => Some(-1),
@@ -210,6 +212,22 @@ fn glass_frames_differ_from_classic_frames() {
         // attached_glass), 无同 id 经典对位; 形态差异由 nav_forms_cover
         // 契约锁, 本锁只管 Shell/Widget 的同主题对位。
         if glass.family == GoldenFamily::Nav {
+            continue;
+        }
+        // 设置子页族只接 classic_light/glass_dark/custom_light 三主题
+        // (G13H/B06 台账固定, 无 classic_dark 变体), 同 id 经典对位不存在;
+        // 其 classic 分叉由 theme_switch_covers_classic_and_glass_light_dark
+        // 等既有契约另锁, 本锁跳过该族。
+        if glass.family == GoldenFamily::SettingsPage {
+            continue;
+        }
+        // 周视图整页 (week_page) 只画 WeekStrip+DetailPanel 内容区, 不过
+        // Shell/Widget 的玻璃容器链路; CourseTableView.kt:1487-1488 的
+        // LocalUiStyle 分叉只在课程菜单弹出态生效 (glassCourseMenu), 本帧
+        // 组装是静态首帧 (无指针输入, 菜单未开), 安卓侧该分叉本就不触发,
+        // 同 id 经典对位逐图元相同是正确基线, 与 Shell 双栏/Nav/SettingsPage
+        // 同口径排除。
+        if glass.family == GoldenFamily::WeekPage {
             continue;
         }
         let classic_slug = if glass.theme == ThemeVariant::GlassLight {
@@ -288,8 +306,8 @@ fn scene_source_groups_p1_disabled_and_p0_count_matches() {
     }
     let total = golden_targets().len();
     assert_eq!(
-        total, 174,
-        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 组件8 + 选择器8 + 课表头变体4 + 分段切换器4 + 下拉组件8 + 小组件编辑页2"
+        total, 200,
+        "P0 目标数 = 壳48 + 导航16 + 小窗60 + 竖排12 + 小窗头变体4 + 组件8 + 选择器8 + 课表头变体4 + 分段切换器4 + 下拉组件8 + 小组件编辑页2 + 设置子页18(G13H/B06: 六路由×三主题) + 周视图整页8(G13H/B06: 两宽度×四主题)"
     );
     // Cards / 导入预览 / 设置子页 P1 未接线, 不得出现在目标 id。
     for t in golden_targets() {
@@ -299,12 +317,68 @@ fn scene_source_groups_p1_disabled_and_p0_count_matches() {
             t.id
         );
         assert!(!t.id.starts_with("import/"), "导入预览 P1 未接线: {}", t.id);
+    }
+}
+
+#[test]
+fn settings_page_scenes_cover_six_wired_routes_in_three_themes() {
+    // G13H/B06: settings 组已接线六路由(general/appearance/reminder/widget/about/backup)
+    // × 台账三主题(classic_light/glass_dark/custom_light), holiday 等未接线路由不得泄漏进目标表。
+    use targets::{GoldenFamily, SettingsRoute};
+    let pages: BTreeSet<&str> = golden_targets()
+        .iter()
+        .filter(|t| t.family == GoldenFamily::SettingsPage)
+        .map(|t| t.id)
+        .collect();
+    let mut expected = BTreeSet::new();
+    for route in [
+        SettingsRoute::General,
+        SettingsRoute::Appearance,
+        SettingsRoute::Reminder,
+        SettingsRoute::Widget,
+        SettingsRoute::About,
+        SettingsRoute::Backup,
+    ] {
+        for theme in ["classic_light", "glass_dark", "custom_light"] {
+            expected.insert(leak(format!("component/{}/{theme}.png", route.slug())));
+        }
+    }
+    assert_eq!(pages, expected, "设置子页六路由 × 三主题必须齐全且无多余");
+    for t in golden_targets() {
         assert!(
-            !t.id.starts_with("settings/"),
-            "设置子页 P1 未接线: {}",
+            !t.id.contains("settings_holiday"),
+            "holiday 子页无 &SleepyApp 外独立绘制入口, 不应产目标: {}",
             t.id
         );
     }
+}
+
+#[test]
+fn week_page_scenes_cover_normal_and_narrow_wrap_in_four_themes() {
+    // G13H/B06: 周视图整页 = 两宽度变体(normal/narrow, narrow 核对日期胶囊换行)
+    // × 四主题(classic_light/classic_dark/glass_light/glass_dark)。
+    use targets::GoldenFamily;
+    let pages: BTreeSet<&str> = golden_targets()
+        .iter()
+        .filter(|t| t.family == GoldenFamily::WeekPage)
+        .map(|t| t.id)
+        .collect();
+    let mut expected = BTreeSet::new();
+    for variant in ["normal", "narrow"] {
+        for theme in ["classic_light", "classic_dark", "glass_light", "glass_dark"] {
+            expected.insert(leak(format!("shell/week_page/{variant}/{theme}.png")));
+        }
+    }
+    assert_eq!(pages, expected, "周视图整页两宽度 × 四主题必须齐全且无多余");
+    let narrow = golden_targets()
+        .into_iter()
+        .find(|t| t.id == "shell/week_page/narrow/classic_light.png")
+        .expect("narrow 变体必须存在");
+    assert!(
+        narrow.width < 412,
+        "narrow 变体宽度必须窄于单栏壳基准(412dp), 否则测不到日期胶囊换行: {}",
+        narrow.width
+    );
 }
 
 #[test]
