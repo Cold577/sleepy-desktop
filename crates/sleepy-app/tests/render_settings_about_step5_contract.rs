@@ -188,3 +188,30 @@ fn author_card_blank_area_not_clickable_but_trailing_icon_is() {
         Some(AboutPageAction::Card("about_author_link"))
     );
 }
+
+// 作者卡尾部图标按钮触达区扩到 48dp(IconButton 默认最小触达区), 图标视觉仍 20dp。
+// 图标右边缘贴卡片内容区右边缘(内边距 20dp), 图标中心 = card.rect.max.x - 20 - 10。
+#[test]
+fn author_card_trailing_icon_hit_area_is_48dp_centered_on_icon() {
+    let ctx = new_ctx();
+    let scheme = light_scheme();
+    // 点击命中测试前先空画两帧, 让字体度量/布局稳定, 与其余步骤5契约测试一致。
+    run(&ctx, base_input());
+    run(&ctx, base_input());
+    let (shapes, _) = run(&ctx, base_input());
+    let (title, card) = card_for(&shapes, &scheme, "Lingion");
+    let icon_center = pos2(card.rect.max.x - 30.0, title.center().y);
+
+    let inside_action = click(&ctx, pos2(icon_center.x - 20.0, icon_center.y));
+    assert_eq!(
+        inside_action,
+        Some(AboutPageAction::Card("about_author_link")),
+        "20px left of icon center must still be inside the 48dp hit area"
+    );
+
+    let outside_action = click(&ctx, pos2(icon_center.x - 30.0, icon_center.y));
+    assert_eq!(
+        outside_action, None,
+        "30px left of icon center must fall outside the 48dp hit area"
+    );
+}

@@ -8220,7 +8220,10 @@ mod host_data_wiring {
             Ok(())
         });
         app.handle_about_page_action(&ctx, Some(AboutPageAction::Card("about_qq_group")));
-        assert_eq!(opened.borrow().as_slice(), [expected_target.clone()]);
+        assert_eq!(
+            opened.borrow().as_slice(),
+            std::slice::from_ref(&expected_target)
+        );
         assert_eq!(
             app.about_toast,
             Some(sleepy_app::render::strings::resolve_string(

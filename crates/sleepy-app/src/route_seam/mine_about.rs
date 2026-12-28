@@ -96,7 +96,7 @@ fn handle_update_dialog_outcome(
 ///   `destination`(当前 `about_page_cards` 锁定的分组键是单一
 ///   `about_external_links`, 渲染侧尚未把三条外链拆成独立可点行——
 ///   本函数只负责按 key 找目标, 哪些 key 真正会被触发由渲染侧结构决定)。
-/// 其余 `Card(_)` 不是外链点击, 不在本函数处理。
+///   其余 `Card(_)` 不是外链点击, 不在本函数处理。
 pub(crate) fn open_action_target(
     app: &ShellApp,
     action: &sleepy_app::render::settings::AboutPageAction,

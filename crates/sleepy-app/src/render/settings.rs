@@ -2025,12 +2025,34 @@ const ABOUT_PAGE_BOTTOM_SPACER_DP: f32 = 32.0;
 /// 版本卡 / 反馈卡的前导图标 24dp, 与文字之间 Spacer(12)(AboutScreen.kt:358-366、:458-466)。
 const INFO_CARD_ICON_DP: f32 = 24.0;
 const INFO_CARD_TRAILING_ICON_DP: f32 = 20.0;
+/// 作者卡/反馈卡/QQ 卡尾部按钮基线是 IconButton, 默认最小触达区 48dp, 图标本身
+/// 仍画 20dp 并在触达区内居中(AboutScreen.kt:473-497、534-539、582-594 三处都是
+/// IconButton 包 20dp Icon)。
+const INFO_CARD_TRAILING_HIT_DP: f32 = 48.0;
 
 /// 占一个 size x size 的方格并在其中画图标, 返回占位矩形。
 fn paint_icon_slot(ui: &mut egui::Ui, icon: &Icon, size: f32, tint: Color32) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     paint_icon(ui.painter(), icon, rect, tint);
     rect
+}
+
+/// 尾部图标按钮: 视觉图标仍按 `size` 画在布局分配到的位置(不占用额外布局宽度,
+/// 不把图标挤离卡片右边缘), 命中区以图标中心为圆心扩到 `hit` 见方
+/// (IconButton 48dp 最小触达区, 对齐 AboutScreen.kt 三处尾部 IconButton)。
+fn trailing_icon_button(
+    ui: &mut egui::Ui,
+    id_source: &str,
+    icon: &Icon,
+    size: f32,
+    hit: f32,
+    tint: Color32,
+) -> egui::Response {
+    let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    paint_icon(ui.painter(), icon, icon_rect, tint);
+    let hit_rect = egui::Rect::from_center_size(icon_rect.center(), egui::vec2(hit, hit));
+    let id = ui.make_persistent_id(id_source);
+    ui.interact(hit_rect, id, egui::Sense::click())
 }
 
 /// AboutScreen 的 InfoCard: surfaceContainer 底、大圆角、整宽, 内边距 20(glasmio 纵向 16)。
@@ -2169,15 +2191,15 @@ fn about_feedback_card(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
                 // Row 序 GitHub 在前、邮件在后(:462-497); right_to_left 先放的落最右, 故邮件
-                // 先放, GitHub 后放自然排在邮件左侧, 视觉序与基线一致。
-                let (email_rect, email_resp) = ui.allocate_exact_size(
-                    egui::vec2(INFO_CARD_TRAILING_ICON_DP, INFO_CARD_TRAILING_ICON_DP),
-                    egui::Sense::click(),
-                );
-                paint_icon(
-                    ui.painter(),
+                // 先放, GitHub 后放自然排在邮件左侧, 视觉序与基线一致。两个按钮视觉仍 20dp,
+                // 命中区各自以图标中心为圆心扩到 48dp(IconButton 默认触达区), 不占用额外
+                // 布局宽度, 不挤离右边缘。
+                let email_resp = trailing_icon_button(
+                    ui,
+                    "about_feedback_email",
                     &crate::render::icons::EMAIL_OUTLINED,
-                    email_rect,
+                    INFO_CARD_TRAILING_ICON_DP,
+                    INFO_CARD_TRAILING_HIT_DP,
                     scheme.primary,
                 );
                 email_resp.widget_info(|| {
@@ -2188,14 +2210,12 @@ fn about_feedback_card(
                     )
                 });
                 email_clicked = email_resp.clicked();
-                let (github_rect, github_resp) = ui.allocate_exact_size(
-                    egui::vec2(INFO_CARD_TRAILING_ICON_DP, INFO_CARD_TRAILING_ICON_DP),
-                    egui::Sense::click(),
-                );
-                paint_icon(
-                    ui.painter(),
+                let github_resp = trailing_icon_button(
+                    ui,
+                    "about_feedback_github",
                     &crate::render::icons::OPEN_IN_NEW_OUTLINED,
-                    github_rect,
+                    INFO_CARD_TRAILING_ICON_DP,
+                    INFO_CARD_TRAILING_HIT_DP,
                     scheme.primary,
                 );
                 github_resp.widget_info(|| {
@@ -2274,15 +2294,27 @@ fn about_qq_card(
                 },
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (copy_rect, copy_resp) = ui.allocate_exact_size(
+                // 视觉仍 20dp, 命中区以图标中心为圆心扩到 48dp(IconButton 默认触达区),
+                // 不占用额外布局宽度, 不挤离右边缘。
+                let copy_icon_rect = ui.allocate_exact_size(
                     egui::vec2(INFO_CARD_TRAILING_ICON_DP, INFO_CARD_TRAILING_ICON_DP),
-                    egui::Sense::click(),
+                    egui::Sense::hover(),
                 );
+                let copy_icon_rect = copy_icon_rect.0;
                 paint_icon(
                     ui.painter(),
                     &crate::render::icons::CONTENT_COPY_OUTLINED,
-                    copy_rect,
+                    copy_icon_rect,
                     scheme.primary,
+                );
+                let copy_hit_rect = egui::Rect::from_center_size(
+                    copy_icon_rect.center(),
+                    egui::vec2(INFO_CARD_TRAILING_HIT_DP, INFO_CARD_TRAILING_HIT_DP),
+                );
+                let copy_resp = ui.interact(
+                    copy_hit_rect,
+                    ui.make_persistent_id("about_qq_copy"),
+                    egui::Sense::click(),
                 );
                 copy_resp.widget_info(|| {
                     egui::WidgetInfo::labeled(
@@ -2292,11 +2324,13 @@ fn about_qq_card(
                     )
                 });
                 copy_clicked = copy_resp.clicked();
-                copy_rect_capture = Some(copy_rect);
+                copy_rect_capture = Some(copy_icon_rect);
             });
         });
     });
     // 主体命中区裁掉尾部按钮那一列, 与更新横幅主体/叉号的裁法同(避免两处可点区重判)。
+    // 这里用图标视觉矩形(非扩大后的命中区)来裁, 保持与此前行为一致, 不把主体命中区
+    // 往左多切 14dp。
     let mut body = rect;
     if let Some(copy_rect) = copy_rect_capture {
         body.max.x = copy_rect.min.x;
@@ -2678,10 +2712,9 @@ pub fn show_about_page(
         if card.key == "about_author" {
             // 只有尾部外链图标按钮可点, 前导图标/标题/作者名/卡片空白都不可点
             // (AboutScreen.kt:551-594 只有 IconButton 包住 OpenInNew, 外层 Row
-            // 无 clickable 修饰; 订正前桌面整卡可点)。基线 IconButton 触达区是
-            // 48dp, 但桌面反馈卡/QQ 卡尾部按钮现有写法都只分配 20dp(视觉尺寸同
-            // 触达区, 未单独放大触达区), 本处同口径跟随现有写法, 没有做出 48dp
-            // 触达区——注释按实际实现订正, 不声称 48dp。
+            // 无 clickable 修饰; 订正前桌面整卡可点)。按钮视觉仍是 20dp 图标,
+            // 命中区用 trailing_icon_button 以图标中心为圆心扩到 48dp, 对齐
+            // IconButton 默认最小触达区, 不占用额外布局宽度, 不挤离右边缘。
             let mut link_clicked = false;
             info_card(ui, scheme, style, |ui| {
                 let text_w = (ui.available_width()
@@ -2725,14 +2758,12 @@ pub fn show_about_page(
                         },
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (icon_rect, resp) = ui.allocate_exact_size(
-                            egui::vec2(INFO_CARD_TRAILING_ICON_DP, INFO_CARD_TRAILING_ICON_DP),
-                            egui::Sense::click(),
-                        );
-                        paint_icon(
-                            ui.painter(),
+                        let resp = trailing_icon_button(
+                            ui,
+                            "about_author_link",
                             &crate::render::icons::OPEN_IN_NEW_OUTLINED,
-                            icon_rect,
+                            INFO_CARD_TRAILING_ICON_DP,
+                            INFO_CARD_TRAILING_HIT_DP,
                             scheme.primary,
                         );
                         resp.widget_info(|| {

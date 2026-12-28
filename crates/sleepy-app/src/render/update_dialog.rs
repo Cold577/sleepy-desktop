@@ -276,7 +276,7 @@ mod tests {
     fn app_ctx() -> egui::Context {
         let ctx = egui::Context::default();
         install_fonts(&ctx);
-        ctx.options_mut(|o| o.animation_time = 0.0);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
         ctx
     }
 
