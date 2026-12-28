@@ -994,4 +994,139 @@ mod tests {
             sleepy_jw::parsers::eams5_capture::AHU_FETCH_JS
         );
     }
+
+    /// 总台账 jw-zf-new-script: zf_new(T5 新版正方兜底)端到端, 生产入口
+    /// `request_capture`(`CaptureRoute::ZfNew` 分支直接 evaluate
+    /// `JwZfNewFetchJs.kt` 移植脚本原文, 脚本来自
+    /// `parsers::zf_new::FETCH_JS`)。样本取自仓库既有真实抓包夹具
+    /// `zf-new/kblist_hzcu_issue90.json`(`parsers_zf_new.rs` 已核实的
+    /// 浙大城市学院真实形态, 29 条课程), 非合成。脚本回传的 `data`
+    /// 字段即该夹具原文(脚本内部 `JSON.stringify({kbList:kbList})`,
+    /// 夹具本身已是 `{kbList:[...]}` 顶层信封, 等价透传)。
+    #[test]
+    fn zf_new_production_entry_reaches_parsed_course_fields() {
+        let school = School {
+            name: "浙大城市学院".to_string(),
+            url: "https://jwglxt.zucc.edu.cn/jwglxt/xskbcx/xskbcx_cxxskbcxIndex.html".to_string(),
+            ty: Some("zf_new".to_string()),
+            ..School::default()
+        };
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-zf-new")
+            .expect("zf_new Script 分支不碰真实 WebView");
+        let fixture_path = format!(
+            "{}/../../tests/fixtures/android/zf-new/kblist_hzcu_issue90.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let data = std::fs::read_to_string(&fixture_path)
+            .unwrap_or_else(|e| panic!("fixture {fixture_path}: {e}"));
+        let envelope = serde_json::json!({
+            "ok": true,
+            "captureId": "cap-zf-new",
+            "data": data,
+            "xnm": "2026",
+            "xqm": "1",
+            "emptySemester": false,
+            "format": "zf_new",
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::WiseduResult(envelope));
+        host.pump();
+        let parsed = match host.into_result() {
+            LoginHostResult::Parsed(p) => *p,
+            other => panic!("应落 Parsed, 实际 {other:?}"),
+        };
+        assert_eq!(parsed.protocol_type, "zf_new");
+        assert_eq!(parsed.courses.len(), 29);
+        let course = &parsed.courses[0];
+        assert_eq!(course.name, "数据结构与算法");
+        assert_eq!(course.day, 1);
+        assert_eq!((course.start_node, course.end_node), (6, 7));
+        assert_eq!((course.start_week, course.end_week), (1, 3));
+    }
+
+    /// zf_new 空学期: `emptySemester:true` 对应 `data` 为 `{"kbList":[]}`
+    /// 同形(样本取仓库既有 `jw_fixtures` 空学期回归夹具
+    /// `zf_new_empty_kblist_canonical.json`), 安卓侧空学期与 OK 同交付,
+    /// 桌面同样落 `Parsed` 且课程列表为空, 不是错误分支。
+    #[test]
+    fn zf_new_empty_semester_reaches_parsed_with_no_courses() {
+        let school = School {
+            name: "测试大学".to_string(),
+            ty: Some("zf_new".to_string()),
+            ..School::default()
+        };
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-zf-new-empty")
+            .expect("zf_new Script 分支不碰真实 WebView");
+        let fixture_path = format!(
+            "{}/../../tests/fixtures/android/jw_fixtures/adversarial/empty-semester/zf_new_empty_kblist_canonical.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let data = std::fs::read_to_string(&fixture_path)
+            .unwrap_or_else(|e| panic!("fixture {fixture_path}: {e}"));
+        let envelope = serde_json::json!({
+            "ok": true,
+            "captureId": "cap-zf-new-empty",
+            "data": data,
+            "xnm": "2026",
+            "xqm": "1",
+            "emptySemester": true,
+            "format": "zf_new",
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::WiseduResult(envelope));
+        host.pump();
+        let parsed = match host.into_result() {
+            LoginHostResult::Parsed(p) => *p,
+            other => panic!("空学期应落 Parsed(非错误), 实际 {other:?}"),
+        };
+        assert_eq!(parsed.protocol_type, "zf_new");
+        assert!(parsed.courses.is_empty());
+    }
+
+    /// zf_new 三种脚本内失败(`NOT_ON_TIMETABLE`/`SESSION_EXPIRED`/
+    /// `FORMAT_ERROR`)均走通用 `{ok:false,kind,err}` 信封, 桌面通用
+    /// `handle_wisedu_result` 的 `!ok` 分支只消费 `err`(`kind` 字段与
+    /// cf_new/其余脚本一致地不读, 仅脚本自带诊断用), 按
+    /// `jw_fetch_failed` 文案套用户可读错误文案落 `FetchError`, 与安卓
+    /// `JwWebViewLoginScreen.kt` 的处理(:404-410, 均停在原地给用户重试)
+    /// 一致, 不关闭登录窗口。
+    #[test]
+    fn zf_new_three_failure_kinds_report_fetch_error_from_script_message() {
+        for (kind, err_text) in [
+            (
+                "NOT_ON_TIMETABLE",
+                "请先导航到个人课表页(地址应含 /jwglxt/ 或 /kbcx/)",
+            ),
+            ("SESSION_EXPIRED", "会话已过期,请重新登录"),
+            ("FORMAT_ERROR", "TypeError: Failed to fetch"),
+        ] {
+            let school = School {
+                ty: Some("zf_new".to_string()),
+                ..School::default()
+            };
+            let mut host = LoginHost::new_without_window(school, || 0);
+            host.request_capture("cap-zf-new-fail")
+                .expect("zf_new Script 分支不碰真实 WebView");
+            let envelope = serde_json::json!({
+                "ok": false,
+                "captureId": "cap-zf-new-fail",
+                "kind": kind,
+                "err": err_text,
+                "format": "zf_new",
+            })
+            .to_string();
+            host.push_event_for_test(LoginShellEvent::WiseduResult(envelope));
+            host.pump();
+            let expected =
+                crate::render::strings::resolve_string("jw_fetch_failed").replace("%1$s", err_text);
+            match host.into_result() {
+                LoginHostResult::FetchError(hint) => {
+                    assert_eq!(hint, expected, "kind={kind}");
+                }
+                other => panic!("kind={kind} 应落 FetchError, 实际 {other:?}"),
+            }
+        }
+    }
 }
