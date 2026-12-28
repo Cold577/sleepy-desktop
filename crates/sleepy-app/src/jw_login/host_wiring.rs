@@ -2995,7 +2995,12 @@ mod tests {
         host.sync_webview_visibility(false);
         assert_eq!(
             host.test_dispatched_visible(),
-            [false],
+            [] as [bool; 0],
+            "窗口本就以隐藏状态创建, 目标状态与初始状态相同时不应重复\
+             下发 set_visible"
+        );
+        assert!(
+            !host.webview_visible,
             "区域尚未下发过时, 统一显隐判定不应显示网页"
         );
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 64.0), egui::vec2(800.0, 400.0));
@@ -3003,12 +3008,12 @@ mod tests {
         host.sync_webview_visibility(false);
         assert_eq!(
             host.test_dispatched_visible(),
-            [false, true],
+            [true],
             "区域下发后且没有任何遮挡时应显示"
         );
         // 相同可见状态不重复下发。
         host.sync_webview_visibility(false);
-        assert_eq!(host.test_dispatched_visible().len(), 2);
+        assert_eq!(host.test_dispatched_visible().len(), 1);
     }
 
     #[test]
