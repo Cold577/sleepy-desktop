@@ -161,13 +161,9 @@ mod tests {
         // 的第二帧)取到的仍是未完全不透明的中间态——文字 galley 本身
         // 已经在正确位置, 但保险起见把动画时长清零, 与仓库其余 Area
         // 测试同一手法对齐(不升级/不新增依赖)。
-        // egui 0.38 无 Context::options_mut().animation_time / style_mut,
-        // 对位 main.rs topbar_frame 同款写法: 取一份 style 清零后用
-        // set_style_of 分别设回 Light/Dark 两套主题。
-        let mut style = (*ctx.style()).clone();
-        style.animation_time = 0.0;
-        ctx.set_style_of(egui::Theme::Light, style.clone());
-        ctx.set_style_of(egui::Theme::Dark, style);
+        // egui 0.38 无 Context::style()/options_mut().animation_time/style_mut,
+        // 用 all_styles_mut 一把清零 Light/Dark 两套主题的动画时长。
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
         ctx
     }
 

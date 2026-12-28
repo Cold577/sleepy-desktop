@@ -265,11 +265,9 @@ mod tests {
         let ctx = Context::default();
         crate::theme::fonts::install_fonts(&ctx);
         // 对位 `jw_shsmu_start_date.rs` 同款动画清零, 避免淡入中间态
-        // 影响 frame1 的命中测试。
-        let mut style = (*ctx.style()).clone();
-        style.animation_time = 0.0;
-        ctx.set_style_of(egui::Theme::Light, style.clone());
-        ctx.set_style_of(egui::Theme::Dark, style);
+        // 影响 frame1 的命中测试; egui 0.38 无 Context::style()/style_mut,
+        // 用 all_styles_mut 一把清零。
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
         ctx
     }
 
