@@ -1109,7 +1109,7 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
         // 消费, 而不是就地清空。
         warmup_textures_delta = Some(std::mem::take(&mut warmup.textures_delta));
     }
-    let mut output = ctx.run_ui(final_input, |ui| match target.family {
+    let output = ctx.run_ui(final_input, |ui| match target.family {
         GoldenFamily::Shell | GoldenFamily::Nav => paint_shell_frame(
             ui,
             &scheme2,
@@ -1175,23 +1175,52 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
         GoldenFamily::WeekPage => paint_week_page_frame(ui, &scheme2, dark, w, h),
     });
     let primitives = ctx.tessellate(output.shapes, 1.0);
-    if let Some(mut warmup_delta) = warmup_textures_delta {
-        // `TexturesDelta` 实现了 `Drop`, 不能整体按字段移出(E0509);
-        // 用 `mem::take` 换出各字段的所有权, `warmup_delta` 自身留空
-        // vec 再正常 drop, 不触发未处理增量的 debug_assert。
-        output
-            .textures_delta
-            .set
-            .extend(std::mem::take(&mut warmup_delta.set));
-        output
-            .textures_delta
-            .free
-            .extend(std::mem::take(&mut warmup_delta.free));
-    }
+    let textures_delta = match warmup_textures_delta {
+        Some(warmup) => merge_frame_textures(warmup, output.textures_delta),
+        None => output.textures_delta,
+    };
     ComposedFrame {
         primitives,
-        textures_delta: output.textures_delta,
+        textures_delta,
     }
+}
+
+fn merge_frame_textures(
+    mut warmup: egui::TexturesDelta,
+    mut frame: egui::TexturesDelta,
+) -> egui::TexturesDelta {
+    // 字体图集可能在热身帧创建，正式帧再局部更新。同一编号的增量须按帧追加。
+    for (id, deltas) in std::mem::take(&mut frame.set) {
+        warmup.set.entry(id).or_default().extend(deltas);
+    }
+    warmup.free.extend(std::mem::take(&mut frame.free));
+    warmup
+}
+
+#[test]
+fn same_texture_keeps_warmup_before_frame_updates() {
+    use egui::{epaint::ImageDelta, Color32, ColorImage, TextureId, TextureOptions};
+
+    let id = TextureId::Managed(0);
+    let mut warmup = egui::TexturesDelta::default();
+    let mut frame = egui::TexturesDelta::default();
+    let image = |size| ColorImage::filled(size, Color32::WHITE);
+    warmup.push(id, ImageDelta::full(image([2, 2]), TextureOptions::LINEAR));
+    frame.push(
+        id,
+        ImageDelta::partial([1, 0], image([1, 1]), TextureOptions::LINEAR),
+    );
+    warmup.free(TextureId::Managed(1));
+    frame.free(TextureId::Managed(2));
+
+    let mut merged = merge_frame_textures(warmup, frame);
+    let updates = merged.set.remove(&id).unwrap_or_default();
+    let freed = std::mem::take(&mut merged.free);
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[0].pos, None);
+    assert_eq!(updates[1].pos, Some([1, 0]));
+    assert!(freed.contains(&TextureId::Managed(1)));
+    assert!(freed.contains(&TextureId::Managed(2)));
 }
 
 /// 主壳静态首帧: decide_shell_frame 决策 → Rail/底栏 + 按 tab 的页面。
