@@ -4418,9 +4418,12 @@ impl ShellApp {
     }
 
     /// 确认更新(对位 :789-790 `onConfirm` → `updateImportedCourses`):
-    /// 落库成功清会话并走既有导入成功收尾; 失败保留原数据, 弹
+    /// 落库成功清会话并走既有导入成功收尾; 失败保留原数据和
+    /// `pending_jw_update_confirm`, 把 `is_applying` 复位为 `false`
+    /// 让确认弹窗继续显示, 可以再次点击确认重试或点击取消(对位
+    /// `JwImportActivity.kt:778-781` 失败分支, 不收弹窗), 同时弹
     /// `jw_parse_failed`(与 `fail_shsmu_capture_bind` 同一条既有错误
-    /// 提示路径, 不另造一条), 确认弹窗本身收起。
+    /// 提示路径, 不另造一条)。
     fn handle_jw_update_confirm(&mut self) {
         let Some(pending) = self.pending_jw_update_confirm.clone() else {
             return;
@@ -4449,7 +4452,9 @@ impl ShellApp {
                 self.finish_import_success();
             }
             Err(msg) => {
-                self.pending_jw_update_confirm = None;
+                if let Some(p) = self.pending_jw_update_confirm.as_mut() {
+                    p.is_applying = false;
+                }
                 self.jw_login_open_error =
                     Some(resolve_string("jw_parse_failed").replace("%1$s", &msg));
             }
@@ -7799,6 +7804,44 @@ mod host_tables_wiring {
         assert_eq!(app.import_target_table_id, 0, "取消应清更新目标");
         assert!(!app.import_from_jw_activity, "取消应清教务直连来源标记");
         assert_eq!(app.repo.get_courses(a), before, "取消不应改库");
+    }
+
+    /// 做法 4 验收(对位 `JwImportActivity.kt:778-781` 失败分支): 待确认
+    /// 状态的目标表在确认前已不存在(落库返回 `MSG_TARGET_GONE`), 确认
+    /// 弹窗不应收起——`pending_jw_update_confirm` 保留、`is_applying`
+    /// 复位为 `false` 可重试或取消, 同时弹出错误提示; 之后取消仍能正常
+    /// 清空待确认态。
+    #[test]
+    fn jw_update_confirm_write_failure_keeps_pending_and_resets_is_applying() {
+        let (mut app, a, _b) = two_table_app();
+        start_verified_jw_update(&mut app, a);
+        let school = app.import_school.clone().expect("更新路已注入学校");
+        let capture = jw_update_capture(
+            school,
+            vec![sleepy_jw::course::Course::new(
+                "物理", "B202", "李", 3, 5, 6, 1, 16,
+            )],
+        );
+        app.ingest_jw_login_parsed(capture);
+        assert!(
+            app.pending_jw_update_confirm.is_some(),
+            "解析成功应落待确认态"
+        );
+        // 模拟确认前目标表已不存在(并发删除等), 让 update_imported_courses
+        // 落库失败, 不去真的改 pending.table_id(那样才贴近真实失败路径)。
+        app.repo.delete_table(a);
+        app.handle_jw_update_confirm();
+        let pending = app
+            .pending_jw_update_confirm
+            .as_ref()
+            .expect("写库失败不应收起确认弹窗, 需保留可重试/取消");
+        assert!(!pending.is_applying, "失败后应把 is_applying 复位为 false");
+        assert!(app.jw_login_open_error.is_some(), "写库失败应弹出错误提示");
+        app.handle_jw_update_cancel();
+        assert!(
+            app.pending_jw_update_confirm.is_none(),
+            "取消应仍能正常清空待确认态"
+        );
     }
 
     /// 做法 1 验收(回归): 普通新建导入(非教务更新会话, target=0)不受
