@@ -55,7 +55,7 @@ use sleepy_app::theme::fonts::install_fonts;
 use sleepy_app::theme::mode::{resolve_theme, resolve_theme_scheme};
 use sleepy_app::theme::palette::WakeUpColorScheme;
 use sleepy_app::theme::type_scale::{text_format, TypeToken};
-use sleepy_core::prefs::store::{AppPrefs, JsonFilePrefs, UiStyle};
+use sleepy_core::prefs::store::{AppPrefs, JsonFilePrefs, PrefsStore, UiStyle};
 use sleepy_glass::pipeline::decide::PipelineTier;
 
 mod route_seam;
@@ -170,6 +170,26 @@ impl sleepy_app::desktop::reminder_runtime::host::DbVersionProbe for RepoDbProbe
 /// 偏好一侧版本探针: 对提醒/免打扰/节假日相关设置取值拍一份快照。
 struct RepoPrefsProbe<'a> {
     prefs: &'a AppPrefs<JsonFilePrefs>,
+    /// 当前选中课表 (界面状态, 不是偏好项; 批次 8 整改点 2: 两侧探针原先
+    /// 都没覆盖它的变化, 这里一并纳入, 复用同一条 300ms 合并路径)。
+    current_table_id: Option<i64>,
+}
+
+/// 调休记录 (`holiday_transfer_<table_id>`) 与节假日年度缓存
+/// (`holiday_entries_<year>`) 的原始快照 (批次 8 整改点 2): 两者都是按
+/// 课表/年份分键的动态键, 数量不定, `RepoPrefsProbe` 固定字段集合覆盖
+/// 不到, 直接从 `PrefsStore::all()` 按键前缀过滤、排序、逐项 Debug
+/// 格式化成字符串比较 (`PrefValue` 含 `f32` 不是 `Eq`, 转 `String` 绕开)。
+fn holiday_dynamic_snapshot(p: &AppPrefs<JsonFilePrefs>) -> Vec<(String, String)> {
+    let mut entries: Vec<(String, String)> = p
+        .store()
+        .all()
+        .into_iter()
+        .filter(|(k, _)| k.starts_with("holiday_transfer_") || k.starts_with("holiday_entries_"))
+        .map(|(k, v)| (k, format!("{v:?}")))
+        .collect();
+    entries.sort();
+    entries
 }
 
 impl sleepy_app::desktop::reminder_runtime::host::PrefsVersionProbe for RepoPrefsProbe<'_> {
@@ -195,6 +215,8 @@ impl sleepy_app::desktop::reminder_runtime::host::PrefsVersionProbe for RepoPref
             holiday_reminder_makeup_workday_enabled: p.is_holiday_reminder_makeup_workday_enabled(),
             holiday_reminder_ordinary_weekend_enabled: p
                 .is_holiday_reminder_ordinary_weekend_enabled(),
+            holiday_dynamic_entries: holiday_dynamic_snapshot(p),
+            current_table_id: self.current_table_id,
         }
     }
 }
@@ -217,7 +239,6 @@ type ReminderRuntimeProd = ReminderRuntime<
 struct ReminderWiring {
     host: ReminderHost,
     runtime: ReminderRuntimeProd,
-    prefs_path: Option<std::path::PathBuf>,
     ledger_path: Option<std::path::PathBuf>,
 }
 
@@ -229,12 +250,20 @@ impl ReminderWiring {
     /// 那一个决定"数据/设置变了多久后才重建快照")。
     const MIN_TICK_INTERVAL_MS: i64 = 30_000;
 
-    /// 重开一份落盘偏好 (批次 8 接线: 重建快照/课前环境时各自要一份独立的
-    /// `AppPrefs`, 不与 `self.repo.prefs()` 共享所有权)。
-    fn reopen_prefs(path: Option<&std::path::Path>) -> AppPrefs<JsonFilePrefs> {
-        let store = path
-            .and_then(|p| JsonFilePrefs::open(p).ok())
-            .unwrap_or_else(JsonFilePrefs::in_memory);
+    /// 从真实偏好复制一份独立快照 (批次 8 整改点 1): 原先从磁盘重新打开
+    /// 文件 (`JsonFilePrefs::open`), 但设置改动先落到内存里的
+    /// `repo.prefs()`, 磁盘上那份在下一次显式落盘前可能还是旧值, 导致
+    /// 重建用的课前环境/课程来源读到过期设置。改为直接从
+    /// `repo.prefs().store().all()` 把当前内存态整份拷进一个
+    /// `JsonFilePrefs::in_memory()`, 不碰磁盘; 这份副本只 `entries_mut()`
+    /// 写入一次、随后不再被写回主偏好文件 (`persist()` 对 `path = None`
+    /// 的纯内存实例是空操作), 保证它既读的是最新内存值、也永远不会污染
+    /// 主偏好文件。
+    fn clone_prefs(source: &AppPrefs<JsonFilePrefs>) -> AppPrefs<JsonFilePrefs> {
+        let mut store = JsonFilePrefs::in_memory();
+        for (key, value) in source.store().all() {
+            store.entries_mut().insert(key, value);
+        }
         AppPrefs::new(store)
     }
 
@@ -244,7 +273,6 @@ impl ReminderWiring {
         current_table_id: Option<i64>,
         class_dnd_enabled: bool,
     ) -> Self {
-        let prefs_path = data.map(|d| d.prefs());
         let ledger_path = data.map(|d| d.alarm_ledger());
         let clock = ProductionClock::new();
         let today = clock.today();
@@ -264,9 +292,9 @@ impl ReminderWiring {
                 sleepy_app::host::holiday_network::ReqwestHolidayHttp,
                 sleepy_app::host::holiday_fetch_pipeline::ThreadFetchSpawner,
             ),
-            Self::reopen_prefs(prefs_path.as_deref()),
+            Self::clone_prefs(repo.prefs()),
         );
-        let env_prefs = Self::reopen_prefs(prefs_path.as_deref());
+        let env_prefs = Self::clone_prefs(repo.prefs());
         let env = match &ledger_path {
             Some(path) => ProductionBeforeClassEnv::with_ledger_path(env_prefs, path.clone()),
             None => ProductionBeforeClassEnv::new(env_prefs),
@@ -283,7 +311,6 @@ impl ReminderWiring {
         Self {
             host: ReminderHost::new(),
             runtime,
-            prefs_path,
             ledger_path,
         }
     }
@@ -305,6 +332,7 @@ impl ReminderWiring {
         };
         let prefs_probe = RepoPrefsProbe {
             prefs: repo.prefs(),
+            current_table_id,
         };
         if self.host.poll(&clock, &db_probe, &prefs_probe) == HostAction::Rebuild {
             self.rebuild(repo, current_table_id);
@@ -323,19 +351,32 @@ impl ReminderWiring {
             courses.extend(repo.get_courses(table.id));
         }
         let period_tables = repo.get_all_period_tables();
-        *self.runtime.source_mut() = ProductionCoursesSource::new(
+        // 批次 8 整改点 3: 不新建 `HolidayFetchPipeline` (那会把内存/磁盘
+        // 缓存和 `is_year_fetch_failed` 失败标记一起清零, 等价于每次重建
+        // 都重新联网、失败后也无条件立刻重试); 这里给新快照先塞一个临时
+        // 占位管线 (构造本身不发起任何网络调用, 纯粹是满足构造函数签名),
+        // 换入 `source_mut` 后立刻把旧快照那份真正用过的管线原样移交
+        // 过来, 占位管线随旧快照一起被丢弃。
+        let placeholder_pipeline =
+            sleepy_app::host::holiday_fetch_pipeline::HolidayFetchPipeline::new(
+                sleepy_app::host::holiday_network::ReqwestHolidayHttp,
+                sleepy_app::host::holiday_fetch_pipeline::ThreadFetchSpawner,
+            );
+        let new_source = ProductionCoursesSource::new(
             tables,
             courses,
             period_tables,
             current_table_id,
             today,
-            sleepy_app::host::holiday_fetch_pipeline::HolidayFetchPipeline::new(
-                sleepy_app::host::holiday_network::ReqwestHolidayHttp,
-                sleepy_app::host::holiday_fetch_pipeline::ThreadFetchSpawner,
-            ),
-            Self::reopen_prefs(self.prefs_path.as_deref()),
+            placeholder_pipeline,
+            Self::clone_prefs(repo.prefs()),
         );
-        let env_prefs = Self::reopen_prefs(self.prefs_path.as_deref());
+        let old_source = std::mem::replace(self.runtime.source_mut(), new_source);
+        let real_pipeline = old_source.into_holiday_pipeline();
+        self.runtime
+            .source_mut()
+            .set_holiday_pipeline(real_pipeline);
+        let env_prefs = Self::clone_prefs(repo.prefs());
         *self.runtime.env_mut() = match &self.ledger_path {
             Some(path) => ProductionBeforeClassEnv::with_ledger_path(env_prefs, path.clone()),
             None => ProductionBeforeClassEnv::new(env_prefs),
@@ -343,8 +384,22 @@ impl ReminderWiring {
         self.runtime.request_recalc();
     }
 
+    /// 批次 8 整改点 5: 空闲时的唤醒时刻不再无条件"每 250ms 醒一次"。
+    /// 优先级: 本帧探测被节流跳过 (或仍有在等待中的 300ms 合并) 时听
+    /// `ReminderHost` 的意见 (必须按时醒来继续探测/判定是否重建); 否则
+    /// 取"下一次到点" (课前闹钟/每日/明日/00:05 重同步四者最早的一个)
+    /// 与"30 秒后"两者中较早的时刻 (对位 `MIN_TICK_INTERVAL_MS` 节流本身
+    /// 的粒度, 没有任何到点目标时至少 30 秒后也该醒来再看一眼)。
     fn next_wake_epoch_ms(&self) -> Option<i64> {
-        self.host.next_wake_epoch_ms()
+        if let Some(host_wake) = self.host.next_wake_epoch_ms() {
+            return Some(host_wake);
+        }
+        let now = ProductionClock::new().now_epoch_ms();
+        let throttle_fallback = now + Self::MIN_TICK_INTERVAL_MS;
+        Some(match self.runtime.next_due_epoch_ms() {
+            Some(due) => due.min(throttle_fallback),
+            None => throttle_fallback,
+        })
     }
 }
 
@@ -3254,6 +3309,28 @@ impl ShellApp {
 }
 
 impl eframe::App for ShellApp {
+    // 批次 8 整改点 6: eframe 0.38 窗口隐藏(最小化)时只调 `App::logic`,
+    // 不调 `App::ui` (epi.rs:168-184 "While the window is hidden, eframe
+    // runs no egui pass at all...calls this via egui::Context::run_logic
+    // instead")。提醒轮询原先挂在 `ui` 里, 窗口一旦最小化就彻底停摆、
+    // 到点也不会发通知; 挪到 `logic` 里, 窗口最小化时仍会被定期调用
+    // (eframe 靠 `request_repaint_after`/`request_repaint` 驱动, 不依赖
+    // 可见的 egui pass)。重绘请求改用本方法传入的 `ctx`, 不用
+    // `ui.ctx()` (`ui` 这里压根拿不到)。测试/截图构造路径 (`self.reminder
+    // == None`) 不受影响, 仍然什么都不做。
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(reminder) = self.reminder.as_mut() {
+            let current_table_id = self.pipeline.selected_table_id();
+            let class_dnd_enabled = self.repo.prefs().is_class_dnd_enabled();
+            reminder.poll(&self.repo, current_table_id, class_dnd_enabled);
+            if let Some(wake_epoch_ms) = reminder.next_wake_epoch_ms() {
+                let now_epoch_ms = ProductionClock::new().now_epoch_ms();
+                let delay_secs = ((wake_epoch_ms - now_epoch_ms).max(0) as f64) / 1000.0;
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay_secs));
+            }
+        }
+    }
+
     // eframe 0.38 契约: App::ui(&mut egui::Ui, &mut Frame)(epi.rs:197)。
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // 主题注入 (义务8): prefs + OS 深浅 → ThemeResolution → egui Style,
@@ -3264,19 +3341,6 @@ impl eframe::App for ShellApp {
         ui.set_style(scheme_to_style(&theme.scheme, theme.dark));
         // prefs 快照逐帧刷新 (nav_dock/ui_style/start_view 改动当帧生效)。
         self.snapshot = HostPrefsSnapshot::read(self.repo.prefs());
-        // 批次 8 接线: 提醒宿主每帧轮询 (内部按 250ms 节流探测, 300ms 合并
-        // 后才真正重建 + request_recalc); None = 测试/截图构造路径未启用。
-        if let Some(reminder) = self.reminder.as_mut() {
-            let current_table_id = self.pipeline.selected_table_id();
-            let class_dnd_enabled = self.repo.prefs().is_class_dnd_enabled();
-            reminder.poll(&self.repo, current_table_id, class_dnd_enabled);
-            if let Some(wake_epoch_ms) = reminder.next_wake_epoch_ms() {
-                let now_epoch_ms = ProductionClock::new().now_epoch_ms();
-                let delay_secs = ((wake_epoch_ms - now_epoch_ms).max(0) as f64) / 1000.0;
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_secs_f64(delay_secs));
-            }
-        }
         // D6: 更新检查结果帧泵(我的高亮/Rail/底栏三处消费前置)。
         self.drain_update_check();
         // 批次D: 节假日取数管线后台结果帧泵(设置页数据源卡/课表灰显
@@ -13970,5 +14034,67 @@ mod reminder_wiring_tests {
             "已触发过的闹钟不应重复发送"
         );
         assert_eq!(shown.borrow().len(), 1);
+    }
+}
+
+/// 批次 8 整改点 2: 偏好版本探针 (`RepoPrefsProbe`) 应该把调休记录/节假日
+/// 年度缓存动态键、以及界面侧的"当前选中课表"一并纳入比较, 两者原先都
+/// 不在固定开关字段集合里, 漏判会导致调休改动/切课表后提醒宿主永远不
+/// 重建。本模块只验证探针这一步的快照比较, 不跑完整的 `ReminderHost`
+/// 300ms 合并 (那部分在 `host.rs` 自己的单测里已覆盖)。
+#[cfg(test)]
+mod reminder_prefs_probe_tests {
+    use super::*;
+    use sleepy_app::desktop::reminder_runtime::host::PrefsVersionProbe;
+    use sleepy_core::prefs::holiday::HolidayTransferEntry;
+
+    fn base_prefs() -> AppPrefs<JsonFilePrefs> {
+        AppPrefs::new(JsonFilePrefs::in_memory())
+    }
+
+    #[test]
+    fn holiday_transfer_change_is_visible_in_snapshot() {
+        let mut p = base_prefs();
+        let before = RepoPrefsProbe {
+            prefs: &p,
+            current_table_id: Some(1),
+        }
+        .prefs_version();
+
+        p.set_holiday_transfers(
+            1,
+            vec![HolidayTransferEntry {
+                source_date: "2026-10-01".parse().unwrap(),
+                target_date: "2026-10-05".parse().unwrap(),
+                segment_id: "s1".into(),
+            }],
+        );
+        let after = RepoPrefsProbe {
+            prefs: &p,
+            current_table_id: Some(1),
+        }
+        .prefs_version();
+
+        assert_ne!(before, after, "新增调休记录后, 偏好版本快照应该随之变化");
+    }
+
+    #[test]
+    fn current_table_id_change_is_visible_in_snapshot() {
+        let p = base_prefs();
+        let before = RepoPrefsProbe {
+            prefs: &p,
+            current_table_id: Some(1),
+        }
+        .prefs_version();
+        let after = RepoPrefsProbe {
+            prefs: &p,
+            current_table_id: Some(2),
+        }
+        .prefs_version();
+
+        assert_ne!(
+            before, after,
+            "切换当前选中课表后, 偏好版本快照应该随之变化(即便偏好本身没变)"
+        );
     }
 }

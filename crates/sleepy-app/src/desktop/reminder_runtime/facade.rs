@@ -108,7 +108,16 @@ where
     ) -> Option<TickReport> {
         let now = self.clock.now_epoch_ms();
         if let Some(last) = self.last_tick_epoch_ms {
-            if self.min_tick_interval_ms > 0 && now - last < self.min_tick_interval_ms {
+            // 批次 8 整改点 4: 到点 (课前闹钟/每日/明日/00:05 重同步四者
+            // 最早的一个已经 <= now) 时无条件执行, 不受 `min_tick_interval_ms`
+            // (30 秒) 节流限制——该节流只用来省掉"没有任何到点时仍然每帧
+            // 查一遍数据源"这件事的开销, 不应该反过来让一个真正到点的提醒
+            // 最多晚发 30 秒。
+            let due_reached = self.loop_.next_due_epoch_ms().is_some_and(|due| now >= due);
+            if self.min_tick_interval_ms > 0
+                && now - last < self.min_tick_interval_ms
+                && !due_reached
+            {
                 return None;
             }
         }
@@ -141,6 +150,14 @@ where
     /// 已排课前精确闹钟数量 (测试/诊断用, 透传 `SchedulerLoop`)。
     pub fn pending_before_class_alarms(&self) -> usize {
         self.loop_.pending_before_class_alarms()
+    }
+
+    /// 透传 [`SchedulerLoop::next_due_epoch_ms`] (批次 8 整改点 4/5):
+    /// 四条链路里最早的下一次到点 epoch, 供门面接线层 (main.rs) 既用来
+    /// 在 [`Self::tick`] 里绕开 30 秒节流, 也用来在空闲时安排下一次唤醒
+    /// (与 [`super::host::ReminderHost::next_wake_epoch_ms`] 合并取较早者)。
+    pub fn next_due_epoch_ms(&self) -> Option<i64> {
+        self.loop_.next_due_epoch_ms()
     }
 
     /// 可变借用内部课程来源 (批次 8 接线用: 课表/课程变更后先更新这里的
@@ -435,5 +452,50 @@ mod tests {
             runtime.tick(None, false).is_some(),
             "超过节流间隔后应该真正执行"
         );
+    }
+
+    // ==================== 4) 到点早于节流间隔时按时发出 (批次 8 整改点 4) ====================
+    #[test]
+    fn due_point_bypasses_throttle_before_interval_elapses() {
+        let mut p = harness_prefs();
+        p.set_daily_reminder_enabled(true);
+        p.set_today_reminder_enabled(true);
+        p.set_daily_reminder_time("00:01"); // 构造时刻 (00:00) 之后 60 秒到点。
+        let env = Harness {
+            prefs: p,
+            ledger: BTreeSet::new(),
+        };
+        let source = FakeSource::default();
+        let clock = TestClock::new(epoch(today(), 0, 0));
+        // 节流间隔取 120 秒, 远大于"到点"的 60 秒, 专门制造"到点已至但还
+        // 没过节流间隔"这一组合, 验证到点应该无条件执行、不受节流限制。
+        let (mut runtime, first) = ReminderRuntime::new(
+            clock,
+            env,
+            source,
+            RecordingSink::default(),
+            None,
+            false,
+            120_000,
+        );
+        assert!(first.resynced);
+
+        // 还没到点 (过了 1 秒, 远小于 60 秒到点/120 秒节流), 应该原样跳过。
+        runtime.clock.set(epoch(today(), 0, 0) + 1_000);
+        assert!(
+            runtime.tick(None, false).is_none(),
+            "未到点且未过节流间隔, 应该跳过"
+        );
+
+        // 到点 (00:01, 相对构造时刻只过了 60 秒, 还远没到 120 秒节流间隔),
+        // 不该被节流拦住, 必须真正执行并发出今日摘要。
+        runtime.clock.set(epoch(today(), 0, 1));
+        let due = runtime.tick(None, false);
+        assert!(
+            due.is_some(),
+            "到点时刻早于节流间隔时也应该按时执行, 不受 min_tick_interval_ms 限制"
+        );
+        assert!(due.unwrap().daily_sent, "到点应该真正发出今日摘要");
+        assert_eq!(runtime.sink.shown.len(), 1);
     }
 }

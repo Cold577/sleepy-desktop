@@ -82,6 +82,17 @@ pub struct PrefsSnapshot {
     pub holiday_reminder_transfer_holiday_enabled: bool,
     pub holiday_reminder_makeup_workday_enabled: bool,
     pub holiday_reminder_ordinary_weekend_enabled: bool,
+    /// 调休记录 (`AppPrefs::get_holiday_transfers`, 动态键
+    /// `holiday_transfer_<table_id>`) 与节假日年度缓存 (动态键
+    /// `holiday_entries_<year>`) 的原始快照: 两者都不是上面固定的开关
+    /// 字段集合能覆盖的 (前者按课表分键、后者按年份分键, 数量不定),
+    /// 直接从 `PrefsStore::all()` 按键前缀过滤、排序后逐项 Debug
+    /// 格式化成字符串比较 (`PrefValue` 本身因含 `f32` 不是 `Eq`, 这里
+    /// 转成 `String` 绕开, 不影响比较语义: 内容不同必然格式化结果不同)。
+    pub holiday_dynamic_entries: Vec<(String, String)>,
+    /// 当前选中课表 id (界面状态, 不是偏好项, 但两侧探针都没有覆盖它的
+    /// 变化——复用同一条 300ms 合并路径, 不另开一条独立触发路径)。
+    pub current_table_id: Option<i64>,
 }
 
 /// 偏好版本探针, 由调用方实现, 内部读真实 `AppPrefs` 拍一份
@@ -125,6 +136,11 @@ pub struct ReminderHost {
     /// 当前合并计时器的起点 (最近一次观测到"与计时器启动时基线不同"的版本
     /// 变化的时刻); `None` = 没有在等待中的变化。
     pending_since_epoch_ms: Option<i64>,
+    /// 本次 `poll` 调用是否因探测节流 (250ms) 被跳过 (未真正读 db/prefs)。
+    /// 供 [`Self::next_wake_epoch_ms`] 区分"这一刻连版本探针都没读, 唤醒方
+    /// 应该等到下一次允许探测的时刻"与"这一刻确实探测过 (有/无合并计时器
+    /// 都已经是最新结论), 不必再为探测节流本身安排一次额外唤醒"两种情形。
+    last_probe_skipped: bool,
 }
 
 impl ReminderHost {
@@ -144,6 +160,7 @@ impl ReminderHost {
             last_probe_epoch_ms: None,
             last_version: None,
             pending_since_epoch_ms: None,
+            last_probe_skipped: false,
         }
     }
 
@@ -168,9 +185,11 @@ impl ReminderHost {
         };
 
         if !should_probe {
+            self.last_probe_skipped = true;
             return self.check_pending_expiry(now, None);
         }
 
+        self.last_probe_skipped = false;
         self.last_probe_epoch_ms = Some(now);
         let current = Version {
             db: db.db_version(),
@@ -209,18 +228,33 @@ impl ReminderHost {
         }
     }
 
-    /// 下一次最晚应被唤醒的时刻 (epoch ms), 供调用方在空闲时安排下一次
-    /// 重绘/`poll` 调用。取"合并计时器到期时刻"与"下一次允许探测的时刻"
-    /// 两者中较早的一个 (哪个先到就该醒来做哪件事); 从未探测过时返回
-    /// `None` (= 应立即调用一次 `poll`, 不必等待)。
+    /// 宿主自身对"下一次最晚应被唤醒的时刻"(epoch ms) 的意见, 供调用方
+    /// (main.rs 接线层) 与"下一次到点该发提醒的时刻"/"30 秒兜底"合并取
+    /// 较早者。只在以下两种情形给出明确意见, 其余情形返回 `None` (= 本
+    /// 宿主对这一刻没有特别要求, 由调用方按到点时刻/30 秒兜底决定):
+    ///
+    /// - 有在等待中的 300ms 合并计时器: 必须在它到期那一刻醒来判断是否
+    ///   真正重建 (过早或过晚都会打破"稳定 300ms 后才重建"的语义)。
+    /// - 上一次 `poll` 调用因 250ms 探测节流被跳过 (压根没读 db/prefs):
+    ///   下一次必须不晚于允许探测的时刻醒来, 否则变化可能被无限期拖延
+    ///   发现 (调用方若只按"到点时刻"唤醒, 可能永远等不到下一次探测)。
+    ///
+    /// 若两者都不成立 (上一次确实探测过且没有变化在等待), 本宿主不强制
+    /// 任何唤醒时刻——250ms 之后再探测一次固然也对, 但不是"必须", 留给
+    /// 调用方按真正有意义的"下一次到点"/30 秒兜底来定, 不再无条件把
+    /// 250ms 后的探测时刻当成强制唤醒点 (这正是本次整改要去掉的旧行为:
+    /// 原先不论是否探测过都机械地给出 `last_probe + check_interval`,
+    /// 导致空闲时也被迫每 250ms 整窗重绘一次)。
     pub fn next_wake_epoch_ms(&self) -> Option<i64> {
-        let next_probe = self
-            .last_probe_epoch_ms
-            .map(|last| last + self.check_interval_ms)?;
-        match self.pending_since_epoch_ms {
-            Some(since) => Some(next_probe.min(since + self.debounce_ms)),
-            None => Some(next_probe),
+        if let Some(since) = self.pending_since_epoch_ms {
+            return Some(since + self.debounce_ms);
         }
+        if self.last_probe_skipped {
+            return self
+                .last_probe_epoch_ms
+                .map(|last| last + self.check_interval_ms);
+        }
+        None
     }
 }
 
@@ -314,6 +348,8 @@ mod tests {
             holiday_reminder_transfer_holiday_enabled: true,
             holiday_reminder_makeup_workday_enabled: true,
             holiday_reminder_ordinary_weekend_enabled: true,
+            holiday_dynamic_entries: Vec::new(),
+            current_table_id: Some(1),
         }
     }
 
@@ -437,6 +473,47 @@ mod tests {
         assert_eq!(host.poll(&clock, &db, &prefs), HostAction::Rebuild);
     }
 
+    /// 批次 8 整改点 2: 调休/节假日年度缓存动态键快照变化, 与固定开关
+    /// 字段同等对待, 经同一条合并路径触发重建。
+    #[test]
+    fn holiday_dynamic_entries_change_triggers_rebuild() {
+        let clock = FakeClock::new(0, day(2026, 10, 7));
+        let db = CountingDbProbe::new();
+        let prefs = CountingPrefsProbe::new(fixed_prefs());
+        let mut host = ReminderHost::new();
+
+        assert_eq!(host.poll(&clock, &db, &prefs), HostAction::None); // 基线
+
+        clock.advance(260);
+        let mut changed = fixed_prefs();
+        changed.holiday_dynamic_entries = vec![("holiday_transfer_1".into(), "x".into())];
+        prefs.set(changed);
+        assert_eq!(host.poll(&clock, &db, &prefs), HostAction::None);
+
+        clock.advance(300);
+        assert_eq!(host.poll(&clock, &db, &prefs), HostAction::Rebuild);
+    }
+
+    /// 批次 8 整改点 2: 当前选中课表 (界面状态) 变化同样触发重建。
+    #[test]
+    fn current_table_id_change_triggers_rebuild() {
+        let clock = FakeClock::new(0, day(2026, 10, 7));
+        let db = CountingDbProbe::new();
+        let prefs = CountingPrefsProbe::new(fixed_prefs());
+        let mut host = ReminderHost::new();
+
+        assert_eq!(host.poll(&clock, &db, &prefs), HostAction::None); // 基线
+
+        clock.advance(260);
+        let mut changed = fixed_prefs();
+        changed.current_table_id = Some(2);
+        prefs.set(changed);
+        assert_eq!(host.poll(&clock, &db, &prefs), HostAction::None);
+
+        clock.advance(300);
+        assert_eq!(host.poll(&clock, &db, &prefs), HostAction::Rebuild);
+    }
+
     /// 设置 (偏好快照) 变化触发重算, 与数据库变化走同一条合并路径。
     #[test]
     fn prefs_change_triggers_rebuild() {
@@ -457,23 +534,47 @@ mod tests {
         assert_eq!(host.poll(&clock, &db, &prefs), HostAction::Rebuild);
     }
 
-    /// `next_wake_epoch_ms`: 有在等待中的合并计时器时, 应该早于下一次
-    /// 探测间隔就被唤醒 (取两者较早者)。
+    /// `next_wake_epoch_ms`: 探测本身没被跳过、也没有变化在等待时, 宿主
+    /// 不强制任何唤醒时刻 (`None`, 交给调用方按到点/30 秒兜底决定);
+    /// 一旦探测到变化、进入合并等待, 唤醒时刻就是合并到期那一刻。
     #[test]
-    fn next_wake_prefers_earlier_of_probe_and_debounce() {
+    fn next_wake_none_when_settled_then_follows_pending_merge() {
         let clock = FakeClock::new(0, day(2026, 10, 7));
         let db = CountingDbProbe::new();
         let prefs = CountingPrefsProbe::new(fixed_prefs());
         let mut host = ReminderHost::new();
 
         assert_eq!(host.poll(&clock, &db, &prefs), HostAction::None);
-        assert_eq!(host.next_wake_epoch_ms(), Some(250)); // 还没有变化。
+        assert_eq!(
+            host.next_wake_epoch_ms(),
+            None,
+            "基线探测刚做完且没有变化在等待, 不该强制 250ms 后再醒"
+        );
 
         clock.advance(260);
         db.bump_total_changes();
         assert_eq!(host.poll(&clock, &db, &prefs), HostAction::None);
-        // 合并窗口到期时刻 260+300=560, 早于下一次探测时刻 260+250=510?
-        // 510 < 560, 取较早者 510。
-        assert_eq!(host.next_wake_epoch_ms(), Some(510));
+        // 本次确实探测到了变化, 合并计时器从 260 起算, 到期时刻
+        // 260+300=560, 应该恰好在这一刻醒来重新判断, 不提前也不推迟。
+        assert_eq!(host.next_wake_epoch_ms(), Some(560));
+    }
+
+    /// `next_wake_epoch_ms`: 本次调用因探测节流被跳过时 (未读 db/prefs),
+    /// 唤醒时刻应该是下一次允许探测的时刻, 不能无限期拖延。
+    #[test]
+    fn next_wake_follows_next_probe_when_skipped() {
+        let clock = FakeClock::new(0, day(2026, 10, 7));
+        let db = CountingDbProbe::new();
+        let prefs = CountingPrefsProbe::new(fixed_prefs());
+        let mut host = ReminderHost::new();
+
+        assert_eq!(host.poll(&clock, &db, &prefs), HostAction::None); // 基线探测, 发生在 t=0。
+        clock.advance(10); // 远小于 250ms 探测间隔, 本次调用应该被跳过。
+        assert_eq!(host.poll(&clock, &db, &prefs), HostAction::None);
+        assert_eq!(
+            host.next_wake_epoch_ms(),
+            Some(250),
+            "本次探测被跳过, 应该在下一次允许探测的时刻 (0+250) 醒来"
+        );
     }
 }

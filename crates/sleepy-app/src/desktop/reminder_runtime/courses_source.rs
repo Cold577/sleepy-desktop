@@ -113,6 +113,24 @@ where
             .and_then(|id| self.period_tables.get(&id));
         table.hydrated_with(period, date)
     }
+
+    /// 批次 8 整改点 3: 按值取出内部节假日取数管线, 消耗 `self` (丢弃
+    /// `prefs` 字段, 调用方重建时会单独重开一份新的 `prefs`)。接线层
+    /// (main.rs) 每次重建课程来源快照时, 应该把旧快照这份已经带着内存/
+    /// 磁盘缓存、`is_year_fetch_failed` 失败标记的管线原样移交给新快照
+    /// (配 [`Self::set_holiday_pipeline`]), 而不是每次都新建一个空白
+    /// `HolidayFetchPipeline`——否则缓存/失败标记全部清零, 等价于每次
+    /// 重建都重新联网、失败后也会立刻无条件重试。
+    pub fn into_holiday_pipeline(self) -> HolidayFetchPipeline<H, Sp> {
+        self.holiday.into_inner().pipeline
+    }
+
+    /// 把一份 (通常是从旧快照 [`Self::into_holiday_pipeline`] 取出的)
+    /// 管线原样换入, 替换掉构造时临时给的那一份; 只换管线, 不动 `prefs`
+    /// (由构造参数单独注入)。
+    pub fn set_holiday_pipeline(&mut self, pipeline: HolidayFetchPipeline<H, Sp>) {
+        self.holiday.get_mut().pipeline = pipeline;
+    }
 }
 
 impl<H, Sp, S> CoursesSource for ProductionCoursesSource<H, Sp, S>
@@ -234,6 +252,66 @@ mod tests {
 
     fn prefs() -> AppPrefs<JsonFilePrefs> {
         AppPrefs::new(JsonFilePrefs::in_memory())
+    }
+
+    /// 批次 8 整改点 3: 重建时移交旧快照的取数管线, 而不是新建一个空白
+    /// 管线——失败标记 (`is_year_fetch_failed`) 应该原样跟着管线移动到
+    /// 新快照, 不因为"重建"这件事本身被清零。
+    #[test]
+    fn rebuild_reuses_pipeline_instead_of_discarding_failure_state() {
+        let today = NaiveDate::from_ymd_opt(2026, 10, 7).unwrap();
+        let mut store_a = prefs();
+        enable_holiday_rules(&mut store_a);
+        let old_source = ProductionCoursesSource::new(
+            vec![],
+            vec![],
+            Vec::new(),
+            None,
+            today,
+            pipeline(),
+            store_a,
+        );
+        // 触发一次取数并再调一次 (ImmediateSpawner 同步发起, 但结果经
+        // 通道回投, 要等下一次任意管线方法调用的 `drain_results` 才落槽,
+        // 与下面 `allows_reminder_defaults_to_true_without_holiday_data`
+        // 测试同一套"连调两次"约定), 固定失败传输层必然落下失败标记。
+        let _ = old_source.allows_reminder(1, today);
+        let _ = old_source.allows_reminder(1, today);
+        assert!(
+            old_source
+                .holiday
+                .borrow()
+                .pipeline
+                .is_year_fetch_failed(2026),
+            "固定失败传输层应该已经标记该年份取数失败"
+        );
+
+        // 批次 8 接线层的真实移交手法: 取出旧管线, 换入新快照。
+        let moved_pipeline = old_source.into_holiday_pipeline();
+        assert!(
+            moved_pipeline.is_year_fetch_failed(2026),
+            "移交出来的管线应该还带着原来的失败标记(同一个 cache 实例)"
+        );
+        let mut store_b = prefs();
+        enable_holiday_rules(&mut store_b);
+        let mut new_source = ProductionCoursesSource::new(
+            vec![],
+            vec![],
+            Vec::new(),
+            None,
+            today,
+            pipeline(), // 构造时的占位管线, 立刻被下面 set_holiday_pipeline 换掉。
+            store_b,
+        );
+        new_source.set_holiday_pipeline(moved_pipeline);
+        assert!(
+            new_source
+                .holiday
+                .borrow()
+                .pipeline
+                .is_year_fetch_failed(2026),
+            "新快照换入的应该是移交过来的那个带失败标记的管线, 不是新建的空白管线"
+        );
     }
 
     fn enable_holiday_rules(prefs: &mut AppPrefs<JsonFilePrefs>) {
