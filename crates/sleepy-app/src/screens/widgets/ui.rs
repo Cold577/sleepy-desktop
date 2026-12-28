@@ -17,7 +17,7 @@
 //! - 行为设置行: 标题 + 右侧开关(置顶/穿透/锁定位, desktop 新增标记不额外绘制)。
 
 use crate::render::icons;
-use crate::render::settings::{reminder_sub_divider, settings_toggle_row};
+use crate::render::settings::{reminder_sub_divider, settings_section_title, settings_toggle_row};
 use crate::screens::mine::settings::layout::{group_corner_dp, SettingsStyle};
 use crate::screens::widgets::create::{CreateRequest, PinOutcome};
 use crate::screens::widgets::edit::{
@@ -150,6 +150,79 @@ fn radio_row(
         );
     }
     enabled && resp.clicked()
+}
+
+/// 编辑页分组选项行(DisplayModeOption 合并口径, SettingsCards.kt:318-368;
+/// WidgetEditScheduleSection/AliasSection/CompactWindowSection.kt 里 Content
+/// 实际只调用这一个, DefaultRow/TableRow/OptionRow 三个旧私有函数未被调用,
+/// 不照搬)。整行一个命中矩形, 没有圆形单选: 选中时标题 primary 色、行尾画
+/// CHECK_OUTLINED(经典 20dp/玻璃 17dp, primary), 未选中标题 on_surface 且不画
+/// 对勾。标题可换行, 行高随内容增高但不压到对勾(对勾按行高居中)。
+/// show_top_separator 为真时先画一条 reminder_sub_divider(玻璃下该函数自己早退)。
+fn display_mode_option_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    label: &str,
+    selected: bool,
+    show_top_separator: bool,
+) -> bool {
+    const MIN_HEIGHT_DP: f32 = 52.0;
+    const H_PAD_DP: f32 = 16.0;
+    const V_PAD_DP: f32 = 8.0;
+    const CHECK_GAP_DP: f32 = 8.0;
+    let check_size = if style.is_glasmio() { 17.0 } else { 20.0 };
+
+    if show_top_separator {
+        reminder_sub_divider(ui, scheme, style);
+    }
+
+    let text = crate::render::strings::resolve_string(label);
+    let avail_w = ui.available_width();
+    let text_max_w = (avail_w - H_PAD_DP * 2.0 - check_size - CHECK_GAP_DP).max(0.0);
+    let title_color = if selected {
+        scheme.primary
+    } else {
+        scheme.on_surface
+    };
+    let mut format = text_format(TypeToken::BodyMedium);
+    format.color = title_color;
+    let mut job = egui::text::LayoutJob::single_section(text, format);
+    job.wrap =
+        egui::text::TextWrapping::from_wrap_mode_and_width(egui::TextWrapMode::Wrap, text_max_w);
+    let galley = ui.painter().layout_job(job);
+
+    let row_h = MIN_HEIGHT_DP.max(galley.size().y + V_PAD_DP * 2.0);
+    let desired = egui::vec2(avail_w, row_h);
+    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let text_pos = egui::pos2(
+            rect.left() + H_PAD_DP,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        ui.painter().galley(text_pos, galley, title_color);
+        if selected {
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(rect.right() - H_PAD_DP - check_size / 2.0, rect.center().y),
+                egui::vec2(check_size, check_size),
+            );
+            icons::paint_icon(
+                ui.painter(),
+                &icons::CHECK_OUTLINED,
+                icon_rect,
+                scheme.primary,
+            );
+        }
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::RadioButton,
+            ui.is_enabled(),
+            selected,
+            crate::render::strings::resolve_string(label),
+        )
+    });
+    resp.clicked()
 }
 
 /// 管理页接线: 整页重建 → 行控件; 返回本帧触发的动作(无动作 = None)。
@@ -1271,43 +1344,63 @@ fn edit_sections(
                 });
             }
             EditSection::Schedule => {
-                styled_label(
-                    ui,
-                    "widget_edit_schedule",
-                    TypeToken::TitleSmall,
-                    scheme.on_surface,
-                );
-                for option in build_schedule_options(state) {
-                    if radio_row(ui, scheme, &option.label, option.selected, true) {
-                        action = Some(EditPaintAction::BindTable(option.table_id));
+                settings_section_title(ui, scheme, style, "widget_edit_schedule");
+                ui.add_space(8.0);
+                card_frame(scheme, style).inner_margin(0.0).show(ui, |ui| {
+                    for (index, option) in build_schedule_options(state).into_iter().enumerate() {
+                        if display_mode_option_row(
+                            ui,
+                            scheme,
+                            style,
+                            &option.label,
+                            option.selected,
+                            index > 0,
+                        ) {
+                            action = Some(EditPaintAction::BindTable(option.table_id));
+                        }
                     }
-                }
+                });
             }
             EditSection::Alias => {
-                styled_label(
-                    ui,
-                    "widget_edit_alias",
-                    TypeToken::TitleSmall,
-                    scheme.on_surface,
-                );
-                for option in build_alias_options(state.use_alias) {
-                    if radio_row(ui, scheme, option.label_res, option.selected, true) {
-                        action = Some(EditPaintAction::SetAlias(option.value));
+                settings_section_title(ui, scheme, style, "widget_edit_alias");
+                ui.add_space(8.0);
+                card_frame(scheme, style).inner_margin(0.0).show(ui, |ui| {
+                    for (index, option) in
+                        build_alias_options(state.use_alias).into_iter().enumerate()
+                    {
+                        if display_mode_option_row(
+                            ui,
+                            scheme,
+                            style,
+                            option.label_res,
+                            option.selected,
+                            index > 0,
+                        ) {
+                            action = Some(EditPaintAction::SetAlias(option.value));
+                        }
                     }
-                }
+                });
             }
             EditSection::Compact => {
-                styled_label(
-                    ui,
-                    "widget_edit_compact_window",
-                    TypeToken::TitleSmall,
-                    scheme.on_surface,
-                );
-                for option in build_compact_options(state.compact_today_first) {
-                    if radio_row(ui, scheme, option.label_res, option.selected, true) {
-                        action = Some(EditPaintAction::SetCompactTodayFirst(option.value));
+                settings_section_title(ui, scheme, style, "widget_edit_compact_window");
+                ui.add_space(8.0);
+                card_frame(scheme, style).inner_margin(0.0).show(ui, |ui| {
+                    for (index, option) in build_compact_options(state.compact_today_first)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if display_mode_option_row(
+                            ui,
+                            scheme,
+                            style,
+                            option.label_res,
+                            option.selected,
+                            index > 0,
+                        ) {
+                            action = Some(EditPaintAction::SetCompactTodayFirst(option.value));
+                        }
                     }
-                }
+                });
             }
             EditSection::Scroll => {
                 styled_label(

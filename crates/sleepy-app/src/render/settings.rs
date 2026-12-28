@@ -211,7 +211,7 @@ fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32)
 /// 设置分组标题(SettingsSectionTitle, SettingsLayout.kt:256-283)。glasmio 是 labelLarge、
 /// 次要色, 左右内缩 16、底部留 9; 其余(经典与无玻璃宿主的液态玻璃)是 SectionHeader
 /// (SettingsCards.kt:65-80): headingStyle、onBackground, 不内缩、不留底。
-fn settings_section_title(
+pub(crate) fn settings_section_title(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     style: SettingsStyle,
