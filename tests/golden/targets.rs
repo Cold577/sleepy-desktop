@@ -1017,11 +1017,12 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
     // `run_ui` 一次(静态首帧快照), Area 首帧没有记忆尺寸会定位到视口外,
     // 导致截图里什么都看不到(已用 compare.py 产物核验到这一点)。只给
     // 这一个场景单独补一次热身帧, 不改变其余场景一贯的单帧快照约定。
+    let mut warmup_textures_delta: Option<egui::TexturesDelta> = None;
     if matches!(
         target.component_family,
         Some(ComponentFamily::JwImportCaptureBarCapturing)
     ) {
-        let mut warmup = ctx.run_ui(input.clone(), |ui| {
+        let warmup = ctx.run_ui(input.clone(), |ui| {
             paint_component_frame(
                 ui,
                 &scheme2,
@@ -1031,11 +1032,12 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
                 h,
             );
         });
-        // epaint 的 `TexturesDelta` 带 `Drop` 校验, 必须显式 `clear`
-        // 才能丢弃(否则 panic "Dropped TexturesDelta with N unapplied
-        // deltas"), 对位本文件单元测试里同款 `out.textures_delta.clear()`
-        // 约定。
-        warmup.textures_delta.clear();
+        // 热身帧用到的字形/色块会让 egui 字体图集首次生成上传增量
+        // (含填充图元复用的纯色像素块), 这份增量若直接丢弃, 正式帧
+        // 因图集状态已"用过"不会再重复生成, GPU 侧就拿不到图集纹理,
+        // 导致整帧填充图元全部采样到空纹理(截图纯黑)。改为保留热身帧
+        // 的增量, 与正式帧的增量合并一起交给 GPU, 而不是 clear 丢弃。
+        warmup_textures_delta = Some(warmup.textures_delta);
     }
     let output = ctx.run_ui(input, |ui| match target.family {
         GoldenFamily::Shell | GoldenFamily::Nav => paint_shell_frame(
@@ -1103,9 +1105,17 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
         GoldenFamily::WeekPage => paint_week_page_frame(ui, &scheme2, dark, w, h),
     });
     let primitives = ctx.tessellate(output.shapes, 1.0);
+    let textures_delta = match warmup_textures_delta {
+        Some(mut delta) => {
+            delta.set.extend(output.textures_delta.set);
+            delta.free.extend(output.textures_delta.free);
+            delta
+        }
+        None => output.textures_delta,
+    };
     ComposedFrame {
         primitives,
-        textures_delta: output.textures_delta,
+        textures_delta,
     }
 }
 
