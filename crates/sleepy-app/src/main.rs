@@ -8094,12 +8094,8 @@ mod prefs_frame_persist_fix {
     #[test]
     fn frame_end_persist_writes_changed_setting_and_is_noop_when_unchanged() {
         let data = TestDataDir::new();
-        let mut app = ShellApp::new(
-            AppPrefs::new(JsonFilePrefs::in_memory()),
-            None,
-            Some(data.paths()),
-        )
-        .unwrap();
+        let store = JsonFilePrefs::open(data.paths().prefs()).expect("主偏好文档");
+        let mut app = ShellApp::new(AppPrefs::new(store), None, Some(data.paths())).unwrap();
         assert!(
             app.repo.prefs().is_update_check_enabled(),
             "默认开启(基线默认值)"
@@ -8141,12 +8137,8 @@ mod prefs_frame_persist_fix {
         use sleepy_core::migration::executor::ImportMode;
 
         let data = TestDataDir::new();
-        let mut app = ShellApp::new(
-            AppPrefs::new(JsonFilePrefs::in_memory()),
-            None,
-            Some(data.paths()),
-        )
-        .unwrap();
+        let store = JsonFilePrefs::open(data.paths().prefs()).expect("主偏好文档");
+        let mut app = ShellApp::new(AppPrefs::new(store), None, Some(data.paths())).unwrap();
         // 关闭更新检查, 导出一份"已关闭"的备份。
         app.repo.prefs_mut().set_update_check_enabled(false);
         app.persist_prefs_frame_end();
