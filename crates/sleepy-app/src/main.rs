@@ -13514,3 +13514,231 @@ mod app_closeout_diag_host {
         assert!(app.pending_diag_zip.is_none(), "取消后不装配");
     }
 }
+
+#[cfg(test)]
+mod holiday_route_wiring {
+    //! parity100 批次 I 测试: `Subpage::Holiday`/`Subpage::TableHoliday` 分派到
+    //! `mine_holiday::paint` 共用页面主体(非占位), 以及按课表隔离写入——
+    //! `update_holiday_transfer` 只落到打开时携带的那张表(`page_key`), 不碰
+    //! 全局选中课表(`pipeline.selected_table_id()`)。无头 egui 三帧点击(同
+    //! `click_text` 既有写法): 布局帧登记交互矩形 → 按下帧 → 抬起帧。
+    use super::*;
+    use sleepy_core::model::TimeTable;
+    use sleepy_core::prefs::holiday::{
+        HolidayRange, HolidayTransferEntry, TYPE_PUBLIC_HOLIDAY, TYPE_TRANSFER_WORKDAY,
+    };
+
+    /// 两张课表, 当前选中甲(a); 种一段公共假日 + 一个补班日(纯用户覆盖段,
+    /// `source_key=None` 直接追加进 `merge_segments` 的 `active`, 对位
+    /// `holiday.rs:126-129` 纯新增分支), 零网络依赖。
+    fn two_tables_app() -> (ShellApp, i64, i64) {
+        let conn = sleepy_core::db::open_memory().unwrap();
+        let prefs = AppPrefs::new(JsonFilePrefs::in_memory());
+        let mut app = ShellApp::with_repo(
+            sleepy_app::host::repo::Repo::new(conn, prefs, || 1_700_000_000_000),
+            None,
+        );
+        app.test_now = Some(
+            chrono::NaiveDate::from_ymd_opt(2026, 9, 21)
+                .unwrap()
+                .and_hms_opt(10, 0, 0)
+                .unwrap(),
+        );
+        let a = app
+            .repo
+            .insert_table(TimeTable {
+                name: "甲".to_owned(),
+                start_date: "2026-09-07".to_owned(),
+                max_week: 20,
+                nodes_per_day: 12,
+                time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+                is_default: true,
+                ..TimeTable::default()
+            })
+            .unwrap();
+        let b = app
+            .repo
+            .insert_table(TimeTable {
+                name: "乙".to_owned(),
+                start_date: "2026-09-07".to_owned(),
+                max_week: 20,
+                nodes_per_day: 12,
+                time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+                ..TimeTable::default()
+            })
+            .unwrap();
+        app.reload_data();
+        let now = app.data_now();
+        app.pipeline.select_table(&mut app.repo, a, now);
+        let holiday = chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let workday = chrono::NaiveDate::from_ymd_opt(2026, 10, 11).unwrap();
+        app.repo.prefs_mut().set_holiday_ranges(vec![
+            HolidayRange {
+                id: "t-holiday".to_owned(),
+                name: "国庆节".to_owned(),
+                start_date: holiday,
+                end_date: holiday,
+                kind: TYPE_PUBLIC_HOLIDAY.to_owned(),
+                source_key: None,
+            },
+            HolidayRange {
+                id: "t-workday".to_owned(),
+                name: "调休上班".to_owned(),
+                start_date: workday,
+                end_date: workday,
+                kind: TYPE_TRANSFER_WORKDAY.to_owned(),
+                source_key: None,
+            },
+        ]);
+        (app, a, b)
+    }
+
+    fn subpage_input() -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(900.0, 2600.0),
+            )),
+            ..Default::default()
+        }
+    }
+
+    fn subpage_texts(ctx: &egui::Context, app: &mut ShellApp, page: Subpage) -> Vec<String> {
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let mut out = ctx.run_ui(subpage_input(), |ui| {
+            app.paint_subpage(ui, page, &scheme, style);
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|cl| match &cl.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 子页版 `click_text`(main.rs 既有写法同构): 布局帧取交互矩形中心点 →
+    /// 按下帧 → 抬起帧(egui `clicked()` = 本帧 released 且 press 命中同
+    /// widget, 单帧塞按下+抬起事件不触发)。
+    fn click_subpage_text(
+        ctx: &egui::Context,
+        app: &mut ShellApp,
+        page: Subpage,
+        text: &str,
+        occurrence: usize,
+    ) {
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let layout = ctx.run_ui(subpage_input(), |ui| {
+            app.paint_subpage(ui, page, &scheme, style);
+        });
+        let pos = layout
+            .shapes
+            .iter()
+            .filter_map(|cl| match &cl.shape {
+                egui::Shape::Text(t) if t.galley.job.text == text => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .nth(occurrence)
+            .unwrap_or_else(|| panic!("找不到文本 {text} 第{occurrence}处"));
+        let press = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            ..subpage_input()
+        };
+        let mut mid = ctx.run_ui(press, |ui| {
+            app.paint_subpage(ui, page, &scheme, style);
+        });
+        mid.textures_delta.clear();
+        let release = egui::RawInput {
+            events: vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            ..subpage_input()
+        };
+        let mut out = ctx.run_ui(release, |ui| {
+            app.paint_subpage(ui, page, &scheme, style);
+        });
+        out.textures_delta.clear();
+    }
+
+    /// 步骤 4 之一: 从 Holiday 与 TableHoliday 各打开一次, 断言画的是真页面
+    /// (数据源卡 + 调休映射卡标题), 不是改前的单行占位 label。
+    #[test]
+    fn holiday_and_table_holiday_render_real_page_not_placeholder() {
+        let (mut app, _a, b) = two_tables_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let locale = app.repo.prefs().get_language();
+        let data_source_label =
+            sleepy_app::render::strings::resolve_string_locale("holiday_data_source", &locale);
+
+        let holiday_texts = subpage_texts(&ctx, &mut app, Subpage::Holiday);
+        assert!(
+            holiday_texts.iter().any(|t| t == &data_source_label),
+            "Holiday 分派必须画真页面(数据源卡), 不是占位 label; 实得 {holiday_texts:?}"
+        );
+
+        let table_holiday_texts = subpage_texts(&ctx, &mut app, Subpage::TableHoliday(b));
+        assert!(
+            table_holiday_texts.iter().any(|t| t == &data_source_label),
+            "TableHoliday 分派必须画真页面(数据源卡), 不是占位 label; 实得 {table_holiday_texts:?}"
+        );
+        assert!(
+            table_holiday_texts.iter().any(|t| t == "国庆节"),
+            "TableHoliday 须画出调休映射卡标题; 实得 {table_holiday_texts:?}"
+        );
+    }
+
+    /// 步骤 4 之二: 在非当前课表(乙=b)上打开 `TableHoliday`, 展开调休映射卡
+    /// 并改一条映射, 断言只写进 b 的 `holiday_transfer_<id>` 键, 当前选中
+    /// 课表(甲=a)不变(对位 `update_holiday_transfer` 按 `table_id` 隔离的
+    /// 动态键, 见 `prefs/store.rs:1419` 起)。
+    #[test]
+    fn table_holiday_edit_writes_only_into_its_own_table() {
+        let (mut app, a, b) = two_tables_app();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let page = Subpage::TableHoliday(b);
+
+        // 展开调休映射卡(:144-147 `remember` 对位, 默认收起)。
+        click_subpage_text(&ctx, &mut app, page, "国庆节", 0);
+        // 打开行内下拉(无映射态 selected_text 为字面 em dash "—", :789-792)。
+        click_subpage_text(&ctx, &mut app, page, "—", 0);
+        // 选中补班日候选项(与生产同一纯函数产出的文案, 不手写格式避免跑偏)。
+        let target = chrono::NaiveDate::from_ymd_opt(2026, 10, 11).unwrap();
+        let option_label =
+            sleepy_app::screens::mine::settings::holiday::dropdown_candidates(&[target])[0]
+                .label
+                .clone();
+        click_subpage_text(&ctx, &mut app, page, &option_label, 0);
+
+        assert_eq!(
+            vec![HolidayTransferEntry {
+                source_date: chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+                target_date: target,
+                segment_id: "t-holiday".to_owned(),
+            }],
+            app.repo.prefs_mut().get_holiday_transfers(b),
+            "改动必须落进打开时携带的那张表(b)"
+        );
+        assert!(
+            app.repo.prefs_mut().get_holiday_transfers(a).is_empty(),
+            "当前选中课表(a)不得被 TableHoliday(b) 的编辑影响"
+        );
+    }
+}
