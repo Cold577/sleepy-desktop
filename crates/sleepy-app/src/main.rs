@@ -924,6 +924,14 @@ struct ShellApp {
     /// open` 一并重置, 不随 `jw_login_host` 本身存续。
     jw_login_editing_url: bool,
     jw_login_url_draft: String,
+    /// feat/jw-login-glass-collapse: 玻璃主题工具条的折叠态(对位安卓
+    /// `JwImportGlassChrome.kt:409 var collapsed by rememberSaveable`)。
+    /// 实际显隐判据是 `effective_collapsed = collapsed && !editing_url`
+    /// (`jw_glass_toolbar_motion::effective_collapsed`), 本字段只存
+    /// `collapsed` 本身; 普通主题不读这个字段(工具条固定一行, 没有
+    /// 折叠概念)。打开新登录页时重置为 `true`(对位安卓初值),
+    /// 与 `jw_login_editing_url` 在同一处重置。
+    jw_login_toolbar_collapsed: bool,
     /// jw-login-toolbar 批新增: "切换电脑版/手机版网页"按钮点击后排队的
     /// 重建请求——`LoginHost::toggle_desktop_ua` 需要窗口句柄(`frame`),
     /// 而工具条绘制点(`paint_subpage`)拿不到 `frame`, 与 `pending_login_
@@ -1265,6 +1273,7 @@ impl ShellApp {
             jw_login_open_error: None,
             jw_login_editing_url: false,
             jw_login_url_draft: String::new(),
+            jw_login_toolbar_collapsed: true,
             jw_login_pending_toggle_ua: false,
             last_diagnostic_snapshot: None,
             diag_dump_busy: false,
@@ -4341,7 +4350,27 @@ impl ShellApp {
                 // 调用)。
                 Subpage::JwWebViewLogin => {
                     let full_rect = ui.available_rect_before_wrap();
-                    let toolbar_height = 64.0_f32.min(full_rect.height());
+                    // feat/jw-login-glass-collapse: 普通主题工具条固定
+                    // 一行(64 点高), 几何不变; 玻璃主题现在是可折叠
+                    // 两行布局, 高度按 `jw_login_glass_toolbar::
+                    // toolbar_height` 随折叠/展开状态变化(折叠 64、
+                    // 展开 120), `web_rect` 由工具条底边推出, 自然跟着
+                    // 变, 这里只要算对高度即可, 不需要另外调整下面的
+                    // 布局代码。登录网页是原生子窗口, 永远盖在界面之上,
+                    // 工具条任何部分都不能画到 `toolbar_rect` 之外,
+                    // 因此这里仍然对 `full_rect.height()` 取 `min`。
+                    let raw_toolbar_height = if settings_style.liquid_glass {
+                        let effective_collapsed =
+                            sleepy_app::render::jw_glass_toolbar_motion::effective_collapsed(
+                                self.jw_login_toolbar_collapsed,
+                                self.jw_login_editing_url,
+                            );
+                        let progress = if effective_collapsed { 0.0 } else { 1.0 };
+                        sleepy_app::render::jw_login_glass_toolbar::toolbar_height(progress)
+                    } else {
+                        64.0
+                    };
+                    let toolbar_height = raw_toolbar_height.min(full_rect.height());
                     let toolbar_rect = egui::Rect::from_min_size(
                         full_rect.min,
                         egui::vec2(full_rect.width(), toolbar_height),
@@ -4609,6 +4638,7 @@ impl ShellApp {
                 self.jw_login_host = Some(host);
                 self.jw_login_open_error = None;
                 self.jw_login_editing_url = false;
+                self.jw_login_toolbar_collapsed = true;
                 self.jw_login_url_draft.clear();
                 self.jw_login_pending_toggle_ua = false;
             }
@@ -4842,9 +4872,25 @@ impl ShellApp {
             show_adapter,
             desktop_ua,
         };
-        let action = sleepy_app::render::jw_login_toolbar::paint_jw_login_toolbar(
-            ui, scheme, &locale, rect, glass, &mut state,
-        );
+        // feat/jw-login-glass-collapse: 玻璃主题改走新文件的可折叠
+        // 两行布局(`jw_login_glass_toolbar`), 普通主题沿用既有一行
+        // 布局(`jw_login_toolbar`)原样不动——两者返回同一个
+        // `JwLoginToolbarAction`, 下面的 `match` 统一消费。
+        let action = if glass {
+            let effective_collapsed =
+                sleepy_app::render::jw_glass_toolbar_motion::effective_collapsed(
+                    self.jw_login_toolbar_collapsed,
+                    self.jw_login_editing_url,
+                );
+            let progress = if effective_collapsed { 0.0 } else { 1.0 };
+            sleepy_app::render::jw_login_glass_toolbar::paint_jw_login_glass_toolbar(
+                ui, scheme, &locale, rect, progress, &mut state,
+            )
+        } else {
+            sleepy_app::render::jw_login_toolbar::paint_jw_login_toolbar(
+                ui, scheme, &locale, rect, glass, &mut state,
+            )
+        };
         use sleepy_app::render::jw_login_toolbar::JwLoginToolbarAction;
         match action {
             JwLoginToolbarAction::None => {}
@@ -4909,6 +4955,20 @@ impl ShellApp {
             }
             JwLoginToolbarAction::Refresh => {
                 host.refresh();
+            }
+            // feat/jw-login-glass-collapse: 对位安卓 :558 `onClick = {
+            // collapsed = !effectiveCollapsed }`——只有玻璃主题会产出
+            // 这个动作(普通主题没有折叠按钮, `paint_jw_login_toolbar`
+            // 恒不返回它), 用同一个纯函数 `toggle_collapsed` 更新字段,
+            // 编辑网址时 `effective_collapsed` 恒为 `false`, 点击会把
+            // `jw_login_toolbar_collapsed` 设为 `true`(对位同一注释的
+            // "并非对 collapsed 自身取反"行为)。
+            JwLoginToolbarAction::ToggleCollapsed => {
+                self.jw_login_toolbar_collapsed =
+                    sleepy_app::render::jw_glass_toolbar_motion::toggle_collapsed(
+                        self.jw_login_toolbar_collapsed,
+                        self.jw_login_editing_url,
+                    );
             }
         }
     }

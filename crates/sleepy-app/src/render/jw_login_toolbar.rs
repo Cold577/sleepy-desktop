@@ -60,6 +60,12 @@ pub enum JwLoginToolbarAction {
     ToggleUa,
     /// 对位 :578/`onRefresh`。
     Refresh,
+    /// feat/jw-login-glass-collapse: 对位安卓 :558 折叠/展开切换按钮
+    /// 点击(`JwImportGlassChrome.kt`, 仅玻璃主题有这个按钮)。本模块
+    /// (普通主题)恒不产出这个变体, 由 `jw_login_glass_toolbar` 模块
+    /// 产出; 两者共用同一个 `JwLoginToolbarAction` 类型, 调用方
+    /// (`main.rs`)的 `match` 因此需要穷举它。
+    ToggleCollapsed,
 }
 
 /// 绘制所需的跨帧编辑态, 全部由调用方(`main.rs`/`ShellApp`)持有——本
