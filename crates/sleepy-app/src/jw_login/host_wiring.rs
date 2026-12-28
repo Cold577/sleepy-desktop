@@ -319,12 +319,12 @@ mod tests {
         assert_eq!(*host.result(), LoginHostResult::Pending);
     }
 
-    /// request_capture Frame 分支(桌面无对应脚本, 例如 wisedu/sg_asset)
+    /// request_capture Frame 分支(桌面无对应脚本, 例如 sg_asset)
     /// 在无真实窗口场景下原样跳过, 不 panic、不误落终态结果。
     #[test]
     fn request_capture_falls_back_to_frame_without_window() {
         let mut school = fake_school();
-        school.ty = Some("wisedu".to_string());
+        school.ty = Some("sg_asset".to_string());
         let mut host = LoginHost::new_without_window(school, || 0);
         host.request_capture("cap-1")
             .expect("no-window frame fallback is a no-op");
