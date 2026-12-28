@@ -627,8 +627,36 @@ fn android_custom_chevron_relative_commands_sampled() {
 // ==================== ③ 渲染器纯几何锁 ====================
 
 fn mesh_triangles(mesh: &egui::epaint::Mesh) -> usize {
-    mesh.indices.len() / 3
+    // 羽化条带三角形总有至少一个 alpha=0 的外缘顶点, 原几何的填充三角形
+    // 三个顶点都不透明; 只数不透明三角形, 就是羽化前(图标真实填充)的
+    // 三角形数, 不受羽化新增三角形影响。
+    mesh.indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|tri| tri.iter().all(|&i| mesh.vertices[i as usize].color.a() > 0))
+        .count()
 }
+
+/// 只用不透明顶点求包围盒(定义同 app_time_slot_editor_paint.rs 的
+/// opaque_bounds): 羽化外缘透明顶点会把 calc_bounds() 撑大, 不能再当作
+/// 图标真实填充范围的判据。
+fn opaque_bounds(mesh: &egui::epaint::Mesh) -> Rect {
+    let mut bounds = Rect::NOTHING;
+    for v in &mesh.vertices {
+        if v.color.a() > 0 {
+            bounds.extend_with(v.pos);
+        }
+    }
+    bounds
+}
+
+/// icons.rs ICON_AA_FEATHER 羽化在 effective_scale=1(本测试 rect/viewport
+/// 等比且 pixels_per_point=1)下, 外缘相对真实轮廓向外扩张的量: 单侧
+/// 半物理像素。tessellate_geometry 直接透传 icon_mesh 的完整网格(含羽化
+/// 透明顶点), 其 calc_bounds() 比真实轮廓整体大了两侧各一份, 需要按此量
+/// 折算期望值, 而不是放宽容差。
+const SQUARE_AA_OUTER_MARGIN: f32 = 0.5;
 
 #[test]
 fn android_renderer_triangle_counts_and_bounds_square() {
@@ -647,12 +675,23 @@ fn android_renderer_triangle_counts_and_bounds_square() {
     let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(24.0, 24.0));
     let mesh = ic::icon_mesh(&icon, rect, Color32::BLACK);
     assert_eq!(2, mesh_triangles(&mesh), "正方形 2 三角形");
-    let b = mesh.calc_bounds();
+    // 填充三角形数已按不透明口径锁住; 包围盒同样改用不透明顶点, 排除
+    // 羽化外缘透明顶点对尺寸的影响。但不透明(内缩)顶点本身相对真实轮廓
+    // 单侧内缩了 SQUARE_AA_OUTER_MARGIN, 期望值要按同样的量内缩, 不是
+    // 羽化前的原始 4x4。
+    let b = opaque_bounds(&mesh);
     let expected = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(4.0, 4.0));
-    assert_eq!(expected, b, "等比缩放 24/24=1, 包围盒=path 实际范围 4x4");
+    let expected_inner = expected.shrink(SQUARE_AA_OUTER_MARGIN);
+    assert_eq!(
+        expected_inner, b,
+        "等比缩放 24/24=1, 不透明填充边界=path 实际范围 4x4 单侧内缩 0.5"
+    );
     let (tris, bounds) = ic::tessellate_geometry(&icon, rect, Color32::BLACK);
-    assert_eq!(2, tris);
-    assert_eq!(expected, bounds);
+    // tessellate_geometry 直接透传完整网格(2 填充三角形 + 羽化条带
+    // 2*4=8 三角形), 以及含透明外缘的完整包围盒, 按已知量折算后比较。
+    assert_eq!(10, tris, "2 填充三角形 + 4 边羽化条带 2*4=8");
+    let expected_outer = expected.expand(SQUARE_AA_OUTER_MARGIN);
+    assert_eq!(expected_outer, bounds, "含羽化外缘的完整包围盒按外扩量折算");
 }
 
 #[test]
@@ -674,6 +713,14 @@ fn android_renderer_concave_polygon_triangulates_to_n_minus_2() {
     assert_eq!(4, mesh_triangles(&mesh), "6 顶点多边形 n-2=4");
     let mut area = 0.0;
     for tri in mesh.indices.as_chunks::<3>().0 {
+        // 羽化条带三角形面积不属于原始多边形面积守恒口径, 跳过含透明
+        // 顶点的三角形, 只累加填充三角形。
+        if tri
+            .iter()
+            .any(|&i| mesh.vertices[i as usize].color.a() == 0)
+        {
+            continue;
+        }
         let [a, b, c] = [tri[0], tri[1], tri[2]];
         let (p, q, r) = (
             mesh.vertices[a as usize].pos,
@@ -712,6 +759,12 @@ fn android_renderer_ring_has_hole_evenodd_and_nonzero() {
         assert!(mesh_triangles(&mesh) >= 8, "{rule}: 环至少 8 三角形");
         let mut area = 0.0;
         for tri in mesh.indices.as_chunks::<3>().0 {
+            if tri
+                .iter()
+                .any(|&i| mesh.vertices[i as usize].color.a() == 0)
+            {
+                continue;
+            }
             let (p, q, r) = (
                 mesh.vertices[tri[0] as usize].pos,
                 mesh.vertices[tri[1] as usize].pos,
@@ -746,6 +799,12 @@ fn android_renderer_evenodd_disjoint_solids_and_nested_hole() {
     assert!(mesh_triangles(&mesh) >= 4);
     let mut area = 0.0;
     for tri in mesh.indices.as_chunks::<3>().0 {
+        if tri
+            .iter()
+            .any(|&i| mesh.vertices[i as usize].color.a() == 0)
+        {
+            continue;
+        }
         let (p, q, r) = (
             mesh.vertices[tri[0] as usize].pos,
             mesh.vertices[tri[1] as usize].pos,
@@ -775,9 +834,12 @@ fn android_renderer_viewport_transform_and_scale_uniform() {
     };
     let rect = Rect::from_min_size(pos2(100.0, 50.0), egui::vec2(48.0, 24.0));
     let mesh = ic::icon_mesh(&icon, rect, Color32::BLACK);
-    let b = mesh.calc_bounds();
+    // 整格填充方块, 外轮廓方向可判定, 会走羽化: 用不透明顶点边界对位
+    // "短边适配居中"的真实墨迹位置, 按单侧 0.5 内缩折算期望。
+    let b = opaque_bounds(&mesh);
     assert_eq!(
-        Rect::from_min_size(pos2(112.0, 50.0), egui::vec2(24.0, 24.0)),
+        Rect::from_min_size(pos2(112.0, 50.0), egui::vec2(24.0, 24.0))
+            .shrink(SQUARE_AA_OUTER_MARGIN),
         b,
         "短边适配居中"
     );
@@ -929,7 +991,14 @@ fn android_manage_action_icons_dual_style_variants_present() {
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(20.0, 20.0));
         let mesh = ic::icon_mesh(icon, rect, Color32::WHITE);
         assert!(mesh_triangles(&mesh) > 0);
-        assert!(rect.expand(0.51).contains_rect(mesh.calc_bounds()));
+        // icons.rs map() 里 viewport_half 按 effective_scale(=scale*ppp)
+        // 折算、随后又乘回 scale, 两处缩放抵消: 羽化外扩的物理量恒为
+        // ICON_AA_FEATHER*0.5/pixels_per_point, 与 icon 自身 viewport 同
+        // rect 的缩放比无关, 这里 ppp=1 故恒为 0.5, 不随 icon 换算。原
+        // 0.51 容差(0.5 羽化外扩 + 0.01 浮点余量)已经够, 不必按缩放放大。
+        assert!(rect
+            .expand(SQUARE_AA_OUTER_MARGIN + 0.01)
+            .contains_rect(mesh.calc_bounds()));
     }
     // 触控目标 48dp(GlassControlLayout.touchTarget)。
     assert_eq!(48.0, sleepy_app::render::manage::ACTION_TOUCH_TARGET_DP);
