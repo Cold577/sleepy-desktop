@@ -1406,12 +1406,29 @@ fn paint_component_frame(
             }
             ComponentFamily::JwImportCaptureBarIdle => {
                 let _ = sleepy_app::render::jw_import_capture_bar::paint_jw_import_capture_bar(
-                    ui, scheme, "zh-CN", false, glass,
+                    ui,
+                    scheme,
+                    "zh-CN",
+                    "jw_nav_hint",
+                    glass,
                 );
             }
             ComponentFamily::JwImportCaptureBarCapturing => {
+                // jw-capture-behavior 批: 按钮本身不再因"抓取中"置灰或换
+                // 文案(对齐安卓 :848/:620——与 idle 态绘制结果一致), 这个
+                // 场景改为展示点击后真正的可见差异: 既有提示条通道弹出的
+                // `jw_fetching` 提示, 不是底栏常驻文案。
                 let _ = sleepy_app::render::jw_import_capture_bar::paint_jw_import_capture_bar(
-                    ui, scheme, "zh-CN", true, glass,
+                    ui,
+                    scheme,
+                    "zh-CN",
+                    "jw_nav_hint",
+                    glass,
+                );
+                sleepy_app::render::import::show_import_message(
+                    ui.ctx(),
+                    scheme,
+                    &sleepy_app::render::strings::resolve_string("jw_fetching"),
                 );
             }
         }
