@@ -1334,6 +1334,15 @@ mod tests {
     use std::collections::BTreeSet;
     use std::rc::Rc;
 
+    /// clippy `type_complexity` 收口: 下面
+    /// `refresh_submit_and_toggle_ua_all_clear_stale_frame_capture` 测试
+    /// 要把 `refresh`/`submit_url`/`toggle_desktop_ua` 三个动作塞进同一个
+    /// `Vec` 轮着跑, 动作类型本身(`fn(&mut LoginHost<fn() -> i64>)`)
+    /// 和外面一层 `fn() -> i64` 时钟类型参数嵌在一起导致类型表达式过长。
+    /// 这两个别名只是把同一个类型拆成两段命名, 不改变任何类型或行为。
+    type TestHost = LoginHost<fn() -> i64>;
+    type HostAction = fn(&mut TestHost);
+
     fn fake_school() -> School {
         School {
             url: "https://jw.example.edu.cn/".to_string(),
@@ -3540,7 +3549,7 @@ mod tests {
     /// 共用同一条断言体, 分别覆盖审查条目 8 点名的三个入口。
     #[test]
     fn refresh_submit_and_toggle_ua_all_clear_stale_frame_capture() {
-        let actions: Vec<(&str, fn(&mut LoginHost<fn() -> i64>))> = vec![
+        let actions: Vec<(&str, HostAction)> = vec![
             ("refresh", |host| host.refresh()),
             ("submit_url", |host| {
                 host.submit_url("https://new.example.edu.cn/")
