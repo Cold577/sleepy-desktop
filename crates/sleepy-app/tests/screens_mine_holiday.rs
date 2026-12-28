@@ -19,11 +19,11 @@
 
 use chrono::NaiveDate;
 use sleepy_app::screens::mine::settings::holiday::{
-    build_date_management_row, build_orphan_rows, build_transfer_card, compute_workday_dates,
-    delete_range, dropdown_candidates, dropdown_select, editing_dialog_state, expansion_state,
-    maintenance_visible, network_key_of, new_editing_target, orphan_entries, page_blocks,
-    resolve_edit_target, restore_range, save_range, segment_date_label, HolidayBlockKind,
-    HolidayPageInput, MAX_YEAR, MIN_YEAR,
+    build_date_management_row, build_orphan_rows, build_transfer_card, compute_holiday_dates,
+    compute_workday_dates, delete_range, dropdown_candidates, dropdown_select,
+    editing_dialog_state, expansion_state, maintenance_visible, network_key_of, new_editing_target,
+    orphan_entries, page_blocks, resolve_edit_target, restore_range, save_range,
+    segment_date_label, HolidayBlockKind, HolidayPageInput, MAX_YEAR, MIN_YEAR,
 };
 use sleepy_core::prefs::holiday::{
     HolidayEntry, HolidayRange, HolidayTransferEntry, REMOVED, TYPE_PUBLIC_HOLIDAY,
@@ -190,6 +190,30 @@ fn workday_dates_flatten_active_transfer_ranges_distinct_then_sorted() {
         compute_workday_dates(&overlap),
         vec![date(2026, 5, 9), date(2026, 5, 10)]
     );
+}
+
+#[test]
+fn holiday_dates_flatten_active_public_holiday_ranges_distinct_then_sorted() {
+    // G 批(:461-463 yearDates): 对位 workdayDates 同逻辑, 但只收
+    // PUBLIC_HOLIDAY 类型段, TRANSFER_WORKDAY 段不计入。
+    let holidays = vec![range("h1", "假", 1), range("h2", "假2", 5)];
+    let workdays = vec![HolidayRange {
+        kind: TYPE_TRANSFER_WORKDAY.into(),
+        ..range("w1", "", 9)
+    }];
+    let mut active = Vec::new();
+    active.extend(holidays);
+    active.extend(workdays);
+    assert_eq!(
+        compute_holiday_dates(&active),
+        vec![
+            date(2026, 5, 1),
+            date(2026, 5, 2),
+            date(2026, 5, 5),
+            date(2026, 5, 6),
+        ]
+    );
+    assert_eq!(compute_holiday_dates(&[]), Vec::<NaiveDate>::new());
 }
 
 #[test]
