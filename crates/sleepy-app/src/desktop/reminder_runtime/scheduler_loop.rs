@@ -700,7 +700,7 @@ mod tests {
         let mut p = harness_prefs();
         p.set_daily_reminder_enabled(true);
         p.set_today_reminder_enabled(true);
-        p.set_daily_reminder_time("08:00".into());
+        p.set_daily_reminder_time("08:00");
         let mut env = Harness {
             prefs: p,
             ledger: BTreeSet::new(),
@@ -714,7 +714,7 @@ mod tests {
             "初始设置: 今日 08:00"
         );
 
-        env.prefs.set_daily_reminder_time("06:30".into());
+        env.prefs.set_daily_reminder_time("06:30");
         loop_.recalc_due_targets(&clock, &env);
         assert_eq!(
             loop_.daily_due_epoch_ms,
