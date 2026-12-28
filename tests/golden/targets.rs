@@ -1603,7 +1603,7 @@ fn paint_component_frame(
             }
             ComponentFamily::WidgetEdit => {
                 use sleepy_app::screens::widgets::edit::{
-                    build_edit_sections, build_edit_state, EditReloadInputs,
+                    build_edit_sections, build_edit_state, EditAppearancePreview, EditReloadInputs,
                 };
                 use sleepy_core::prefs::store::{AppPrefs, JsonFilePrefs};
                 let state = build_edit_state(&EditReloadInputs {
@@ -1631,7 +1631,83 @@ fn paint_component_frame(
                         format,
                     ));
                 });
-                sleepy_app::screens::widgets::ui::show_edit_page(ui, scheme, &state, &sections);
+                // 外观区预览夹具(截图要拍到预览图, 不留空): WeekListSmall 族 +
+                // golden 固定课表数据, 与其余族级截图同一批 golden_courses/
+                // course_colors 单点, 不另造第二份种子数据。
+                let preview_today = golden_date();
+                let preview_now = golden_now();
+                let preview_courses = golden_courses();
+                let preview_tj = sleepy_core::time_table::DEFAULT_TIME_JSON.to_string();
+                let preview_days: Vec<DayData> = (0..7i64)
+                    .map(|offset| {
+                        use chrono::Datelike as _;
+                        let date = preview_today + chrono::Duration::days(offset);
+                        DayData::new(
+                            date,
+                            date.weekday().number_from_monday() as i32,
+                            preview_courses
+                                .iter()
+                                .filter(|c| c.day == offset as i32 + 1)
+                                .cloned()
+                                .collect(),
+                            preview_tj.clone(),
+                        )
+                    })
+                    .collect();
+                // 本族级夹具函数(paint_component_frame)不带 dark 参数, 预览固定走
+                // 浅色(false), 与本函数内其余分支的数据确定性惯例一致。
+                let preview_dark = false;
+                let mut preview_week_data = WeekData::new(preview_days.clone(), true);
+                preview_week_data.is_dark = preview_dark;
+                preview_week_data.compact_window = preview_week_data.days.clone();
+                let mut preview_today_data = WidgetData::new(
+                    preview_today,
+                    preview_courses
+                        .iter()
+                        .filter(|c| c.day == 1)
+                        .cloned()
+                        .collect(),
+                    preview_tj.clone(),
+                    true,
+                );
+                preview_today_data.is_dark = preview_dark;
+                let mut preview_two_day_data = TwoDayData::new(preview_days[..2].to_vec(), true);
+                preview_two_day_data.is_dark = preview_dark;
+                let preview_neutral = neutral_argb(scheme);
+                let preview_colors = course_colors(&preview_courses, preview_dark, preview_neutral);
+                let preview_prefs = AppPrefs::new(JsonFilePrefs::in_memory());
+                let preview_now_min = preview_now
+                    .time()
+                    .format("%H")
+                    .to_string()
+                    .parse::<i32>()
+                    .unwrap_or(0)
+                    * 60
+                    + preview_now
+                        .time()
+                        .format("%M")
+                        .to_string()
+                        .parse::<i32>()
+                        .unwrap_or(0);
+                let preview = EditAppearancePreview {
+                    prefs: preview_prefs.store(),
+                    family: WidgetFamily::WeekListSmall,
+                    today: preview_today_data,
+                    two_day: preview_two_day_data,
+                    week: preview_week_data,
+                    resolved_today: preview_today,
+                    now_min: Some(preview_now_min),
+                    colors: preview_colors,
+                    neutral: preview_neutral,
+                };
+                sleepy_app::screens::widgets::ui::show_edit_page(
+                    ui,
+                    scheme,
+                    style,
+                    &state,
+                    &sections,
+                    Some(&preview),
+                );
             }
             ComponentFamily::SubpageShell => {
                 sleepy_app::render::subpage_shell::paint_subpage_shell(
