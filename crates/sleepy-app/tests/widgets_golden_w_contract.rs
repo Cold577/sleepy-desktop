@@ -3,7 +3,7 @@
 //! 安卓基线 v1.1.0(b356e2349)只读参考, 行号见各测试注释。
 //! 纯 CPU: 无头 egui Context 跑一帧, 只断言图元的先后顺序与矩形几何, 不锁像素快照。
 
-use egui::{Context, CornerRadius, RawInput, Rect, Shape};
+use egui::{Color32, Context, CornerRadius, RawInput, Rect, Shape};
 use sleepy_app::host::float_runtime::paint_widget_form;
 use sleepy_app::render::widgets_paint::{
     course_block_ink, show_today_widget, show_week_grid_compact_widget, week_family_column_rects,
@@ -196,6 +196,178 @@ fn first_visible(shapes: &[Shape]) -> Option<&Shape> {
             Shape::Rect(_) | Shape::Text(_) | Shape::Mesh(_) | Shape::Path(_)
         )
     })
+}
+
+/// 同 form_frame, today 由调用方显式给(M-063 遗留二之一: show_week_list_widget 不再
+/// 内部取 chrono::Local::now, 高亮今天列随注入日期变化, 本测试文件据此覆盖)。
+fn form_frame_with_today(
+    family: WidgetFamily,
+    week: &WeekData,
+    w: f32,
+    h: f32,
+    today: chrono::NaiveDate,
+) -> Vec<Shape> {
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let scheme = light_scheme();
+    let prefs = JsonFilePrefs::in_memory();
+    let mut today_data = WidgetData::new(today, Vec::new(), DEFAULT_TIME_JSON.to_string(), true);
+    today_data.appearance = week.appearance.clone();
+    today_data.theme_key = week.theme_key.clone();
+    today_data.is_dark = week.is_dark;
+    let mut two_day = TwoDayData::new(week.days[..2].to_vec(), true);
+    two_day.appearance = week.appearance.clone();
+    two_day.theme_key = week.theme_key.clone();
+    two_day.is_dark = week.is_dark;
+    let input = RawInput {
+        screen_rect: Some(window(w, h)),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ui| {
+        paint_widget_form(
+            ui,
+            &scheme,
+            &prefs,
+            family,
+            &today_data,
+            &two_day,
+            week,
+            today,
+            Some(600),
+            w,
+            h,
+            |_| 0xFFE5_7373,
+        );
+    });
+    shapes_of(output)
+}
+
+/// 周列表列卡矩形(圆角 14dp, WidgetBitmapRenderers.kt:931-933): 按 x 升序返回每列的填色,
+/// 今天列填 primary_container, 其余填 surface_container, 据此既数列数又认今天列序位。
+fn week_list_column_fills(shapes: &[Shape]) -> Vec<Color32> {
+    let mut cols: Vec<(f32, Color32)> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect(r) if r.corner_radius == CornerRadius::same(14) => {
+                Some((r.rect.left(), r.fill))
+            }
+            _ => None,
+        })
+        .collect();
+    cols.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    cols.into_iter().map(|(_, fill)| fill).collect()
+}
+
+/// 不变量(M-063 遗留一): show_week_list_widget 的 today 由调用方注入(WidgetBitmapRenderers.kt:869
+/// LocalDate.now(AppClock) 同义), 不读本机时钟; 注入不同日期时今天列随之滑动高亮。
+/// 2026-12-07 是周一: 注入周一时第 1 列(周一)填 primary_container, 注入周三时第 3 列。
+#[test]
+fn week_list_today_highlight_follows_injected_today() {
+    let week = standard_week();
+    let scheme = light_scheme();
+    let monday = d("2026-12-07");
+    let wednesday = d("2026-12-09");
+
+    let on_monday = week_list_column_fills(&form_frame_with_today(
+        WidgetFamily::WeekList,
+        &week,
+        300.0,
+        250.0,
+        monday,
+    ));
+    assert_eq!(on_monday.len(), 7, "7 天全显示应画 7 张列卡");
+    assert_eq!(
+        on_monday[0], scheme.primary_container,
+        "注入周一时, 第 1 列(周一)应为今天高亮色"
+    );
+    assert_ne!(
+        on_monday[2], scheme.primary_container,
+        "注入周一时, 第 3 列(周三)不应是今天高亮色"
+    );
+
+    let on_wednesday = week_list_column_fills(&form_frame_with_today(
+        WidgetFamily::WeekList,
+        &week,
+        300.0,
+        250.0,
+        wednesday,
+    ));
+    assert_ne!(
+        on_wednesday[0], scheme.primary_container,
+        "注入周三时, 第 1 列(周一)不应再是今天高亮色"
+    );
+    assert_eq!(
+        on_wednesday[2], scheme.primary_container,
+        "注入周三时, 第 3 列(周三)应随注入日期变为今天高亮色"
+    );
+}
+
+/// 不变量(M-063 遗留二之二): renderWeekList(:881-891) SMALL 变体 + 容器宽度 <150dp 走紧凑档,
+/// 用 compact_shown_days 的真实窗口换列(本例注入周一/周二/周三三天真实窗口, 跨不出本周也验证
+/// 不按星序重排而按日期序); ≥150dp 或非 SMALL 变体仍走全量 7 列星序排版。
+#[test]
+fn week_list_small_under_150_uses_injected_compact_window_in_date_order() {
+    let mut week = standard_week();
+    let monday = d("2026-12-07");
+    let tuesday = d("2026-12-08");
+    let wednesday = d("2026-12-09");
+    // compact_window 由数据层注入(main.rs 装配 WeekData 时给, 本函数只消费), 这里给一个真实
+    // 三天窗口(周一、周二、周三), 日期序与星序一致, 便于用列数与填色双重断言。
+    week.compact_window = week
+        .days
+        .iter()
+        .filter(|d| d.day_of_week == 1 || d.day_of_week == 2 || d.day_of_week == 3)
+        .cloned()
+        .collect();
+
+    let narrow = week_list_column_fills(&form_frame_with_today(
+        WidgetFamily::WeekListSmall,
+        &week,
+        100.0,
+        110.0,
+        tuesday,
+    ));
+    assert_eq!(
+        narrow.len(),
+        3,
+        "SMALL 档宽 100(<150) 应只画注入窗口的 3 列"
+    );
+    let scheme = light_scheme();
+    assert_eq!(
+        narrow,
+        vec![
+            scheme.surface_container,
+            scheme.primary_container,
+            scheme.surface_container,
+        ],
+        "三列应按日期序(周一、周二、周三)排布, 今天(周二)居中高亮"
+    );
+
+    let wide = week_list_column_fills(&form_frame_with_today(
+        WidgetFamily::WeekListSmall,
+        &week,
+        300.0,
+        250.0,
+        wednesday,
+    ));
+    assert_eq!(
+        wide.len(),
+        7,
+        "SMALL 档被拖大到 300(>=150) 应升档回全量 7 列排版"
+    );
+
+    let regular = week_list_column_fills(&form_frame_with_today(
+        WidgetFamily::WeekList,
+        &week,
+        100.0,
+        110.0,
+        monday,
+    ));
+    assert_eq!(
+        regular.len(),
+        7,
+        "REGULAR 档(非 SMALL)即使宽 100 也不走紧凑档, 仍画全量 7 列"
+    );
 }
 
 /// 不变量: 紧凑网格每次绘制的第一个图元都是整幅容器底, 矩形永远等于窗口矩形,
@@ -563,9 +735,10 @@ fn bitmap_forms_paint_window_sized_backdrop_first_in_every_tier() {
             // 临时豁免, 只限周列表/周视图宽小于 150: 安卓 WidgetBitmapRenderers.kt:1194-1196 与
             // WeekListWidget.kt:46 在 SMALL 变体且宽小于 150 时都走各自的 Compact 渲染器
             // (紧凑三天窗口 + Regular 渲染器缩小版), 真实应用对小档传 WeekListSmall/WeekViewSmall;
-            // 桌面 show_week_list_widget/show_week_view_widget 都还没有 compact 分支(M-063/M-064
-            // 紧凑脸子项, 批次 8 范围之外), 110 宽仍画七列, 列标题越出内缩区, 这是移植偏差, 不是
-            // 安卓原样。桌面补上 compact 分支后删掉这段豁免。
+            // 本测试矩阵固定传 WidgetFamily::WeekList/WeekView(REGULAR 档), 不是真实宿主在容器
+            // <150dp 时会传的族, 维持豁免; WeekListSmall 的 compact 分支见
+            // week_list_compact_window_* 系列测试(本批新增), 不复用本矩阵的 standard_week 夹具
+            // (其 compact_window 恒为全周七天, 不适合断言 3 天紧凑窗)。
             if matches!(family, WidgetFamily::WeekView | WidgetFamily::WeekList) && w < 150.0 {
                 continue;
             }
