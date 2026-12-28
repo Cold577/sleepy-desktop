@@ -932,6 +932,14 @@ struct ShellApp {
     /// 折叠概念)。打开新登录页时重置为 `true`(对位安卓初值),
     /// 与 `jw_login_editing_url` 在同一处重置。
     jw_login_toolbar_collapsed: bool,
+    /// feat/jw-login-glass-animation: 展开/折叠弹簧状态机(对位安卓
+    /// `JwImportGlassChrome.kt:414-418 expandProgress`), 每帧
+    /// `advance(effective_collapsed, dt)` 推进一次、`value()` 取当前
+    /// `progress`。只在玻璃主题下驱动(普通主题没有这段动画), 但字段
+    /// 本身恒在——与 `jw_login_toolbar_collapsed` 同一处(打开新登录页
+    /// 时)重置为初始折叠态, 避免上一次登录会话残留的弹簧速度/位移
+    /// 带进下一次会话。
+    jw_glass_toolbar_motion: sleepy_app::render::jw_glass_motion_host::JwGlassToolbarMotion,
     /// jw-login-toolbar 批新增: "切换电脑版/手机版网页"按钮点击后排队的
     /// 重建请求——`LoginHost::toggle_desktop_ua` 需要窗口句柄(`frame`),
     /// 而工具条绘制点(`paint_subpage`)拿不到 `frame`, 与 `pending_login_
@@ -1274,6 +1282,8 @@ impl ShellApp {
             jw_login_editing_url: false,
             jw_login_url_draft: String::new(),
             jw_login_toolbar_collapsed: true,
+            jw_glass_toolbar_motion:
+                sleepy_app::render::jw_glass_motion_host::JwGlassToolbarMotion::new(),
             jw_login_pending_toggle_ua: false,
             last_diagnostic_snapshot: None,
             diag_dump_busy: false,
@@ -4359,14 +4369,41 @@ impl ShellApp {
                     // 布局代码。登录网页是原生子窗口, 永远盖在界面之上,
                     // 工具条任何部分都不能画到 `toolbar_rect` 之外,
                     // 因此这里仍然对 `full_rect.height()` 取 `min`。
+                    // feat/jw-login-glass-animation: 弹簧每帧只能推进
+                    // 一次(`advance` 会消耗 `dt`, 调用两次等于让这一帧
+                    // 走两倍时间), 这里统一算好 `glass_progress`(与
+                    // `effective_collapsed` 一起)供本帧稍后画工具条时
+                    // 直接复用, 不在 `paint_jw_login_toolbar` 里重新
+                    // 推进一次。帧间隔取 `stable_dt`(上一帧实际耗时),
+                    // 按要求限幅 0.05 秒, 避免切后台回来后一次性塞入
+                    // 一段很长的 `dt` 把弹簧甩出去。系统或测试把
+                    // `animation_time` 设为 0(既有惯例, 见
+                    // `render/date_time_pickers.rs`/
+                    // `sg_interaction_dialog.rs` 同款开关)时跳过弹簧
+                    // 积分, 直接定到终值, 不留动画。
+                    let effective_collapsed =
+                        sleepy_app::render::jw_glass_toolbar_motion::effective_collapsed(
+                            self.jw_login_toolbar_collapsed,
+                            self.jw_login_editing_url,
+                        );
+                    let glass_progress = if settings_style.liquid_glass {
+                        if ui.ctx().style().animation_time == 0.0 {
+                            self.jw_glass_toolbar_motion.jump_to(effective_collapsed);
+                        } else {
+                            let dt = (ui.input(|i| i.stable_dt) as f64).min(0.05);
+                            if self
+                                .jw_glass_toolbar_motion
+                                .advance(effective_collapsed, dt)
+                            {
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                        self.jw_glass_toolbar_motion.value()
+                    } else {
+                        0.0
+                    };
                     let raw_toolbar_height = if settings_style.liquid_glass {
-                        let effective_collapsed =
-                            sleepy_app::render::jw_glass_toolbar_motion::effective_collapsed(
-                                self.jw_login_toolbar_collapsed,
-                                self.jw_login_editing_url,
-                            );
-                        let progress = if effective_collapsed { 0.0 } else { 1.0 };
-                        sleepy_app::render::jw_login_glass_toolbar::toolbar_height(progress)
+                        sleepy_app::render::jw_login_glass_toolbar::toolbar_height(glass_progress)
                     } else {
                         64.0
                     };
@@ -4381,6 +4418,8 @@ impl ShellApp {
                         scheme,
                         toolbar_rect,
                         settings_style.liquid_glass,
+                        glass_progress,
+                        effective_collapsed,
                     );
                     let below_toolbar = egui::Rect::from_min_max(
                         egui::pos2(full_rect.left(), toolbar_rect.bottom()),
@@ -4639,6 +4678,8 @@ impl ShellApp {
                 self.jw_login_open_error = None;
                 self.jw_login_editing_url = false;
                 self.jw_login_toolbar_collapsed = true;
+                self.jw_glass_toolbar_motion =
+                    sleepy_app::render::jw_glass_motion_host::JwGlassToolbarMotion::new();
                 self.jw_login_url_draft.clear();
                 self.jw_login_pending_toggle_ua = false;
             }
@@ -4855,6 +4896,8 @@ impl ShellApp {
         scheme: &WakeUpColorScheme,
         rect: egui::Rect,
         glass: bool,
+        glass_progress: f32,
+        effective_collapsed: bool,
     ) {
         let locale = self.repo.prefs().get_language();
         let Some(host) = self.jw_login_host.as_mut() else {
@@ -4877,14 +4920,19 @@ impl ShellApp {
         // 布局(`jw_login_toolbar`)原样不动——两者返回同一个
         // `JwLoginToolbarAction`, 下面的 `match` 统一消费。
         let action = if glass {
-            let effective_collapsed =
-                sleepy_app::render::jw_glass_toolbar_motion::effective_collapsed(
-                    self.jw_login_toolbar_collapsed,
-                    self.jw_login_editing_url,
-                );
-            let progress = if effective_collapsed { 0.0 } else { 1.0 };
+            // feat/jw-login-glass-animation: `glass_progress`/
+            // `effective_collapsed` 由调用方(`Subpage::JwWebViewLogin`
+            // 绘制点)算好传入, 本方法不再自己重新推进弹簧或重算——弹簧
+            // 每帧只能 `advance` 一次, 这里如果重算就等于用同一个
+            // `dt` 把弹簧又走了一遍。
             sleepy_app::render::jw_login_glass_toolbar::paint_jw_login_glass_toolbar(
-                ui, scheme, &locale, rect, progress, &mut state,
+                ui,
+                scheme,
+                &locale,
+                rect,
+                glass_progress,
+                effective_collapsed,
+                &mut state,
             )
         } else {
             sleepy_app::render::jw_login_toolbar::paint_jw_login_toolbar(
