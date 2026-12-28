@@ -19,13 +19,19 @@
 //! - :1288-1301 时间选择器: split(":") 逐段 toIntOrNull 回退 7/22 与 0; %02d 格式化。
 //! - :110-244 预览: 排序 startTime?:LocalTime.MAX 再 startNode; 下节课搜索窗
 //!   maxWeek.coerceAtLeast(1)*7+7 且 offset==0 要求 start>now;
-//!   courseName.ifBlank→课程, room.ifBlank→未知教室, teacher.trim 空则省略。
+//!   courseName.ifBlank→default_course_name 键, room.ifBlank→notif_room_unknown 键,
+//!   teacher.trim 空则省略。
 //!   上游单点: trim/isBlank 走 sleepy_core::format (JDK 28 码点);
 //!   toIntOrNull/isDigit 走 wakeup::compat::grammar; 门控读消费 desktop::reminder::ReminderGates
-//!   (desktop-1); 日期/星期文案消费 screens::today::model::{localized_day, DAY_NAMES}
-//!   (strings.xml:821-822 文案 + DateUtils.kt:118 M/d)。
+//!   (desktop-1); 日期/星期文案全走 render::strings::resolve_string_locale 资源键(
+//!   reminder_preview_today_date/tomorrow_date/date, reminder_preview_weekday_1..7,
+//!   对位 DateUtils.localizedDay + R.array.day_names), build_daily_preview_text/
+//!   build_before_class_preview_text 固定传 zh-CN(行为不变), _locale 版本供按语言
+//!   调用(同 nav::tab_label/tab_label_localized 既有分裂先例), 不再消费
+//!   screens::today::model::{localized_day, DAY_NAMES}(那是写死中文的数组, 只给
+//!   不随语言切换的场景用)。短日期 M/d 仍是 DateUtils.kt:118 的 short_date_slash。
 
-use crate::screens::today::model::localized_day;
+use crate::render::strings::resolve_string_locale;
 use chrono::{Datelike, NaiveDate, NaiveTime};
 use sleepy_core::format::{kotlin_is_blank, kotlin_trim};
 use sleepy_core::prefs::keys::{BEFORE_CLASS_MODE_BANNER, BEFORE_CLASS_MODE_FLUID};
@@ -630,75 +636,159 @@ pub fn short_date_slash(date: NaiveDate) -> String {
     format!("{}/{}", date.month(), date.day())
 }
 
-fn date_label(prefix: &str, date: NaiveDate) -> String {
-    format!(
-        "{} {}（{}）",
-        prefix,
-        short_date_slash(date),
-        localized_day(
-            date.weekday().number_from_monday() as i32,
-            &crate::screens::today::model::DAY_NAMES
-        )
-    )
+/// 单遍扫描替换模板里的 `%N$s`/`%N$d` 位置占位符(安卓 `context.getString(res, *args)`
+/// 的桌面落点)。只扫描 `resolve_string_locale(key, locale)` 取回的模板原文一遍、
+/// 按占位符在模板中出现的顺序原样插入参数, 不对已经插入的参数内容再次扫描——
+/// 课程名、教室名本身可能含 "%1$s" 这样的字样, 连续 `replace` 会把它当占位符
+/// 二次替换, 这里改成单遍线性扫描规避(与 `screens::edit::validation::fmt` 同类
+/// 用途, 但那个是连续 `replace`, 不满足这里"参数内容可能含占位符字样"的要求,
+/// 故不复用)。
+fn format_resource(key: &str, locale: &str, args: &[&str]) -> String {
+    let template = resolve_string_locale(key, locale);
+    let bytes = template.as_bytes();
+    let mut out = String::with_capacity(template.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            let has_index = j > i + 1;
+            if has_index
+                && j < bytes.len()
+                && bytes[j] == b'$'
+                && j + 1 < bytes.len()
+                && (bytes[j + 1] == b's' || bytes[j + 1] == b'd')
+            {
+                if let Ok(n) = template[i + 1..j].parse::<usize>() {
+                    if n >= 1 && n <= args.len() {
+                        out.push_str(args[n - 1]);
+                        i = j + 2;
+                        continue;
+                    }
+                }
+            }
+        }
+        // 普通字符按 UTF-8 字符边界前进(模板含中文), 不能按字节切。
+        let ch_len = template[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&template[i..i + ch_len]);
+        i += ch_len;
+    }
+    out
 }
 
-fn course_name_or_default(name: &str) -> String {
+/// 本地化星期(安卓 `DateUtils.localizedDay` + `R.array.day_names`, 桌面落点改成
+/// 逐语言字符串键 `reminder_preview_weekday_1..7`, 不写死中文数组)。
+fn localized_weekday(weekday_number: i32, locale: &str) -> String {
+    let key = match weekday_number {
+        1 => "reminder_preview_weekday_1",
+        2 => "reminder_preview_weekday_2",
+        3 => "reminder_preview_weekday_3",
+        4 => "reminder_preview_weekday_4",
+        5 => "reminder_preview_weekday_5",
+        6 => "reminder_preview_weekday_6",
+        _ => "reminder_preview_weekday_7",
+    };
+    resolve_string_locale(key, locale)
+}
+
+/// `date_key` 是日期标签模板的资源键(`reminder_preview_today_date` /
+/// `reminder_preview_tomorrow_date` / `reminder_preview_date`), 模板自带
+/// 「今日/明日」前缀与括号, 这里只负责填入短日期与星期两个位置参数。
+fn date_label(date_key: &str, locale: &str, date: NaiveDate) -> String {
+    let short = short_date_slash(date);
+    let weekday = localized_weekday(date.weekday().number_from_monday() as i32, locale);
+    format_resource(date_key, locale, &[&short, &weekday])
+}
+
+fn course_name_or_default(name: &str, locale: &str) -> String {
     if kotlin_is_blank(name) {
-        "课程".to_string()
+        resolve_string_locale("default_course_name", locale)
     } else {
         name.to_string()
     }
 }
 
-fn room_or_default(room: &str) -> String {
+fn room_or_default(room: &str, locale: &str) -> String {
     if kotlin_is_blank(room) {
-        "未知教室".to_string()
+        resolve_string_locale("notif_room_unknown", locale)
     } else {
         room.to_string()
     }
 }
 
-fn teacher_suffix(teacher: &str) -> String {
+fn teacher_suffix(teacher: &str, locale: &str) -> String {
     let trimmed = kotlin_trim(teacher);
     if trimmed.is_empty() {
         String::new()
     } else {
-        format!("，老师：{trimmed}")
+        format_resource("reminder_preview_teacher", locale, &[trimmed])
     }
 }
 
-/// 每日预览文案 (:191-219)。day_label = "今日"/"明日" (资源 :821-822)。
-pub fn build_daily_preview_text(day: &ReminderDayPreview, day_label: &str) -> String {
-    let label = date_label(day_label, day.date);
+/// 每日预览文案 (:191-219)。`date_key` 由调用处传资源键
+/// (`reminder_preview_today_date`/`reminder_preview_tomorrow_date`), 不再是
+/// 中文字面量「今日」「明日」。固定走简体中文(`zh-CN`), 行为与改动前逐字相同;
+/// 需要按语言切换时用 `build_daily_preview_text_locale`(同
+/// `nav::tab_label`/`tab_label_localized` 的既有分裂先例)。
+pub fn build_daily_preview_text(day: &ReminderDayPreview, date_key: &str) -> String {
+    build_daily_preview_text_locale(day, date_key, "zh-CN")
+}
+
+/// `build_daily_preview_text` 的按语言版本, 见其说明。
+pub fn build_daily_preview_text_locale(
+    day: &ReminderDayPreview,
+    date_key: &str,
+    locale: &str,
+) -> String {
+    let label = date_label(date_key, locale, day.date);
     let Some(first) = &day.first_course else {
-        return format!("示例：{label}，暂无课程。");
+        return format_resource(
+            "reminder_daily_preview_dynamic_no_course",
+            locale,
+            &[&label],
+        );
     };
-    format!(
-        "示例：{}，您有 {} 节课。第一节课是「{}」，于 {} 在 {} 上课{}",
-        label,
-        day.courses.len(),
-        course_name_or_default(&first.course.course_name),
-        first.start_time,
-        room_or_default(&first.course.room),
-        teacher_suffix(&first.course.teacher)
+    let course_count = day.courses.len().to_string();
+    let course_name = course_name_or_default(&first.course.course_name, locale);
+    let room = room_or_default(&first.course.room, locale);
+    let teacher = teacher_suffix(&first.course.teacher, locale);
+    format_resource(
+        "reminder_daily_preview_dynamic",
+        locale,
+        &[
+            &label,
+            &course_count,
+            &course_name,
+            &first.start_time,
+            &room,
+            &teacher,
+        ],
     )
 }
 
-/// 课前预览文案 (:221-244)。
+/// 课前预览文案 (:221-244)。固定走简体中文, 按语言版本见
+/// `build_before_class_preview_text_locale`。
 pub fn build_before_class_preview_text(preview: &ReminderSchedulePreview) -> String {
+    build_before_class_preview_text_locale(preview, "zh-CN")
+}
+
+/// `build_before_class_preview_text` 的按语言版本, 见其说明。
+pub fn build_before_class_preview_text_locale(
+    preview: &ReminderSchedulePreview,
+    locale: &str,
+) -> String {
     let Some(next) = &preview.next_class else {
-        return "示例：未来没有可提醒的课程。".to_string();
+        return resolve_string_locale("reminder_before_class_preview_dynamic_no_course", locale);
     };
-    format!(
-        "示例：{}（{}），下节课是「{}」，于 {} 在 {} 上课{}",
-        short_date_slash(next.date),
-        localized_day(
-            next.date.weekday().number_from_monday() as i32,
-            &crate::screens::today::model::DAY_NAMES
-        ),
-        course_name_or_default(&next.course.course_name),
-        next.start_time,
-        room_or_default(&next.course.room),
-        teacher_suffix(&next.course.teacher)
+    let label = date_label("reminder_preview_date", locale, next.date);
+    let course_name = course_name_or_default(&next.course.course_name, locale);
+    let room = room_or_default(&next.course.room, locale);
+    let teacher = teacher_suffix(&next.course.teacher, locale);
+    format_resource(
+        "reminder_before_class_preview_dynamic",
+        locale,
+        &[&label, &course_name, &next.start_time, &room, &teacher],
     )
 }

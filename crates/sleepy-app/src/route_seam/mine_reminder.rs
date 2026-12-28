@@ -123,11 +123,11 @@ fn paint_with_sink(
             let preview = schedule_preview(app);
             let today = preview
                 .as_ref()
-                .map(|p| build_daily_preview_text(&p.today, "今日"))
+                .map(|p| build_daily_preview_text(&p.today, "reminder_preview_today_date"))
                 .unwrap_or_else(|| "reminder_daily_today_preview".into());
             let tomorrow = preview
                 .as_ref()
-                .map(|p| build_daily_preview_text(&p.tomorrow, "明日"))
+                .map(|p| build_daily_preview_text(&p.tomorrow, "reminder_preview_tomorrow_date"))
                 .unwrap_or_else(|| "reminder_tomorrow_preview".into());
             (today, tomorrow)
         }
