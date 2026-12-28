@@ -340,3 +340,21 @@ PR 59 核实时的七项（build-release ×2、commit-lint、fmt-clippy-test ×2
 本轮未并入及原因：无，三个草稿 PR 全部并入。
 
 第六轮（int/wave6）记录已在文档中存在，核查后未发现缺失，无需补记。
+
+### 2026 年 12 月 28 日本轮并入（int/wave12：PR 65、PR 68、PR 67、PR 63、PR 66）
+
+本轮在已有的汇总分支 `int/wave12` 上继续（未重建、未另开草稿 PR，复用草稿 PR 70），先用 `gh pr checks` 逐一核实各草稿 PR 当前的线上结论，再按顺序合并，均为普通合并提交（`--no-ff`），保留原提交；全部为自动合并，无冲突需要人工取舍。
+
+| 批次 | 来源 PR | 合并提交 | 该 PR 线上运行 | 结果 |
+| --- | --- | --- | --- | --- |
+| 选校页接通登录窗口打开请求, 按安卓准入判定弹提示 | PR 65（`feat/jw-open-wire`） | `8c36bcf` | [52183123162](https://github.com/lingion/sleepy-desktop/actions/runs/52183123162) | 成功 |
+| 教务直连登录解析结果接入导入预览与落库尾段(断点 E) | PR 68（`feat/jw-ingest`） | `84e0925` | [52192866825](https://github.com/lingion/sleepy-desktop/actions/runs/52192866825) | 成功 |
+| 新增节假日网络拉取层与缓存层 | PR 67（`feat/holiday-net-cache`） | `eaa78b0` | [52193311069](https://github.com/lingion/sleepy-desktop/actions/runs/52193311069) | 成功 |
+| 接入设置子页六路由与周视图整页截图场景 | PR 63（`test/golden-coverage`） | `951a24a` | [52191652992](https://github.com/lingion/sleepy-desktop/actions/runs/52191652992) | `golden` 因新增场景缺基线判红(预期)，其余七项成功 |
+| 开关未选中轨道色改用 surfaceVariant, 反馈卡与 QQ 群卡拆出独立按钮(G10-003/005/006) | PR 66（`feat/parity-batch7`） | `bd77704` | [52195077654](https://github.com/lingion/sleepy-desktop/actions/runs/52195077654) | 八项通过 |
+
+PR 63 为 `test/golden-coverage`，新增了设置子页六路由（settings_general/settings_appearance/settings_reminder/settings_widget/settings_about/settings_backup，各 classic_light/custom_light/glass_dark 共 18 张）与 `shell/week_page`（normal/narrow 各 classic_light/classic_dark/glass_light/glass_dark 共 8 张）合计 26 张新场景定义，这些场景在并入时尚无基线图，故该 PR 自身与汇总分支在并入后的 golden 作业都判红，属预期，不是实现问题。
+
+合入上述五个 PR 后，汇总分支在草稿 PR 70 上的运行 [52203592496](https://github.com/lingion/sleepy-desktop/actions/runs/52203592496) 中，`golden` 作业报告：`total` 200、`failures` 为空、`missing_actual` 为空、`missing_baseline` 恰为上述 26 张，与预期完全一致，未发现任何既有 174 张基线被 PR 66 或其余四个 PR 改动。已用该次运行 `golden-report` 产物里的 `actual/` 对应 26 张新场景图逐一加入 `tests/golden/baselines`（提交 `22c22b9`），`git status` 核实本次改动仅为新增文件，既有 174 张未被触碰；入库后本地基线总数由 174 张增至 200 张。
+
+本轮未并入：无，五个草稿 PR 全部并入。
