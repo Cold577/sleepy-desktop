@@ -380,3 +380,22 @@ PR 75（`feat/parity-widget-wg10`）与 PR 76（`feat/jw-prefill`）的线程此
 - PR 76 共三个提交：`3f10226` 为教务直连登录失败结局反馈与仍要尝试二次确认（断点 F），`1fafdd7` 给 `catalogNotice` 按钮点击测试补量尺寸垫场帧，`dc42ea0` 为导入确认页课表名/作息/校历三项按原始抓取现算预填。改动涉及 `jw_login` 模块、`main.rs`、`render/import.rs`、`render/jw_catalog_notice.rs`、`route_seam/school_select.rs`、`screens/import/preview_chain.rs`，未发现比安卓多做的行为；与安卓仍不一致之处：预填三项目前只在导入确认页首次渲染时现算一次，未对位安卓在用户手动刷新课表后是否重新现算预填值，此点本轮未处理，留待后续台账条目点名再核实。
 
 并入上述六个 PR 后推送并开出指向 `feat/desktop-port` 的草稿 PR 77，`golden` 作业在运行 [52210114946](https://github.com/lingion/sleepy-desktop/actions/runs/52210114946) 中报告：`total` 200、`failures` 恰为 `widget/week_list` 下 small/standard/wide 三档 × classic/glass 两主题 × light/dark 两模式共 12 张（`small/classic_dark.png`、`small/classic_light.png`、`small/glass_dark.png`、`small/glass_light.png`、`standard/classic_dark.png`、`standard/classic_light.png`、`standard/glass_dark.png`、`standard/glass_light.png`、`wide/classic_dark.png`、`wide/classic_light.png`、`wide/glass_dark.png`、`wide/glass_light.png`），`missing_actual`、`missing_baseline` 均为空。核对改动的 `tests/golden/targets.rs` 差异，本轮只给既有的周列表画面函数多传了一个 `today` 参数用于注入调用方日期，未新增任何场景定义；因此变化只落在既有的 `widget/week_list` 12 张基线上（今天列高亮由调用方注入日期所致），widget 目录之外与 `widget/week_view`、`widget/week_grid` 等其余既有基线均为 pass，与预期完全一致。已用该次运行 `golden-report` 产物里的 `actual/` 对应 12 张图逐一替换本地同名基线文件（提交 `8a667b0`），其余基线未改动，基线总数不变，仍为 200 张（本轮无新增场景，只替换既有 12 张）。
+
+### 2026 年 12 月 28 日本轮并入（int/wave14：PR 74、PR 78、PR 80、PR 79）
+
+接手时先核实第十三轮记录：`docs/PORT_STATUS.md` 中「2026 年 12 月 28 日本轮并入（int/wave13：PR 71、PR 73、PR 76、PR 69、PR 72、PR 75）」一节记录完整，已写明并入的六个 PR、合并提交哈希、基线总数由 174 张升到 200 张（经 int/wave12 入库的 26 张设置子页/周视图新场景）、以及本轮替换的 `widget/week_list` 既有 12 张基线；经 `git log` 核对汇总分支 HEAD 为 `d406250`，与记录一致，无需补写。
+
+本轮在新建的汇总分支 `int/wave14`（从 `origin/feat/desktop-port` 的 `d406250` 切出）上，先用 `gh pr checks` 逐一核实四个草稿 PR 当前的线上结论，再按顺序合并，均为普通合并提交（`--no-ff`），保留原提交；全部为自动合并，无冲突需要人工取舍。
+
+| 批次 | 来源 PR | 合并提交 | 该 PR 线上运行 | 结果 |
+| --- | --- | --- | --- | --- |
+| 节假日提醒改写适配器 | PR 74（`feat/holiday-reminder-adapter`） | `992bc93` | [52211017370](https://github.com/lingion/sleepy-desktop/actions/runs/52211017370) | 八项通过 |
+| 节假日设置页接线 | PR 78（`feat/holiday-settings-wire`） | `354682c` | [52211142044](https://github.com/lingion/sleepy-desktop/actions/runs/52211142044) | 八项通过 |
+| 教务抓取路由 | PR 80（`feat/jw-capture-router`） | `367ab50` | [52214094719](https://github.com/lingion/sleepy-desktop/actions/runs/52214094719) | 八项通过 |
+| 日头无日期分支截图场景 | PR 79（`test/golden-nodate`） | `1d16673` | [52212251371](https://github.com/lingion/sleepy-desktop/actions/runs/52212251371) | golden 外七项通过，golden 判红为预期（新增 8 张场景缺基线） |
+
+本轮未并入及原因：无，四个草稿 PR 全部并入。
+
+PR 79（`test/golden-nodate`）在 `tests/golden/scenes.json`、`tests/golden/targets.rs` 新增 `shell/schedule_header/no_date` 场景，单栏/双栏（`single_pane`/`dual_pane`）各四主题（`classic_light`/`classic_dark`/`glass_light`/`glass_dark`）共 8 张，这些场景在并入时尚无基线图，故该 PR 自身与汇总分支并入后 golden 作业均判红，属预期，不是实现问题。
+
+合入上述四个 PR 后推送并开出指向 `feat/desktop-port` 的草稿 PR 81，`golden` 作业在运行 [52217954060](https://github.com/lingion/sleepy-desktop/actions/runs/52217954060) 中报告：`total` 208、`failures` 为空、`missing_actual` 为空、`missing_baseline` 恰为上述 8 张（`shell/schedule_header/no_date/dual_pane/classic_dark.png`、`shell/schedule_header/no_date/dual_pane/classic_light.png`、`shell/schedule_header/no_date/dual_pane/glass_dark.png`、`shell/schedule_header/no_date/dual_pane/glass_light.png`、`shell/schedule_header/no_date/single_pane/classic_dark.png`、`shell/schedule_header/no_date/single_pane/classic_light.png`、`shell/schedule_header/no_date/single_pane/glass_dark.png`、`shell/schedule_header/no_date/single_pane/glass_light.png`），与预期数目和范围完全一致，既有 200 张基线未发现任何一张变化。已用该次运行 `golden-report` 产物里的 `actual/` 对应 8 张新场景图加入 `tests/golden/baselines`（提交 `38568da`），`git status` 核实本次改动仅为新增文件，既有 200 张未被触碰；入库后本地基线总数由 200 张增至 208 张。
