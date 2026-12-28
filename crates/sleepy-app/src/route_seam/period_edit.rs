@@ -103,8 +103,9 @@ pub(crate) fn paint_header_actions(
             scheme.on_background,
         );
         let copy_label = resolve_string("period_table_copy");
-        copy_response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, copy_label));
+        copy_response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, copy_label.clone())
+        });
         if copy_response.clicked() {
             app.period_edit_request_copy();
         }
@@ -114,8 +115,9 @@ pub(crate) fn paint_header_actions(
             scheme.on_background,
         );
         let share_label = resolve_string("period_table_share_sheet_title");
-        share_response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, share_label));
+        share_response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, share_label.clone())
+        });
         if share_response.clicked() {
             // 第 5 步: 页内弹面板(PeriodTableShareSheet 对位), 不再跳
             // `Subpage::Export` 整页。

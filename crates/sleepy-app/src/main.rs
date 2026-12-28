@@ -4702,6 +4702,7 @@ impl ShellApp {
             if !matches!(page, Subpage::WidgetEdit(_)) {
                 ui.add_space(8.0);
             }
+            let ui_style = self.repo.prefs().get_ui_style();
             match page {
                 Subpage::Mine(route) => self.paint_mine_route(ui, route, scheme, settings_style),
                 Subpage::ImportEntry => self.paint_import_entry(ui, scheme),
