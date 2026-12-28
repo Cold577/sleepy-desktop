@@ -16,6 +16,12 @@
 //! `onPrimary`，否则 `onSurface`；表盘底 `surfaceContainerHighest`。
 //!
 //! 交互状态机与绘制分离：`TimePickerState` 是可单测的纯数据，绘制函数只消费它。
+//!
+//! 表盘上方的时/分色块（`TimePickerTokens` 的时间选择输入区域）：每块
+//! 114×80dp、圆角 `CornerSmall`（8dp）、字体 `DisplayLarge`、两位补零；选中块
+//! `primaryContainer`/`onPrimaryContainer`，未选中块 `surfaceContainerHighest`/
+//! `onSurface`；中间冒号区 24dp 宽、`onSurface`。点时块/分块切换表盘编辑字段，
+//! 不改时间值。色块到表盘间距 36dp，表盘到动作行间距 24dp。
 
 use egui::{Color32, Pos2, Rect, Stroke};
 
@@ -163,6 +169,98 @@ pub fn handle_pos(center: Pos2, state: &TimePickerState) -> Pos2 {
         center.x + radius * angle.sin(),
         center.y - radius * angle.cos(),
     )
+}
+
+/// 时/分色块一块（`TimeSelector`）：选中态 `primaryContainer`/`onPrimaryContainer`，
+/// 未选中态 `surfaceContainerHighest`/`onSurface`；两位补零、`DisplayLarge`。
+/// 返回是否被点击。
+fn time_header_block(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    value: u8,
+    width: f32,
+    height: f32,
+    selected: bool,
+) -> bool {
+    let (fill, fg) = if selected {
+        (scheme.primary_container, scheme.on_primary_container)
+    } else {
+        (scheme.surface_container_highest, scheme.on_surface)
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    ui.painter()
+        .rect_filled(rect, corner_radius(ShapeToken::Small), fill);
+    let galley = ui.painter().layout_no_wrap(
+        format!("{value:02}"),
+        text_format(TypeToken::DisplayLarge).font_id,
+        fg,
+    );
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, fg);
+    response.clicked()
+}
+
+/// 时/分色块中间的冒号占位区（不可点）。
+fn time_header_colon(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, width: f32, height: f32) {
+    let (rect, _response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let galley = ui.painter().layout_no_wrap(
+        ":".to_string(),
+        text_format(TypeToken::DisplayLarge).font_id,
+        scheme.on_surface,
+    );
+    ui.painter().galley(
+        rect.center() - galley.size() / 2.0,
+        galley,
+        scheme.on_surface,
+    );
+}
+
+/// 时/分色块宽（114dp）。
+pub const TIME_HEADER_BLOCK_WIDTH_DP: f32 = 114.0;
+/// 时/分色块高（80dp）。
+pub const TIME_HEADER_BLOCK_HEIGHT_DP: f32 = 80.0;
+/// 冒号区宽（24dp）。
+pub const TIME_HEADER_COLON_WIDTH_DP: f32 = 24.0;
+
+/// 画表盘上方的时/分色块行：点时块切到选小时，点分块切到选分钟，时间值不变。
+pub fn paint_time_header(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    state: &mut TimePickerState,
+) {
+    let total_w = TIME_HEADER_BLOCK_WIDTH_DP * 2.0 + TIME_HEADER_COLON_WIDTH_DP;
+    let avail = ui.available_width();
+    let pad = ((avail - total_w) / 2.0).max(0.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(pad);
+        if time_header_block(
+            ui,
+            scheme,
+            state.hour,
+            TIME_HEADER_BLOCK_WIDTH_DP,
+            TIME_HEADER_BLOCK_HEIGHT_DP,
+            state.editing_hour,
+        ) {
+            state.editing_hour = true;
+        }
+        time_header_colon(
+            ui,
+            scheme,
+            TIME_HEADER_COLON_WIDTH_DP,
+            TIME_HEADER_BLOCK_HEIGHT_DP,
+        );
+        if time_header_block(
+            ui,
+            scheme,
+            state.minute,
+            TIME_HEADER_BLOCK_WIDTH_DP,
+            TIME_HEADER_BLOCK_HEIGHT_DP,
+            !state.editing_hour,
+        ) {
+            state.editing_hour = false;
+        }
+    });
 }
 
 /// 画 24 小时表盘（不含标题与按钮）。
@@ -432,8 +530,10 @@ pub fn paint_time_dialog(
     glass_host_present: bool,
 ) -> TimePickerOutcome {
     let mut outcome = TimePickerOutcome::None;
+    paint_time_header(ui, scheme, state);
+    ui.add_space(36.0);
     paint_dial(ui, scheme, state);
-    ui.add_space(8.0);
+    ui.add_space(24.0);
     let (confirmed, cancelled) = paint_dialog_actions(ui, scheme, style, glass_host_present);
     if confirmed {
         outcome = TimePickerOutcome::Confirm(state.confirm_text());
@@ -623,5 +723,143 @@ mod tests {
             let (_, minute) = dial_hour_minute(center, pos, false);
             assert_eq!(minute, m, "minute {m} did not round-trip");
         }
+    }
+
+    /// 关掉动画时长，避免 Window/Area 首帧淡入把 alpha 乘进矩形填充色，
+    /// 导致按填充色精确匹配色块失败。
+    fn no_animation_ctx() -> egui::Context {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        ctx
+    }
+
+    fn base_input() -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0))),
+            ..Default::default()
+        }
+    }
+
+    /// 跑一帧：在不带标题栏的固定位置窗口里画时间头部，返回本帧输出。
+    fn run_header_frame(
+        ctx: &egui::Context,
+        scheme: &WakeUpColorScheme,
+        state: &mut TimePickerState,
+        input: egui::RawInput,
+    ) -> egui::FullOutput {
+        ctx.run_pass(input, |ctx| {
+            egui::Window::new("tp_header_test")
+                .id(egui::Id::new("tp_header_test"))
+                .fixed_pos(Pos2::ZERO)
+                .title_bar(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    paint_time_header(ui, scheme, state);
+                });
+        })
+    }
+
+    fn find_rect_by_fill(output: &egui::FullOutput, fill: Color32) -> Option<Rect> {
+        output.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Rect(r) if r.fill == fill => Some(r.rect),
+            _ => None,
+        })
+    }
+
+    fn click_at(
+        ctx: &egui::Context,
+        scheme: &WakeUpColorScheme,
+        state: &mut TimePickerState,
+        pos: Pos2,
+    ) {
+        let base = base_input();
+        // 移动一帧。
+        run_header_frame(
+            ctx,
+            scheme,
+            state,
+            egui::RawInput {
+                events: vec![egui::Event::PointerMoved(pos)],
+                ..base.clone()
+            },
+        );
+        // 按下一帧。
+        run_header_frame(
+            ctx,
+            scheme,
+            state,
+            egui::RawInput {
+                events: vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                }],
+                ..base.clone()
+            },
+        );
+        // 抬起一帧：触发 clicked()。
+        run_header_frame(
+            ctx,
+            scheme,
+            state,
+            egui::RawInput {
+                events: vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                }],
+                ..base
+            },
+        );
+    }
+
+    #[test]
+    fn time_header_blocks_sized_and_spaced_with_expected_colors() {
+        let ctx = no_animation_ctx();
+        let scheme = crate::theme::palette::light_scheme();
+        let mut state = TimePickerState::new(9, 0); // editing_hour = true：时块选中。
+        let base = base_input();
+        // 帧1：Area/Window 首帧是 sizing pass，不断言；帧2 面积才落定。
+        run_header_frame(&ctx, &scheme, &mut state, base.clone());
+        let second = run_header_frame(&ctx, &scheme, &mut state, base);
+        let hour_rect = find_rect_by_fill(&second, scheme.primary_container)
+            .expect("选中(时)色块矩形，底色 primaryContainer");
+        let minute_rect = find_rect_by_fill(&second, scheme.surface_container_highest)
+            .expect("未选中(分)色块矩形，底色 surfaceContainerHighest");
+        assert!((hour_rect.width() - TIME_HEADER_BLOCK_WIDTH_DP).abs() < 1e-3);
+        assert!((hour_rect.height() - TIME_HEADER_BLOCK_HEIGHT_DP).abs() < 1e-3);
+        assert!((minute_rect.width() - TIME_HEADER_BLOCK_WIDTH_DP).abs() < 1e-3);
+        assert!((minute_rect.height() - TIME_HEADER_BLOCK_HEIGHT_DP).abs() < 1e-3);
+        // 时块与分块之间的冒号占位区宽 24dp，即两块间距。
+        assert!((minute_rect.left() - hour_rect.right() - TIME_HEADER_COLON_WIDTH_DP).abs() < 1e-3);
+    }
+
+    #[test]
+    fn clicking_minute_block_then_hour_block_switches_editing_field() {
+        let ctx = no_animation_ctx();
+        let scheme = crate::theme::palette::light_scheme();
+        let mut state = TimePickerState::new(9, 0);
+        let base = base_input();
+        run_header_frame(&ctx, &scheme, &mut state, base.clone());
+        let second = run_header_frame(&ctx, &scheme, &mut state, base);
+        let hour_rect =
+            find_rect_by_fill(&second, scheme.primary_container).expect("选中(时)色块矩形");
+        let minute_rect = find_rect_by_fill(&second, scheme.surface_container_highest)
+            .expect("未选中(分)色块矩形");
+        let minute_center = minute_rect.center();
+        let hour_center = hour_rect.center();
+
+        assert!(state.editing_hour);
+        click_at(&ctx, &scheme, &mut state, minute_center);
+        assert!(!state.editing_hour, "点分块应切到选分钟，时间值不变");
+        assert_eq!(state.hour, 9);
+        assert_eq!(state.minute, 0);
+
+        click_at(&ctx, &scheme, &mut state, hour_center);
+        assert!(state.editing_hour, "点时块应切回选小时，时间值不变");
+        assert_eq!(state.hour, 9);
+        assert_eq!(state.minute, 0);
     }
 }
