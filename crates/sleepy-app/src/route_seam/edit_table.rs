@@ -6,6 +6,7 @@ use crate::{styled_label, ShellApp, Subpage};
 use sleepy_app::screens::manage::edit_table::SchedulePolicy;
 use sleepy_app::theme::palette::WakeUpColorScheme;
 use sleepy_app::theme::type_scale::TypeToken;
+use sleepy_core::prefs::store::UiStyle;
 
 pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
     // 修复轮 P3-6: 节次/自动配置变化即草稿变化(EditTableScreen
@@ -63,6 +64,7 @@ pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorS
         &mut app.edit_form,
         policy,
         delete_visible,
+        app.glass_available && app.repo.prefs().get_ui_style() == UiStyle::LiquidGlass,
         &mut app.edit_editor_state,
         &period_options,
         app.edit_pending_bind,
@@ -83,10 +85,10 @@ pub(crate) fn paint(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeUpColorS
     }
     match action {
         Some(sleepy_app::render::manage::EditTableAction::Save) => app.handle_edit_table_save(),
-        Some(sleepy_app::render::manage::EditTableAction::PolicySelected(p)) => {
-            if let Some(state) = app.edit_policy.as_mut() {
-                state.select_policy(p);
-            }
+        // 待执行提示条「修改」(PendingPolicyBanner.kt onClick): 重开三选项
+        // 面板, 已选策略/草稿不清。
+        Some(sleepy_app::render::manage::EditTableAction::ModifyPolicy) => {
+            app.show_conflict_sheet = true;
         }
         // pendingBind 改选(EditTableScreen.kt:351-353): 只登记,
         // 保存时由 plan 单点分流(换绑确认/解绑/双写)。

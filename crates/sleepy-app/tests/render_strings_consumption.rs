@@ -185,7 +185,50 @@ fn import_entry_paints_zh_buttons_and_parse_label() {
 }
 
 #[test]
-fn edit_table_form_paints_zh_labels_and_policy_radios() {
+fn edit_table_form_paints_zh_labels_and_pending_policy_banner() {
+    use sleepy_app::screens::manage::edit_table::{EditTableForm, SchedulePolicy};
+    let scheme = light_scheme();
+    let texts = record(|ui| {
+        let mut form = EditTableForm {
+            name: "大三上".to_owned(),
+            start_date: "2026-09-07".to_owned(),
+            max_week_text: "20".to_owned(),
+            rows: Vec::new(),
+            stored_config: None,
+            baseline_time_json: String::new(),
+            baseline_config_json: String::new(),
+        };
+        sleepy_app::render::manage::show_edit_table_form(
+            ui,
+            &scheme,
+            &mut form,
+            SchedulePolicy::DetachCopy,
+            true,
+        );
+    });
+    assert!(
+        texts.iter().any(|t| t == "课表名称"),
+        "字段标签应出中文: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "作息表"),
+        "作息标签应出中文: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "待执行：只改本课表作息 · 再次保存后生效"),
+        "待执行提示条应出整句: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "删除课表"),
+        "删除按钮应出中文: {texts:?}"
+    );
+    assert_no_bare_keys(&texts);
+}
+
+#[test]
+fn edit_table_form_none_policy_paints_no_pending_banner() {
     use sleepy_app::screens::manage::edit_table::{EditTableForm, SchedulePolicy};
     let scheme = light_scheme();
     let texts = record(|ui| {
@@ -207,22 +250,114 @@ fn edit_table_form_paints_zh_labels_and_policy_radios() {
         );
     });
     assert!(
-        texts.iter().any(|t| t == "课表名称"),
-        "字段标签应出中文: {texts:?}"
+        !texts.iter().any(|t| t.starts_with("待执行：")),
+        "None 策略不应画提示条: {texts:?}"
     );
     assert!(
-        texts.iter().any(|t| t == "作息表"),
-        "作息标签应出中文: {texts:?}"
-    );
-    assert!(
-        texts.iter().any(|t| t == "只改本课表作息"),
-        "策略单选应出中文: {texts:?}"
-    );
-    assert!(
-        texts.iter().any(|t| t == "删除课表"),
-        "删除按钮应出中文: {texts:?}"
+        !texts.iter().any(|t| t == "只改本课表作息"
+            || t == "新建独立作息表并绑定"
+            || t == "仅此课表使用该作息"
+            || t == "修改"),
+        "None 策略不应出现策略文案或修改按钮: {texts:?}"
     );
     assert_no_bare_keys(&texts);
+}
+
+#[test]
+fn edit_table_form_pending_banner_modify_click_returns_modify_policy_action() {
+    use egui::{Context, Event, Modifiers, PointerButton, RawInput, Shape};
+    use sleepy_app::render::manage::EditTableAction;
+    use sleepy_app::screens::manage::edit_table::{
+        EditTableForm, SchedulePolicy, TimeSlotEditorUiState,
+    };
+    use sleepy_app::theme::fonts::install_fonts;
+
+    fn base_input() -> RawInput {
+        RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(600.0, 1200.0),
+            )),
+            ..Default::default()
+        }
+    }
+
+    fn frame(
+        c: &Context,
+        input: RawInput,
+        form: &mut EditTableForm,
+        editor: &mut TimeSlotEditorUiState,
+    ) -> (egui::FullOutput, Option<EditTableAction>) {
+        let scheme = light_scheme();
+        let mut action = None;
+        let mut out = c.run_ui(input, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    action = sleepy_app::render::manage::show_edit_table_form_with_editor(
+                        ui,
+                        &scheme,
+                        form,
+                        SchedulePolicy::DetachCopy,
+                        true,
+                        false,
+                        editor,
+                        &[],
+                        None,
+                    );
+                });
+        });
+        out.textures_delta.clear();
+        (out, action)
+    }
+
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let mut form = EditTableForm {
+        name: "大三上".to_owned(),
+        start_date: "2026-09-07".to_owned(),
+        max_week_text: "20".to_owned(),
+        rows: Vec::new(),
+        stored_config: None,
+        baseline_time_json: String::new(),
+        baseline_config_json: String::new(),
+    };
+    let mut editor = TimeSlotEditorUiState::default();
+    let base = base_input();
+    frame(&ctx, base.clone(), &mut form, &mut editor);
+    let (laid_out, _) = frame(&ctx, base.clone(), &mut form, &mut editor);
+    let pos = laid_out
+        .shapes
+        .iter()
+        .find_map(|cl| match &cl.shape {
+            Shape::Text(t) if t.galley.job.text == "修改" => Some(t.pos + t.galley.size() / 2.0),
+            _ => None,
+        })
+        .expect("待执行提示条应画出修改按钮");
+    let press = RawInput {
+        events: vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+        ],
+        ..base.clone()
+    };
+    frame(&ctx, press, &mut form, &mut editor);
+    let release = RawInput {
+        events: vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }],
+        ..base
+    };
+    let (_, action) = frame(&ctx, release, &mut form, &mut editor);
+    assert_eq!(action, Some(EditTableAction::ModifyPolicy));
 }
 
 #[test]

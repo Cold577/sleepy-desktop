@@ -37,7 +37,7 @@ use sleepy_jw::pipeline::smart_config::{
     SmartPeriodValidationError, MAX_PERIODS_PER_DAY,
 };
 
-use crate::render::icons::{paint_icon, KEYBOARD_ARROW_RIGHT_ROUNDED};
+use crate::render::icons::{paint_icon, INFO_OUTLINED, KEYBOARD_ARROW_RIGHT_ROUNDED};
 use crate::render::measure::TextMeasurer as _;
 use crate::screens::manage::courses::CourseGroup;
 use crate::screens::manage::edit_table::{
@@ -738,7 +738,9 @@ pub fn show_period_tables(
 pub enum EditTableAction {
     Save,
     Delete,
-    PolicySelected(SchedulePolicy),
+    /// 待执行提示条「修改」按钮点击(PendingPolicyBanner.kt onClick =
+    /// openConflictSheet): 重新打开三选项面板, 已选策略/草稿不清。
+    ModifyPolicy,
     /// 作息表 Tab 选择(TimeSlotEditor.kt:232-236 onSelectPeriodTable):
     /// None = 未绑定; 选中态由调用方持有(pendingBind), 组件内零写库。
     SelectPeriodBind(Option<i64>),
@@ -1543,6 +1545,7 @@ pub fn show_edit_table_form(
         form,
         pending_policy,
         delete_visible,
+        false,
         &mut editor,
         &[],
         None,
@@ -1601,6 +1604,7 @@ pub fn show_edit_table_form_with_editor(
     form: &mut EditTableForm,
     pending_policy: SchedulePolicy,
     delete_visible: bool,
+    glass: bool,
     editor: &mut TimeSlotEditorUiState,
     period_options: &[(i64, String, i32)],
     selected_bind: Option<i64>,
@@ -1657,22 +1661,12 @@ pub fn show_edit_table_form_with_editor(
             if paint_holiday_entry_row(ui, scheme) {
                 action = Some(EditTableAction::OpenHoliday);
             }
-            // 三选项策略组(ScheduleEditPolicyState): 决策只登记, 保存时由模型落库。
-            for (policy, label) in [
-                (SchedulePolicy::None, "edit_policy_none"),
-                (SchedulePolicy::DetachCopy, "edit_policy_detach_copy"),
-                (SchedulePolicy::CreateNew, "edit_policy_create_new"),
-                (SchedulePolicy::Sync, "edit_policy_sync"),
-            ] {
-                if ui
-                    .add(egui::RadioButton::new(
-                        pending_policy == policy,
-                        crate::render::strings::resolve_string(label),
-                    ))
-                    .clicked()
-                {
-                    action = Some(EditTableAction::PolicySelected(policy));
-                }
+            // 待执行提示条(PendingPolicyBanner.kt): 策略不再用单选组上屏,
+            // 只在保存弹出的三选项面板选过之后才画一条提示, "修改"重开面板。
+            if pending_policy != SchedulePolicy::None
+                && paint_pending_policy_banner(ui, scheme, glass, pending_policy)
+            {
+                action = Some(EditTableAction::ModifyPolicy);
             }
             if delete_visible
                 && ui
@@ -1724,4 +1718,72 @@ pub fn show_period_preview(
 /// 节次行模型(TimeSlotRow)在编辑页的展示文案: "node start-end"。
 pub fn time_slot_row_label(row: &TimeSlotRow) -> String {
     format!("{} {} - {}", row.node, row.start, row.end)
+}
+/// 待执行策略提示条(PendingPolicyBanner.kt 对照, 整宽卡): secondaryContainer
+/// 底, 横16竖12内边距, 经典圆角 ShapeToken::Large / 液态玻璃 26; 左 18dp
+/// INFO_OUTLINED(on_secondary_container), 间距8, 中间 BodyMedium 可换行文案
+/// 占满剩余宽, 间距8, 右侧"修改"文字按钮(最小高48, 内边距横12竖6,
+/// LabelLarge primary)。返回按钮是否被点击。
+fn paint_pending_policy_banner(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    glass: bool,
+    pending_policy: SchedulePolicy,
+) -> bool {
+    let policy_title_key = match pending_policy {
+        SchedulePolicy::DetachCopy => "schedule_conflict_option_detach_title",
+        SchedulePolicy::CreateNew => "schedule_conflict_option_create_title",
+        SchedulePolicy::Sync | SchedulePolicy::None => "schedule_conflict_option_sync_sub_only",
+    };
+    let policy_title = crate::render::strings::resolve_string(policy_title_key);
+    let banner_text = crate::render::strings::resolve_string("schedule_conflict_banner_format")
+        .replacen("%1$s", &policy_title, 1);
+    let modify_label = crate::render::strings::resolve_string("schedule_conflict_banner_modify");
+    let corner = if glass {
+        LIQUID_CARD_CORNER_DP
+    } else {
+        corner_radius(ShapeToken::Large)
+    };
+    let mut clicked = false;
+    egui::Frame::new()
+        .fill(scheme.secondary_container)
+        .corner_radius(corner)
+        .inner_margin(egui::Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (icon_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                paint_icon(
+                    ui.painter(),
+                    &INFO_OUTLINED,
+                    icon_rect,
+                    scheme.on_secondary_container,
+                );
+                ui.add_space(8.0);
+                let mut text_format_banner = text_format(TypeToken::BodyMedium);
+                text_format_banner.color = scheme.on_secondary_container;
+                let text_job =
+                    egui::text::LayoutJob::single_section(banner_text.clone(), text_format_banner);
+                ui.add(egui::Label::new(text_job).wrap());
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.scope(|ui| {
+                        ui.spacing_mut().button_padding = egui::vec2(12.0, 6.0);
+                        let mut button_format = text_format(TypeToken::LabelLarge);
+                        button_format.color = scheme.primary;
+                        let button_job = egui::text::LayoutJob::single_section(
+                            modify_label.clone(),
+                            button_format,
+                        );
+                        let button = egui::Button::new(egui::WidgetText::from(button_job))
+                            .frame(false)
+                            .min_size(egui::vec2(0.0, ACTION_TOUCH_TARGET_DP));
+                        if ui.add(button).clicked() {
+                            clicked = true;
+                        }
+                    });
+                });
+            });
+        });
+    clicked
 }
