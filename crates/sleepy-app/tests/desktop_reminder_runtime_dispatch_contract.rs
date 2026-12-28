@@ -22,11 +22,19 @@ fn today() -> NaiveDate {
 #[derive(Default)]
 struct FakeSink {
     shown: Vec<DesktopNotification>,
+    /// 批次 7: 单独记录经 `show_muted` 落地的通知, 与经 `show` 落地的区分
+    /// 开来, 断言 DND 期间走的是"静音展示"而不是"整条丢弃" (任务点名第 4 项)。
+    muted_shown: Vec<DesktopNotification>,
 }
 
 impl NotificationSink for FakeSink {
     fn show(&mut self, notification: &DesktopNotification) -> Result<(), String> {
         self.shown.push(notification.clone());
+        Ok(())
+    }
+
+    fn show_muted(&mut self, notification: &DesktopNotification) -> Result<(), String> {
+        self.muted_shown.push(notification.clone());
         Ok(())
     }
 }
@@ -239,14 +247,22 @@ fn fluid_and_banner_are_mutually_exclusive() {
 // ==================== 场景四: 免打扰抑制 (仅自身通知) ====================
 
 #[test]
-fn dnd_suppression_silences_both_daily_and_before_class() {
+fn dnd_suppression_shows_muted_for_both_daily_and_before_class() {
+    // 批次 7 核实并改正 (任务点名第 4 项): 安卓免打扰对课前提醒/每日摘要都是
+    // "仍展示, 不响铃", 不是整条丢弃; 本测试断言 DND 期间 `dispatch` 仍然
+    // 调用了 sink, 只是经 `show_muted` 而不是 `show`。
     let daily_prefs = prefs_daily_all_on();
     let agenda = empty_agenda();
     let mut daily_sink = FakeSink::default();
     let daily_sent =
         dispatch(&mut daily_sink, &daily_prefs, &daily_trigger(&agenda), true).unwrap();
-    assert!(!daily_sent);
-    assert!(daily_sink.shown.is_empty());
+    assert!(daily_sent, "DND 期间仍然算「已发送」, 只是静音展示");
+    assert!(daily_sink.shown.is_empty(), "不应该经非静音的 show 落地");
+    assert_eq!(
+        daily_sink.muted_shown.len(),
+        1,
+        "必须经 show_muted 落地一条"
+    );
 
     let before_prefs = prefs_before_class("banner");
     let extras = extras();
@@ -259,8 +275,13 @@ fn dnd_suppression_silences_both_daily_and_before_class() {
         true,
     )
     .unwrap();
-    assert!(!before_sent);
-    assert!(before_sink.shown.is_empty());
+    assert!(before_sent, "DND 期间仍然算「已发送」, 只是静音展示");
+    assert!(before_sink.shown.is_empty(), "不应该经非静音的 show 落地");
+    assert_eq!(
+        before_sink.muted_shown.len(),
+        1,
+        "必须经 show_muted 落地一条"
+    );
 }
 
 #[test]
@@ -270,4 +291,20 @@ fn dnd_not_suppressing_still_allows_dispatch() {
     let mut sink = FakeSink::default();
     let sent = dispatch(&mut sink, &prefs, &daily_trigger(&agenda), false).unwrap();
     assert!(sent);
+    assert_eq!(sink.shown.len(), 1, "非 DND 时必须经正常 show 落地");
+    assert!(sink.muted_shown.is_empty());
+}
+
+#[test]
+fn dnd_suppression_still_blocked_by_business_gate_before_dnd_matters() {
+    // 业务门控 (总开关/子开关/节假日策略等) 与 DND 完全正交: 业务门控拦截时,
+    // 不管 dnd_suppressed 是 true 还是 false, 都不应该调用 sink 的任何方法。
+    let mut prefs = prefs_daily_all_on();
+    prefs.set_reminder_enabled(false);
+    let agenda = empty_agenda();
+    let mut sink = FakeSink::default();
+    let sent = dispatch(&mut sink, &prefs, &daily_trigger(&agenda), true).unwrap();
+    assert!(!sent);
+    assert!(sink.shown.is_empty());
+    assert!(sink.muted_shown.is_empty());
 }

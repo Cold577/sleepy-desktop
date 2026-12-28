@@ -8,36 +8,53 @@
 //! 故意存进另一个独立文件 `sleepy_alarm_ledger` (:501-502 注释明文: "闹钟是
 //! 本机状态, 不能跟 sleepy_prefs.xml 一起被云备份/换机迁移带走")。
 //!
-//! 桌面落地 (计划批次 3): `is_before_class_enabled`/`before_class_minutes`
-//! 直接转发现有、已持久化的 [`AppPrefs`]。账本两方法本批先只落地到进程内存
-//! (`BTreeSet<i32>`), 不接真实落盘——对位计划 `FIX_PLAN`/`plan_REMINDER_RUNTIME`
-//! 批次 3 验收说明里预留的选项("本批账本只在进程内存有效, 重启后 resync 仍
-//! 正确 (`resync_before_class` 本身幂等, 见 reminder.rs), 只是会把未来窗口内
-//! 课程当全新重排一遍, 不是数据丢失风险")。真正落盘 (且要落到与主设置分开、
-//! 不随备份带走的位置, 与 Android 同一决策) 留给后续批次, 这里只把接口和
-//! 调用方依赖的类型准备好, 不提前仓促决定存储介质——这是比 Android 少一项
-//! "跨进程重启保留账本"的能力, 不是比 Android 多做, 已在此说明。
+//! 桌面落地 (计划批次 3 起草 + 批次 7 补齐持久化):
+//! `is_before_class_enabled`/`before_class_minutes` 直接转发现有、已持久化的
+//! [`AppPrefs`]。账本两方法本批起改为真正落盘 ([`persistence::FileArmedCodesLedger`],
+//! 批次 7, plan_REMINDER_RUNTIME.md 第 271 行起), 落到与 `sleepy_prefs.json` 并列、
+//! 独立的 `sleepy_alarm_ledger.json` (与 Android 同一决策: 闹钟是本机状态, 不随
+//! 备份/换机带走; 见 `persistence.rs` 文件头"存什么/不存什么"与"桌面与安卓的
+//! 差别"两节的完整推导, 本文件不重复)。取不到数据根目录时 (未注入路径/测试)
+//! 降级为纯内存 ([`persistence::FileArmedCodesLedger::in_memory`]), 与库/主偏好/
+//! WebDAV 三个落盘文档同一降级策略, 不崩启动。
 
 use std::collections::BTreeSet;
 
 use sleepy_core::prefs::store::{AppPrefs, PrefsStore};
 
 use crate::desktop::reminder::BeforeClassEnv;
+use crate::desktop::reminder_runtime::persistence::FileArmedCodesLedger;
 
 /// 生产 `BeforeClassEnv`: 开关/分钟数读现有、已持久化的 [`AppPrefs`];
-/// 已排闹钟代号账本本批只在进程内存 (见模块文档)。
+/// 已排闹钟代号账本落盘到独立文件 (见模块文档)。
 pub struct ProductionBeforeClassEnv<S: PrefsStore> {
     prefs: AppPrefs<S>,
-    armed_codes: BTreeSet<i32>,
+    ledger: FileArmedCodesLedger,
 }
 
 impl<S: PrefsStore> ProductionBeforeClassEnv<S> {
-    /// 从既有 [`AppPrefs`] 构造; 账本初始为空 (对位进程刚启动、尚未排过
-    /// 任何闹钟的状态, 与 Android 账本文件首次读取为空集同语义)。
+    /// 从既有 [`AppPrefs`] 构造, 账本落到数据根目录下的 `sleepy_alarm_ledger.json`
+    /// (生产入口见 [`Self::with_ledger_path`]/[`Self::in_memory_ledger`])。本构造
+    /// 保留给已有调用方/测试, 账本按纯内存降级, 等价于旧行为 (对位进程刚启动、
+    /// 尚未排过任何闹钟的状态, 与 Android 账本文件首次读取为空集同语义); 生产
+    /// 启动路径 (批次 8 接线) 应改用 [`Self::with_ledger_path`] 注入真实数据根目录
+    /// 路径, 取得跨进程重启保留账本的能力。
     pub fn new(prefs: AppPrefs<S>) -> Self {
         Self {
             prefs,
-            armed_codes: BTreeSet::new(),
+            ledger: FileArmedCodesLedger::in_memory(),
+        }
+    }
+
+    /// 账本落到真实文件路径 (生产入口, 批次 8 接线用
+    /// `DataPaths::alarm_ledger()`)。
+    pub fn with_ledger_path(
+        prefs: AppPrefs<S>,
+        ledger_path: impl Into<std::path::PathBuf>,
+    ) -> Self {
+        Self {
+            prefs,
+            ledger: FileArmedCodesLedger::at(ledger_path),
         }
     }
 
@@ -63,11 +80,17 @@ impl<S: PrefsStore> BeforeClassEnv for ProductionBeforeClassEnv<S> {
     }
 
     fn load_armed_codes(&self) -> BTreeSet<i32> {
-        self.armed_codes.clone()
+        self.ledger.load()
     }
 
     fn save_armed_codes(&mut self, codes: BTreeSet<i32>) {
-        self.armed_codes = codes;
+        // `BeforeClassEnv::save_armed_codes` 签名不允许失败 (对位安卓
+        // `SharedPreferences.edit().apply()` 同样不把落盘错误报给调用方);
+        // 真实 IO 错误 (权限等) 吞掉不 panic, 下次 `load_armed_codes` 会拿到
+        // 上一次成功落盘的值 (或文件仍不存在时的空集), `resync_before_class`
+        // 本身幂等, 不会因为单次落盘失败而让后续行为出错, 只是少一次
+        // "记住这一轮账本"的机会。
+        let _ = self.ledger.save(&codes);
     }
 }
 
@@ -75,9 +98,23 @@ impl<S: PrefsStore> BeforeClassEnv for ProductionBeforeClassEnv<S> {
 mod tests {
     use super::*;
     use sleepy_core::prefs::store::JsonFilePrefs;
+    use std::path::PathBuf;
 
     fn env() -> ProductionBeforeClassEnv<JsonFilePrefs> {
         ProductionBeforeClassEnv::new(AppPrefs::new(JsonFilePrefs::in_memory()))
+    }
+
+    fn tempdir() -> PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "sleepy-alarm-port-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        base
     }
 
     #[test]
@@ -93,7 +130,7 @@ mod tests {
     }
 
     #[test]
-    fn armed_codes_round_trip_in_memory() {
+    fn armed_codes_round_trip_in_memory_without_ledger_path() {
         let mut e = env();
         assert!(e.load_armed_codes().is_empty());
 
@@ -114,5 +151,46 @@ mod tests {
         // resync) 同样从空集开始。
         let e = env();
         assert!(e.load_armed_codes().is_empty());
+    }
+
+    #[test]
+    fn armed_codes_persist_to_real_file_with_ledger_path() {
+        let dir = tempdir();
+        let path = dir.join("sleepy_alarm_ledger.json");
+        let mut e = ProductionBeforeClassEnv::with_ledger_path(
+            AppPrefs::new(JsonFilePrefs::in_memory()),
+            path.clone(),
+        );
+        let codes: BTreeSet<i32> = [100_007_001, 100_007_002].into_iter().collect();
+        e.save_armed_codes(codes.clone());
+        assert_eq!(e.load_armed_codes(), codes);
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn restart_across_two_instances_reloads_persisted_armed_codes() {
+        // 模拟进程重启: 两个独立的 `ProductionBeforeClassEnv` 实例指向同一账本
+        // 文件路径, 第二个实例在第一个实例落盘之后构造 (对位任务点名"两个独立
+        // 的运行时实例模拟重启")。
+        let dir = tempdir();
+        let path = dir.join("sleepy_alarm_ledger.json");
+
+        let mut first = ProductionBeforeClassEnv::with_ledger_path(
+            AppPrefs::new(JsonFilePrefs::in_memory()),
+            path.clone(),
+        );
+        let codes: BTreeSet<i32> = [100_007_001, 100_007_002].into_iter().collect();
+        first.save_armed_codes(codes.clone());
+        drop(first);
+
+        let second = ProductionBeforeClassEnv::with_ledger_path(
+            AppPrefs::new(JsonFilePrefs::in_memory()),
+            path,
+        );
+        assert_eq!(
+            second.load_armed_codes(),
+            codes,
+            "第二个实例 (对位重启后的新进程) 必须读到第一个实例落盘的账本"
+        );
     }
 }
