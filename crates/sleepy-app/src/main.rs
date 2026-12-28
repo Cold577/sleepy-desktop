@@ -720,6 +720,17 @@ struct JwCatalogNotice {
     school: sleepy_jw::catalog::School,
 }
 
+/// jw-shsmu-start-date 批: `LoginHostResult::NeedsStartDate` 落地后的
+/// 待确认态(对位安卓 `shsmuStartReply` 挂起点 :1134-1141 + 弹框文本态
+/// `firstWeekDate`/`calendarError` :1289-1290), 只在用户确认/取消之前
+/// 存在, 本批不跨会话持久化。
+struct JwShsmuStartDatePending {
+    capture: Box<sleepy_app::host::jw_wisedu::WiseduCapture>,
+    current_url: String,
+    text: String,
+    is_error: bool,
+}
+
 /// P2-4 (c): 宣布后待执行的排查包组装作业。snapshot/school 于宣布时捕获
 /// (对位 exportDiagnosticDump 闭包捕获 :371 snapshot 与 school 入参),
 /// 帧相位走 DumpFramePhase 单点(宣布帧上屏 → 下一帧执行 → 终态帧清)。
@@ -841,6 +852,18 @@ struct ShellApp {
     import_target_table_id: i64,
     /// commitPreview(:190-201) 产物: 预览弹窗真源。
     import_preview: Option<sleepy_jw::pipeline::preview::ImportPreview>,
+    /// 教务更新会话(`jw_update_target` 大于 0)解析成功后的确认态
+    /// (对位 `JwImportActivity.kt:722-790` 更新模式分支)——不经过课程
+    /// 勾选/新建课表确认页, 直接按 `diff_imported_courses` 结果弹
+    /// `jw_update_confirm` 弹窗; `None` = 本次解析不是更新会话, 或已经
+    /// 确认/取消/完成(见 `finish_import_success`/`begin_import_session`)。
+    pending_jw_update_confirm: Option<PendingJwUpdateConfirm>,
+    /// jw-shsmu-rebase 批: 对位 `JwImportActivity.kt:894-896`/`:969-979`
+    /// ——按日期采集(shsmu)且已绑定第一周的抓取, 原始 jw 课程 + 绑定起点
+    /// 快照, 供确认页「改开学日期即平移」消费; `None` = 非按日期排课或
+    /// 已清空(见 `begin_import_session`/`finish_import_success`/本对话框
+    /// 取消分支)。
+    jw_dated_rebase_state: Option<sleepy_app::screens::import::dated_rebase::JwDatedRebaseState>,
     /// ImportPreviewDialog rememberSaveable(targetTableId) 三态。
     preview_dialog_state: sleepy_app::screens::import::preview_ui::PreviewDialogState,
     /// 修复轮 1 F1 (义务 3): parseHtml 后 effectiveType 语境
@@ -888,6 +911,10 @@ struct ShellApp {
     /// C05a 续批: 选校未通过准入 (`!canImport || isUnverified`) 时的
     /// catalogNotice 提示弹窗态, 对位安卓同名文案、不跳转。
     jw_catalog_notice: Option<JwCatalogNotice>,
+    /// jw-shsmu-start-date 批: 对位安卓 `shsmuStartReply`(:1134-1141 挂起
+    /// 点 + :1288 弹框)——`LoginHostResult::NeedsStartDate` 落地后挂进本
+    /// 字段等用户确认/取消, 不跨帧外的其它用途。
+    jw_shsmu_start_date: Option<JwShsmuStartDatePending>,
     /// C05a 续批: 登录窗口创建失败 (wry 建窗错误, 安卓同一入口不会出现
     /// 这个失败态, 是桌面平台特有分支) 的用户可见反馈, 复用
     /// `show_jw_error_dialog` 骨架渲染。jw-login-retry 批次订正后同一个
@@ -1073,6 +1100,19 @@ struct JwUpdateRequest {
     school: sleepy_jw::catalog::School,
 }
 
+/// 教务更新会话解析成功后待确认态(`dispatch_preview_outcome` 产出,
+/// `paint_jw_update_confirm_dialog` 消费): `diff` 来自
+/// `sleepy_jw::pipeline::update::diff_imported_courses`, `time_json` 是
+/// 本次解析出的作息, 确认时与 `diff.merged` 一起交给
+/// `sleepy_jw::pipeline::preview::update_imported_courses`。
+#[derive(Clone)]
+struct PendingJwUpdateConfirm {
+    table_id: i64,
+    diff: sleepy_jw::pipeline::update::CourseUpdateDiff,
+    time_json: String,
+    is_applying: bool,
+}
+
 /// schools.json 内嵌单点(基线 assets 同源文件, 禁手抄)。
 const SCHOOLS_JSON: &str = include_str!("../../sleepy-jw/assets/schools.json");
 
@@ -1204,6 +1244,8 @@ impl ShellApp {
             import_parsed: None,
             import_target_table_id: 0,
             import_preview: None,
+            pending_jw_update_confirm: None,
+            jw_dated_rebase_state: None,
             preview_dialog_state: sleepy_app::screens::import::preview_ui::PreviewDialogState::new(
                 0,
             ),
@@ -1227,6 +1269,7 @@ impl ShellApp {
             jw_login_host: None,
             pending_login_open: None,
             jw_catalog_notice: None,
+            jw_shsmu_start_date: None,
             jw_login_open_error: None,
             last_diagnostic_snapshot: None,
             diag_dump_busy: false,
@@ -1374,6 +1417,9 @@ impl ShellApp {
         }));
         self.import_parsed = None;
         self.import_preview = None;
+        // jw-shsmu-rebase 批: 壳重建(义务 4 同口径) = 下一次导入, 原始
+        // 快照随之清空, 避免跨导入残留。
+        self.jw_dated_rebase_state = None;
         // 义务 4: 壳重建 = Activity 重建, remember :207-208/:211 回初值
         // (控制器裁决对位点); statusMsg(:205) 同清。会话单例不重置
         // (resetSession 唯一挂点 JwWebViewLoginScreen.kt:1063, WebView 面待接)。
@@ -3627,7 +3673,7 @@ impl eframe::App for ShellApp {
         // 可重试结局不再整体丢弃 host——先经 `take_retryable_error` 只取走
         // 错误文案并把内部结果重置回 Pending(登录网页与会话原样保留,
         // 对位安卓 :291-295 catch/:1150 空学期分支原地给用户重试的行为),
-        // 只有 Parsed/Closed 这两个真正的终态才整体 into_result 收口。
+        // 只有 Parsed、NeedsStartDate 和 Closed 才整体 into_result 收口。
         if let Some(host) = self.jw_login_host.as_mut() {
             if let Some(message) = host.take_retryable_error() {
                 self.jw_login_open_error = Some(message);
@@ -4352,6 +4398,12 @@ impl ShellApp {
             // `match` 外层使弹窗与 `JwWebViewLogin` 子页同帧共存(对位安卓
             // 停在 `WebViewLogin` 弹 `errorMsg` 原地重试的行为)。
             self.paint_jw_login_open_error(ui, scheme);
+            // jw-shsmu-start-date 批: 对位安卓 `shsmuStartReply?.let` 弹框
+            // 落在 `when(stage)` 之外, 与上面一行同一个"不挑子页"道理——
+            // `NeedsStartDate` 落地时仍停在 `JwWebViewLogin` 子页(窗口已随
+            // host 一起丢弃, 本行只管弹框), 取消后才会跳回选校页, 跳转后
+            // 本字段已清空不会再画。
+            self.paint_jw_shsmu_start_date(ui, scheme);
         });
     }
 
@@ -4529,7 +4581,7 @@ impl ShellApp {
 
     /// 断点 E/F 终态分发(main.rs 每帧 pump 之后取走调用, 且在
     /// `take_retryable_error` 拦截掉可重试三态之后才会被调用): `Parsed`
-    /// 走既有落库尾段; 剩下能到达这里的只有 `Closed`(`Pending`/
+    /// 走既有落库尾段，NeedsStartDate 先绑定日期，其余终态只有 `Closed`(`Pending`/
     /// `FetchError`/`ParseError`/`EmptyCourses` 均已在上一步被拦截重置
     /// 回 `Pending`, 不会整体取走 host), 经
     /// `jw_login::outcome::decide_jw_login_outcome_action` 纯函数映射后,
@@ -4542,6 +4594,41 @@ impl ShellApp {
         use sleepy_app::jw_login::host_wiring::LoginHostResult;
         match result {
             LoginHostResult::Parsed(capture) => self.ingest_jw_login_parsed(*capture),
+            LoginHostResult::NeedsStartDate {
+                capture,
+                current_url,
+            } => {
+                // jw-shsmu-date-basis 批: 对位安卓 `JwImportActivity.kt:1138-1158`
+                // ——`targetTableId > 0`(更新已有课表)时不弹确认框, 直接取该
+                // 课表的 `startDate` 以 `Basis::ExistingTable` 绑定; 取不到该
+                // 课表就报错(安卓同款 `Target timetable was not found`, 走与
+                // 下方「确定」按钮同一条 `bind` 失败路径)。只有新建
+                // (`targetTableId == 0`)才弹框走 `Basis::UserConfirmed`。
+                if self.import_target_table_id > 0 {
+                    let target = self.import_target_table_id;
+                    match self.repo.get_table(target) {
+                        Some(table) => self.bind_shsmu_capture_and_continue(
+                            *capture,
+                            current_url,
+                            table.start_date,
+                            sleepy_jw::calendar::shsmu::Basis::ExistingTable,
+                        ),
+                        None => self.fail_shsmu_capture_bind(
+                            sleepy_app::jw_login::capture_bridge::CaptureBridgeError {
+                                message: "Target timetable was not found".to_string(),
+                                attempts: Vec::new(),
+                            },
+                        ),
+                    }
+                } else {
+                    self.jw_shsmu_start_date = Some(JwShsmuStartDatePending {
+                        capture,
+                        current_url,
+                        text: String::new(),
+                        is_error: false,
+                    });
+                }
+            }
             other => {
                 if let Some(action) =
                     sleepy_app::jw_login::outcome::decide_jw_login_outcome_action(&other)
@@ -4550,6 +4637,90 @@ impl ShellApp {
                 }
             }
         }
+    }
+
+    /// jw-shsmu-start-date 批: 弹框绘制 + 动作消费(对位安卓 :1288-1315)。
+    /// 确认: 校验通过才 `bind` → 换 `capture.data` → 走与 `Captured` 分支
+    /// 同一个 `bridge_capture`, 成功进 `ingest_jw_login_parsed`, 失败走与
+    /// `ParseError` 相同的提示路径(`retryable_error_message`)。
+    /// 取消: 清掉待确认字段, 按登录窗静默返回选校页处理(同
+    /// `JwLoginOutcomeAction::ReturnToSchoolSelectSilently`, 对位安卓
+    /// `reply(null)` 分支——没有 errorMsg, 不该凭空造一条提示)。
+    fn paint_jw_shsmu_start_date(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+        let Some(pending) = self.jw_shsmu_start_date.as_mut() else {
+            return;
+        };
+        let locale = self.repo.prefs().get_language();
+        let action = sleepy_app::render::jw_shsmu_start_date::show_jw_shsmu_start_date(
+            ui.ctx(),
+            scheme,
+            &mut pending.text,
+            &mut pending.is_error,
+            &locale,
+        );
+        use sleepy_app::render::jw_shsmu_start_date::JwShsmuStartDateAction;
+        match action {
+            JwShsmuStartDateAction::None => {}
+            JwShsmuStartDateAction::Cancelled => {
+                self.jw_shsmu_start_date = None;
+                self.apply_jw_login_outcome_action(
+                    sleepy_app::jw_login::outcome::JwLoginOutcomeAction::ReturnToSchoolSelectSilently,
+                );
+            }
+            JwShsmuStartDateAction::Confirmed(first_week_date) => {
+                let Some(pending) = self.jw_shsmu_start_date.take() else {
+                    return;
+                };
+                self.bind_shsmu_capture_and_continue(
+                    *pending.capture,
+                    pending.current_url,
+                    first_week_date,
+                    sleepy_jw::calendar::shsmu::Basis::UserConfirmed,
+                );
+            }
+        }
+    }
+
+    /// 共用尾段: `bind` 成功 → `bridge_capture` → 成功进
+    /// `ingest_jw_login_parsed`, `bridge_capture` 失败走与 `bind` 失败
+    /// 同一条 `ParseError` 提示路径(`jw-shsmu-start-date`弹框「确定」与
+    /// 更新已有课表直绑两条入口共用, 不重复两份)。
+    fn bind_shsmu_capture_and_continue(
+        &mut self,
+        mut capture: sleepy_app::host::jw_wisedu::WiseduCapture,
+        current_url: String,
+        first_week_date: String,
+        basis: sleepy_jw::calendar::shsmu::Basis,
+    ) {
+        match sleepy_jw::calendar::shsmu::bind(&capture.data, &first_week_date, basis) {
+            Ok(bound) => {
+                capture.data = bound;
+                match sleepy_app::jw_login::capture_bridge::bridge_capture(&capture, &current_url) {
+                    Ok(parsed) => self.ingest_jw_login_parsed(parsed),
+                    Err(err) => self.fail_shsmu_capture_bind(err),
+                }
+            }
+            Err(message) => self.fail_shsmu_capture_bind(
+                sleepy_app::jw_login::capture_bridge::CaptureBridgeError {
+                    message,
+                    attempts: Vec::new(),
+                },
+            ),
+        }
+    }
+
+    /// `bind`/`bridge_capture` 失败均走原有的解析出错提示(对位安卓同一
+    /// 异常分支的 `catch`): 包成 `ParseError`, 复用 `jw_parse_failed`
+    /// 两段拼接文案, 不另造一条。
+    fn fail_shsmu_capture_bind(
+        &mut self,
+        err: sleepy_app::jw_login::capture_bridge::CaptureBridgeError,
+    ) {
+        // 日期确认前已取走登录窗口，绑定失败时回到选校页显示解析错误。
+        self.return_to_school_select();
+        self.jw_login_open_error = sleepy_app::jw_login::outcome::retryable_error_message(
+            &sleepy_app::jw_login::host_wiring::LoginHostResult::ParseError(err),
+        );
     }
 
     /// jw-outcomes 批(jw-login-retry 批次订正后只剩 `Closed` 一条实际
@@ -4590,8 +4761,27 @@ impl ShellApp {
         use sleepy_app::screens::import::preview_chain::build_import_preview_from_capture;
         self.subpages.clear();
         self.host.session_mut().select(Tab::Manage);
-        self.push_import_entry(false);
+        // 更新已有课表修复: `push_import_entry`(经 `open_import_shell`)
+        // 恒把目标表清 0 并把 `import_from_jw_activity` 复位 false——这对
+        // 手动粘贴新建导入是对的, 但 `start_jw_update` 注入的目标表编号
+        // 和来源标记在这条教务直连登录路径上要原样带过壳重建, 否则
+        // "更新已有课表"落回新建(对位安卓 `JwImportActivity`
+        // `targetTableId` 大于 0 直接进预览更新, 否则进确认页新建)。
+        let jw_update_target = self.import_target_table_id;
+        let was_from_jw_activity = self.import_from_jw_activity;
+        self.begin_import_session(false, jw_update_target);
+        self.import_from_jw_activity = was_from_jw_activity;
         self.import_school = Some(capture.school.clone());
+        // jw-shsmu-rebase 批: 对位 :894-896/:969-979——落在 `begin_import_session`
+        // 清空快照之后, 才按本次抓取写入, 否则会被同一调用里的壳重建清掉。
+        // 只有 shsmu 按日期排课且已绑定第一周的抓取才有 `dated_origin`,
+        // 其余协议/未绑定恒 `None`。
+        self.jw_dated_rebase_state = capture.dated_origin.clone().map(|origin| {
+            sleepy_app::screens::import::dated_rebase::JwDatedRebaseState {
+                origin,
+                courses: capture.courses.clone(),
+            }
+        });
         let target = self.import_target_table_id;
         let outcome = build_import_preview_from_capture(capture);
         self.dispatch_preview_outcome(outcome, target);
@@ -4787,6 +4977,10 @@ impl ShellApp {
     /// pendingSelection 勾选界面独立于 preview。桌面经典形态 Area+Frame,
     /// 玻璃光学分支归 CI(与复制弹窗同款折算)。
     fn paint_import_dialogs(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+        if self.pending_jw_update_confirm.is_some() {
+            self.paint_jw_update_confirm_dialog(ui, scheme);
+            return;
+        }
         if self.pending_selection_preview.is_some() {
             self.paint_selection_sheet(ui, scheme);
             return;
@@ -4803,6 +4997,91 @@ impl ShellApp {
         } else {
             self.paint_conflict_preview(ui, scheme, &preview);
         }
+    }
+
+    /// 教务更新确认弹窗(对位 `JwImportActivity.kt:760-790`): 画
+    /// `render::jw_update_confirm::show_jw_update_confirm`, 确认/取消/
+    /// 点外部分别落到 `handle_jw_update_confirm`/`handle_jw_update_cancel`。
+    fn paint_jw_update_confirm_dialog(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+        let Some(pending) = self.pending_jw_update_confirm.as_ref() else {
+            return;
+        };
+        let diff = pending.diff.clone();
+        let is_applying = pending.is_applying;
+        let locale = self.repo.prefs().get_language();
+        let action = sleepy_app::render::jw_update_confirm::show_jw_update_confirm(
+            ui.ctx(),
+            scheme,
+            &diff,
+            is_applying,
+            &locale,
+        );
+        use sleepy_app::render::jw_update_confirm::JwUpdateConfirmAction;
+        match action {
+            JwUpdateConfirmAction::None => {}
+            JwUpdateConfirmAction::Confirmed => self.handle_jw_update_confirm(),
+            JwUpdateConfirmAction::Cancelled => self.handle_jw_update_cancel(),
+        }
+    }
+
+    /// 确认更新(对位 :789-790 `onConfirm` → `updateImportedCourses`):
+    /// 落库成功清会话并走既有导入成功收尾; 失败保留原数据和
+    /// `pending_jw_update_confirm`, 把 `is_applying` 复位为 `false`
+    /// 让确认弹窗继续显示, 可以再次点击确认重试或点击取消(对位
+    /// `JwImportActivity.kt:778-781` 失败分支, 不收弹窗), 同时弹
+    /// `jw_parse_failed`(与 `fail_shsmu_capture_bind` 同一条既有错误
+    /// 提示路径, 不另造一条)。
+    fn handle_jw_update_confirm(&mut self) {
+        let Some(pending) = self.pending_jw_update_confirm.clone() else {
+            return;
+        };
+        let has_changes = !pending.diff.added.is_empty()
+            || !pending.diff.changed.is_empty()
+            || !pending.diff.removed.is_empty();
+        if pending.is_applying || !has_changes {
+            return;
+        }
+        if let Some(p) = self.pending_jw_update_confirm.as_mut() {
+            p.is_applying = true;
+        }
+        let today = self.data_now().date();
+        match sleepy_jw::pipeline::preview::update_imported_courses(
+            &mut self.repo,
+            pending.table_id,
+            &pending.diff.merged,
+            &pending.time_json,
+            today,
+        ) {
+            Ok(()) => {
+                self.pending_jw_update_confirm = None;
+                self.clear_jw_update_session();
+                self.repo.notify_data_changed();
+                self.finish_import_success();
+            }
+            Err(msg) => {
+                if let Some(p) = self.pending_jw_update_confirm.as_mut() {
+                    p.is_applying = false;
+                }
+                self.jw_login_open_error =
+                    Some(resolve_string("jw_parse_failed").replace("%1$s", &msg));
+            }
+        }
+    }
+
+    /// 取消更新(对位 `dismissButton`/`onDismissRequest`): 清会话态,
+    /// 不写库, 原课表数据不变。
+    fn handle_jw_update_cancel(&mut self) {
+        self.pending_jw_update_confirm = None;
+        self.clear_jw_update_session();
+    }
+
+    /// 教务更新会话结束(确认成功或取消)的公共清理: 恢复
+    /// `import_target_table_id`/`import_from_jw_activity` 到非更新态,
+    /// 避免残留影响下一次导入分流(`dispatch_preview_outcome` 判据)。
+    fn clear_jw_update_session(&mut self) {
+        self.import_target_table_id = 0;
+        self.import_from_jw_activity = false;
+        self.import_parsed = None;
     }
 
     /// 纯作息命名框(:599-676): 标题/说明/名输入/撞名红字/确认(唯一名闸)。
@@ -4993,6 +5272,17 @@ impl ShellApp {
                                     ..Default::default()
                                 },
                             );
+                            if self.jw_dated_rebase_state.is_some() {
+                                // jw-shsmu-rebase 批: 对位 :894-896——有
+                                // `datedCourseOrigin` 时起始日期输入框下方的
+                                // 平移提示, 小号正文。
+                                styled_label(
+                                    ui,
+                                    &resolve_string("jw_dated_calendar_rebase_hint"),
+                                    TypeToken::BodySmall,
+                                    scheme.on_surface_variant,
+                                );
+                            }
                             if let Some(err) = &self.confirm_error {
                                 styled_label(ui, err, TypeToken::BodySmall, scheme.error);
                             }
@@ -5110,6 +5400,8 @@ impl ShellApp {
             self.handle_new_table_confirm();
         } else if dismiss {
             self.import_preview = None;
+            // jw-shsmu-rebase 批: 取消导入清快照, 避免影响下一次导入。
+            self.jw_dated_rebase_state = None;
         }
     }
 
@@ -5594,6 +5886,39 @@ impl ShellApp {
         };
         match outcome {
             PreviewOutcome::Parsed(parsed) => {
+                // 教务更新会话(`start_jw_update` 注入, `import_from_jw_activity`
+                // 恒为其唯一标记)且本次解析出非空课程: 不进课程勾选/新建
+                // 课表确认页, 直接按 diff 弹 `jw_update_confirm`(对位
+                // `JwImportActivity.kt:722-790` targetTableId>0 分支)。空
+                // 课程仍落下面未改动的既有分流(新建/纯作息/空课表处理)。
+                if self.import_from_jw_activity && target > 0 && !parsed.courses.is_empty() {
+                    // 对位安卓 JwImportActivity.kt 比较前的 toCourseEntities(parsedCourses,
+                    // targetId, ...): build_import_preview_from_capture 产出的 parsed.courses
+                    // table_id 恒为 0, 已有课程 table_id 是目标课表编号, 不改先把 parsed.courses
+                    // 每门课的 table_id 设成 target 再比较, 否则整行比较永远不等、每门课都误判
+                    // 为变化。不改 diff_imported_courses 本身, 只在这里改调用方传入的数据;
+                    // import_parsed 存入的也是改过 table_id 之后的版本, 与确认后落库路径
+                    // (update_imported_courses 用 pending.diff.merged, 不再读 import_parsed)
+                    // 不冲突。
+                    let mut parsed = parsed;
+                    for course in parsed.courses.iter_mut() {
+                        course.table_id = target;
+                    }
+                    let existing = self.repo.get_courses(target);
+                    let diff = sleepy_jw::pipeline::update::diff_imported_courses(
+                        &existing,
+                        &parsed.courses,
+                    );
+                    let time_json = parsed.time_json.clone();
+                    self.import_parsed = Some(parsed);
+                    self.pending_jw_update_confirm = Some(PendingJwUpdateConfirm {
+                        table_id: target,
+                        diff,
+                        time_json,
+                        is_applying: false,
+                    });
+                    return;
+                }
                 let count = parsed.courses.len();
                 let has_period = parsed.period_table.is_some();
                 let route = state.accept_preview(count, has_period);
@@ -5826,6 +6151,33 @@ impl ShellApp {
             self.confirm_error = Some(resolve_string("start_date_format"));
             return;
         }
+        // jw-shsmu-rebase 批: 对位 :969-979——有原始(未平移)快照时先
+        // `rebase`, 出错写 `confirm_error` 不导入、课程不变; 成功则克隆
+        // 出一份带平移后课程的 `preview` 供下面校验与落库消费, 不改
+        // `self.import_preview`(否则改日期再点一次确认会在已经平移过
+        // 的课程上再平移一次)。恒从快照里的原始课程重算, 不从上一次
+        // 平移结果累加。
+        let preview = if let Some(state) = self.jw_dated_rebase_state.as_ref() {
+            match sleepy_app::screens::import::dated_rebase::rebase_dated_courses(
+                &state.courses,
+                &state.origin,
+                &start,
+                preview.target_table_id,
+                sleepy_app::screens::import::preview_chain::DEFAULT_COLOR,
+            ) {
+                Ok(courses) => {
+                    let mut rebased = preview.clone();
+                    rebased.parse_result.courses = courses;
+                    rebased
+                }
+                Err(err) => {
+                    self.confirm_error = Some(err);
+                    return;
+                }
+            }
+        } else {
+            preview
+        };
         let periods = self.repo.get_all_period_tables();
         let tables: Vec<(i64, String)> = periods
             .iter()
@@ -5934,6 +6286,8 @@ impl ShellApp {
         self.import_preview = None;
         self.import_parsed = None;
         self.pending_selection_preview = None;
+        // jw-shsmu-rebase 批: 导入完成清快照, 避免影响下一次导入。
+        self.jw_dated_rebase_state = None;
         self.show_import_message(resolve_string("import_success"));
         self.reload_data();
         self.close_subpage();
@@ -7920,6 +8274,472 @@ mod host_tables_wiring {
         assert!(state.context_has_target(), "targetTableId 注入");
         // 未验证源 → None(基线 finish 对位: 不开路)。
         assert!(app.jw_update_request(_b).is_none());
+    }
+
+    /// 本轮修复回归: `start_jw_update` 注入的目标表编号/来源标记在
+    /// `ingest_jw_login_parsed` 的壳重建里不应被清掉(此前经
+    /// `push_import_entry(false)` → `open_import_shell(false)` →
+    /// `begin_import_session(false, 0)` 置零, 导致更新路教务直连登录
+    /// 成功后错当成新建课表走)。只断言登录抓取落地入口看到的目标编号
+    /// 与来源标记原样保留, 并且解析成功落的是 `pending_jw_update_confirm`
+    /// 待确认 diff(`pipeline::update::diff_imported_courses`), 不是新建
+    /// 课表确认预览(`jw-update-apply` 批接线)。
+    #[test]
+    fn jw_update_login_capture_preserves_target_and_activity_flag_through_ingest() {
+        let (mut app, a, _b) = two_table_app();
+        let school = app
+            .catalog
+            .iter()
+            .find(|s| s.name == "安徽第二医学院")
+            .expect("目录含 wisedu 校")
+            .clone();
+        let mut t = app.repo.get_table(a).unwrap();
+        t.jw_school_source_json =
+            sleepy_jw::draft::JwImportDraftCodec::to_school_source_json(&school);
+        t.jw_school_source_verified = true;
+        app.repo.update_table_row_for_test(&t);
+        app.reload_data();
+        app.start_jw_update(a);
+        assert_eq!(
+            app.import_target_table_id, a,
+            "更新路打开导入壳时已持有目标"
+        );
+        assert!(app.import_from_jw_activity, "更新路标记已置位");
+
+        let capture = sleepy_app::jw_login::capture_bridge::ParsedCapture {
+            courses: vec![sleepy_jw::course::Course::new(
+                "高数", "A101", "张", 1, 1, 2, 1, 16,
+            )],
+            attempts: Vec::new(),
+            school,
+            start_date: "2026-09-07".to_owned(),
+            snackbars: Vec::new(),
+            protocol_type: "zf_new".to_owned(),
+            raw_source: String::new(),
+            captured_periods: Vec::new(),
+            dated_origin: None,
+        };
+        app.ingest_jw_login_parsed(capture);
+        assert_eq!(
+            app.import_target_table_id, a,
+            "ingest 不应把壳重建期间的目标表清回 0"
+        );
+        assert!(
+            app.import_from_jw_activity,
+            "ingest 不应把教务直连登录标记复位 false"
+        );
+        assert!(app.import_preview.is_none(), "更新路不经新建课表确认页");
+        let pending = app
+            .pending_jw_update_confirm
+            .as_ref()
+            .expect("教务更新解析成功应落待确认 diff, 不落新建预览");
+        assert_eq!(pending.table_id, a, "待确认态原样携带目标编号");
+        assert_eq!(
+            pending.diff.changed.len(),
+            1,
+            "同名同日课程端点不同应判定为变更, 不是新增+删除"
+        );
+        assert!(pending.diff.added.is_empty());
+        assert!(pending.diff.removed.is_empty());
+    }
+
+    /// jw-update-apply 批: 建一个帮助函数把表 `a` 挂成已验证 wisedu 源并
+    /// 打开更新壳(多条测试共用, 不重复四行样板)。
+    fn start_verified_jw_update(app: &mut ShellApp, table_id: i64) {
+        let school = app
+            .catalog
+            .iter()
+            .find(|s| s.name == "安徽第二医学院")
+            .expect("目录含 wisedu 校")
+            .clone();
+        let mut t = app.repo.get_table(table_id).unwrap();
+        t.jw_school_source_json =
+            sleepy_jw::draft::JwImportDraftCodec::to_school_source_json(&school);
+        t.jw_school_source_verified = true;
+        app.repo.update_table_row_for_test(&t);
+        app.reload_data();
+        app.start_jw_update(table_id);
+    }
+
+    /// jw-update-fixture 批: 把表 `table_id` 里的"高数"课程改成教室 A101、
+    /// 教师张(安卓侧规则下教室/教师不同即算变更, `two_table_app` 原始高数
+    /// 无教室教师, 与这批教务更新测试传入的捕获课程不对齐, 不改
+    /// `two_table_app` 本身——其它测试在用——只在这里用既有的
+    /// `save_course_draft` 改这一门)。
+    fn set_gaoshu_room_teacher(app: &mut ShellApp, table_id: i64, room: &str, teacher: &str) {
+        let table = app.repo.get_table(table_id).unwrap();
+        let expected_courses = app.repo.get_courses(table_id);
+        let gaoshu = expected_courses
+            .iter()
+            .find(|c| c.course_name == "高数")
+            .expect("夹具已有一门高数")
+            .clone();
+        let group_id = gaoshu.group_id.clone();
+        let draft = Course {
+            room: room.to_owned(),
+            teacher: teacher.to_owned(),
+            ..gaoshu
+        };
+        let saved = app.repo.save_course_draft(
+            &[draft],
+            Some(&group_id),
+            &expected_courses,
+            &table,
+            &table.time_json.clone(),
+            &[],
+        );
+        assert!(saved, "夹具高数教室/教师改写应落库成功");
+        app.reload_data();
+    }
+
+    fn jw_update_capture(
+        school: sleepy_jw::catalog::School,
+        courses: Vec<sleepy_jw::course::Course>,
+    ) -> sleepy_app::jw_login::capture_bridge::ParsedCapture {
+        sleepy_app::jw_login::capture_bridge::ParsedCapture {
+            courses,
+            attempts: Vec::new(),
+            school,
+            start_date: "2026-09-07".to_owned(),
+            snackbars: Vec::new(),
+            protocol_type: "zf_new".to_owned(),
+            raw_source: String::new(),
+            captured_periods: Vec::new(),
+            dated_origin: None,
+        }
+    }
+
+    /// 做法 2/4 验收: 确认更新只重写目标表课程(没变的那门保留原编号,
+    /// 新课按 `diff.added` 落新行), 不新建课表, 另一张课表课程不受影响。
+    #[test]
+    fn jw_update_confirm_rewrites_only_target_table_and_keeps_unchanged_id() {
+        let (mut app, a, b) = two_table_app();
+        CourseDao::insert(
+            &mut SqliteDaos::new(app.repo.connection()),
+            Course {
+                table_id: b,
+                course_name: "英语".to_owned(),
+                day: 2,
+                start_node: 3,
+                step: 1,
+                start_week: 1,
+                end_week: 16,
+                group_id: "g-b".to_owned(),
+                ..Course::default()
+            },
+        );
+        app.reload_data();
+        set_gaoshu_room_teacher(&mut app, a, "A101", "张");
+        start_verified_jw_update(&mut app, a);
+        let unchanged_id = app
+            .repo
+            .get_courses(a)
+            .into_iter()
+            .find(|c| c.course_name == "高数")
+            .expect("夹具已有一门高数")
+            .id;
+        let school = app.import_school.clone().expect("更新路已注入学校");
+        let capture = jw_update_capture(
+            school,
+            vec![
+                // 与既有课程端点/周次完全一致 → identityKey 命中, 原样保留。
+                sleepy_jw::course::Course::new("高数", "A101", "张", 1, 1, 2, 1, 20),
+                // 全新课程 → added。
+                sleepy_jw::course::Course::new("物理", "B202", "李", 3, 5, 6, 1, 16),
+            ],
+        );
+        app.ingest_jw_login_parsed(capture);
+        let pending = app
+            .pending_jw_update_confirm
+            .clone()
+            .expect("解析成功应落待确认态");
+        assert_eq!(pending.diff.added.len(), 1, "物理应判定为新增");
+        assert!(
+            pending.diff.changed.is_empty(),
+            "高数端点未变不应判定为变更"
+        );
+        assert!(pending.diff.removed.is_empty());
+        app.handle_jw_update_confirm();
+        assert!(app.pending_jw_update_confirm.is_none(), "确认后应清弹窗态");
+        assert_eq!(
+            app.repo.get_all_tables().len(),
+            2,
+            "更新已有课表不应新建课表"
+        );
+        let a_courses = app.repo.get_courses(a);
+        assert_eq!(a_courses.len(), 2, "原课表应有保留的高数+新增的物理两门");
+        assert!(
+            a_courses
+                .iter()
+                .any(|c| c.id == unchanged_id && c.course_name == "高数"),
+            "没变的那门课编号保留"
+        );
+        let b_courses = app.repo.get_courses(b);
+        assert_eq!(b_courses.len(), 1, "另一张课表课程数不受影响");
+        assert_eq!(b_courses[0].course_name, "英语");
+    }
+
+    /// 做法 2 验收: 没有任何变化时点确认键是空操作, 不落库(对位安卓
+    /// `enabled = !isApplying && hasChanges`, 禁用态按钮本就不产生
+    /// `onConfirm`, 这里在落库尾段再加一道保险)。
+    #[test]
+    fn jw_update_confirm_without_changes_does_not_write() {
+        let (mut app, a, _b) = two_table_app();
+        set_gaoshu_room_teacher(&mut app, a, "A101", "张");
+        start_verified_jw_update(&mut app, a);
+        let before = app.repo.get_courses(a);
+        let school = app.import_school.clone().expect("更新路已注入学校");
+        let capture = jw_update_capture(
+            school,
+            vec![sleepy_jw::course::Course::new(
+                "高数", "A101", "张", 1, 1, 2, 1, 20,
+            )],
+        );
+        app.ingest_jw_login_parsed(capture);
+        let pending = app
+            .pending_jw_update_confirm
+            .clone()
+            .expect("解析成功应落待确认态");
+        assert!(
+            pending.diff.added.is_empty()
+                && pending.diff.changed.is_empty()
+                && pending.diff.removed.is_empty(),
+            "课程完全一致不应有任何变化"
+        );
+        app.handle_jw_update_confirm();
+        assert!(
+            app.pending_jw_update_confirm.is_some(),
+            "没有变化时点确认应是空操作, 弹窗不收起"
+        );
+        assert_eq!(app.repo.get_courses(a), before, "没有变化不应改库");
+    }
+
+    /// 做法 2 验收(回归): 课程其他都相同、只有教室变了时应判定为一条
+    /// `changed`, 不误判为新增+删除。
+    #[test]
+    fn jw_update_confirm_detects_room_only_change_as_single_changed() {
+        let (mut app, a, _b) = two_table_app();
+        set_gaoshu_room_teacher(&mut app, a, "A101", "张");
+        start_verified_jw_update(&mut app, a);
+        let school = app.import_school.clone().expect("更新路已注入学校");
+        let capture = jw_update_capture(
+            school,
+            vec![sleepy_jw::course::Course::new(
+                "高数", "A102", "张", 1, 1, 2, 1, 20,
+            )],
+        );
+        app.ingest_jw_login_parsed(capture);
+        let pending = app
+            .pending_jw_update_confirm
+            .clone()
+            .expect("解析成功应落待确认态");
+        assert_eq!(
+            pending.diff.changed.len(),
+            1,
+            "只有教室不同应判定为一条变更"
+        );
+        assert!(pending.diff.added.is_empty(), "教室变化不应判定为新增");
+        assert!(pending.diff.removed.is_empty(), "教室变化不应判定为删除");
+    }
+
+    /// 做法 3 验收: 取消更新清会话态, 不写库, 原课表数据不变。
+    #[test]
+    fn jw_update_cancel_clears_session_without_writing() {
+        let (mut app, a, _b) = two_table_app();
+        start_verified_jw_update(&mut app, a);
+        let before = app.repo.get_courses(a);
+        let school = app.import_school.clone().expect("更新路已注入学校");
+        let capture = jw_update_capture(
+            school,
+            vec![sleepy_jw::course::Course::new(
+                "物理", "B202", "李", 3, 5, 6, 1, 16,
+            )],
+        );
+        app.ingest_jw_login_parsed(capture);
+        assert!(
+            app.pending_jw_update_confirm.is_some(),
+            "解析成功应落待确认态"
+        );
+        app.handle_jw_update_cancel();
+        assert!(app.pending_jw_update_confirm.is_none(), "取消应清弹窗态");
+        assert_eq!(app.import_target_table_id, 0, "取消应清更新目标");
+        assert!(!app.import_from_jw_activity, "取消应清教务直连来源标记");
+        assert_eq!(app.repo.get_courses(a), before, "取消不应改库");
+    }
+
+    /// 做法 4 验收(对位 `JwImportActivity.kt:778-781` 失败分支): 待确认
+    /// 状态的目标表在确认前已不存在(落库返回 `MSG_TARGET_GONE`), 确认
+    /// 弹窗不应收起——`pending_jw_update_confirm` 保留、`is_applying`
+    /// 复位为 `false` 可重试或取消, 同时弹出错误提示; 之后取消仍能正常
+    /// 清空待确认态。
+    #[test]
+    fn jw_update_confirm_write_failure_keeps_pending_and_resets_is_applying() {
+        let (mut app, a, _b) = two_table_app();
+        start_verified_jw_update(&mut app, a);
+        let school = app.import_school.clone().expect("更新路已注入学校");
+        let capture = jw_update_capture(
+            school,
+            vec![sleepy_jw::course::Course::new(
+                "物理", "B202", "李", 3, 5, 6, 1, 16,
+            )],
+        );
+        app.ingest_jw_login_parsed(capture);
+        assert!(
+            app.pending_jw_update_confirm.is_some(),
+            "解析成功应落待确认态"
+        );
+        // 模拟确认前目标表已不存在(并发删除等), 让 update_imported_courses
+        // 落库失败, 不去真的改 pending.table_id(那样才贴近真实失败路径)。
+        app.repo.delete_table(a);
+        app.handle_jw_update_confirm();
+        let pending = app
+            .pending_jw_update_confirm
+            .as_ref()
+            .expect("写库失败不应收起确认弹窗, 需保留可重试/取消");
+        assert!(!pending.is_applying, "失败后应把 is_applying 复位为 false");
+        assert!(app.jw_login_open_error.is_some(), "写库失败应弹出错误提示");
+        app.handle_jw_update_cancel();
+        assert!(
+            app.pending_jw_update_confirm.is_none(),
+            "取消应仍能正常清空待确认态"
+        );
+    }
+
+    /// 做法 1 验收(回归): 普通新建导入(非教务更新会话, target=0)不受
+    /// 本批改动影响, 仍按原分流落新建课表确认页。
+    #[test]
+    fn ordinary_new_table_import_is_unaffected_by_jw_update_routing() {
+        let (mut app, _a, _b) = two_table_app();
+        app.open_import_shell(false);
+        assert_eq!(app.import_target_table_id, 0, "新建入口目标表恒 0");
+        assert!(!app.import_from_jw_activity, "新建入口不是教务直连更新路");
+        let tables_before = app.repo.get_all_tables().len();
+        let school = app
+            .catalog
+            .iter()
+            .find(|s| s.name == "安徽第二医学院")
+            .expect("目录含 wisedu 校")
+            .clone();
+        let capture = jw_update_capture(
+            school,
+            vec![sleepy_jw::course::Course::new(
+                "高数", "A101", "张", 1, 1, 2, 1, 16,
+            )],
+        );
+        app.ingest_jw_login_parsed(capture);
+        assert!(
+            app.pending_jw_update_confirm.is_none(),
+            "新建入口不应落更新确认态"
+        );
+        let preview = app
+            .import_preview
+            .as_ref()
+            .expect("新建入口仍应落新建课表确认预览");
+        assert_eq!(preview.target_table_id, 0);
+        app.handle_new_table_confirm();
+        assert_eq!(
+            app.repo.get_all_tables().len(),
+            tables_before + 1,
+            "普通新建导入仍会新建一张课表"
+        );
+    }
+
+    /// jw-shsmu-date-basis 批夹具: 对位 `longtail_undergrad_clock.rs`/
+    /// `host_wiring.rs` 既有核实过的 shsmu 按日期排课样本, 本文件不新编
+    /// 课表字段语义。单课 2026-10-13(周二), 采集区间
+    /// 2026-10-12~2026-10-18。
+    const SHSMU_DATED_CAPTURE_FOR_BASIS: &str = r#"{"sleepyShsmuCapture":true,"rangeStart":"2026-10-12","rangeEnd":"2026-10-18","list":[{"Curriculum":"解剖学","Start":"2026-10-13T08:00:00","End":"2026-10-13T09:30:00","Teacher":"张老师","ClassroomAcademy":"实验室"}]}"#;
+
+    fn shsmu_dated_capture() -> sleepy_app::host::jw_wisedu::WiseduCapture {
+        sleepy_app::host::jw_wisedu::WiseduCapture {
+            data: SHSMU_DATED_CAPTURE_FOR_BASIS.to_owned(),
+            school: sleepy_jw::catalog::School {
+                ty: Some("shsmu".to_owned()),
+                ..sleepy_jw::catalog::School::default()
+            },
+            periods: Vec::new(),
+            start_date: String::new(),
+            snackbars: Vec::new(),
+        }
+    }
+
+    /// 对位安卓 `JwImportActivity.kt:1138-1158`——`targetTableId == 0`
+    /// (新建)才该弹出第一周日期确认框, 走 `Basis::UserConfirmed`。
+    #[test]
+    fn shsmu_dated_capture_new_table_shows_start_date_dialog() {
+        let (mut app, _a, _b) = two_table_app();
+        assert_eq!(app.import_target_table_id, 0, "新建入口目标表恒 0");
+        app.consume_jw_login_result(
+            sleepy_app::jw_login::host_wiring::LoginHostResult::NeedsStartDate {
+                capture: Box::new(shsmu_dated_capture()),
+                current_url: String::new(),
+            },
+        );
+        assert!(
+            app.jw_shsmu_start_date.is_some(),
+            "新建课表应弹第一周日期确认框, 不应直接绑定"
+        );
+        assert!(app.import_preview.is_none(), "未确认日期前不落预览");
+    }
+
+    /// 对位安卓 `JwImportActivity.kt:1138-1158`——`targetTableId > 0`
+    /// 且该课表存在时, 不弹框, 直接取其 `startDate` 以
+    /// `Basis::ExistingTable` 绑定并落入既有确认链(`ingest_jw_login_parsed`
+    /// 同一条, 对位安卓 `targetTableId>0` 直接进预览更新)。
+    #[test]
+    fn shsmu_dated_capture_existing_table_binds_without_dialog() {
+        let (mut app, a, _b) = two_table_app();
+        let existing_start_date = app.repo.get_table(a).unwrap().start_date;
+        assert_eq!(existing_start_date, "2026-09-07", "夹具课表起始日期");
+        app.import_target_table_id = a;
+        app.consume_jw_login_result(
+            sleepy_app::jw_login::host_wiring::LoginHostResult::NeedsStartDate {
+                capture: Box::new(shsmu_dated_capture()),
+                current_url: String::new(),
+            },
+        );
+        assert!(
+            app.jw_shsmu_start_date.is_none(),
+            "更新已有课表不应弹第一周日期确认框"
+        );
+        let preview = app
+            .import_preview
+            .as_ref()
+            .expect("直接绑定后应落入既有确认链, 非冲突落单新建确认框");
+        assert_eq!(preview.target_table_id, a, "原样携带目标表编号");
+    }
+
+    /// 对位安卓同一分支"目标课表取不到"的报错(`Target timetable was not
+    /// found`)——桌面同一条文案, 不另造一条, 走与 `bind` 失败同一个
+    /// `ParseError` 提示路径(退回选校页 + 弹错误提示)。
+    #[test]
+    fn shsmu_dated_capture_missing_target_table_reports_not_found_error() {
+        let (mut app, a, _b) = two_table_app();
+        let missing_target = a + 1000;
+        assert!(
+            app.repo.get_table(missing_target).is_none(),
+            "夹具里不应存在这个编号"
+        );
+        app.import_target_table_id = missing_target;
+        app.consume_jw_login_result(
+            sleepy_app::jw_login::host_wiring::LoginHostResult::NeedsStartDate {
+                capture: Box::new(shsmu_dated_capture()),
+                current_url: String::new(),
+            },
+        );
+        assert!(
+            app.jw_shsmu_start_date.is_none(),
+            "取不到目标课表不应弹第一周日期确认框"
+        );
+        assert!(app.import_preview.is_none(), "取不到目标课表不应落预览");
+        let message = app
+            .jw_login_open_error
+            .as_ref()
+            .expect("取不到目标课表应弹错误提示");
+        assert!(
+            message.contains("Target timetable was not found"),
+            "应复用安卓同一条错误文案, 实际: {message}"
+        );
     }
 
     #[test]

@@ -23,7 +23,12 @@ const DIALOG_MIN_WIDTH_DP: f32 = 280.0;
 const DIALOG_MAX_WIDTH_DP: f32 = 560.0;
 const DIALOG_PADDING_DP: f32 = 24.0;
 const DIALOG_TITLE_BOTTOM_DP: f32 = 16.0;
-const DIALOG_TEXT_BOTTOM_DP: f32 = 24.0;
+/// 安卓 AlertDialog 正文下方 24dp 接按钮行(`DIALOG_PADDING_DP` 同值, 独立
+/// 具名避免把"正文接按钮"的间距跟"弹框四边内边距"混为一谈)。按钮下方不再
+/// 额外加高——`Frame::inner_margin(DIALOG_PADDING_DP)` 已经是弹框自身的
+/// 底部内边距, 对位安卓同一个 AlertDialog 的 contentPadding, 叠加会比
+/// 安卓多留一份 24dp。
+const DIALOG_BUTTON_TOP_DP: f32 = 24.0;
 
 /// 弹窗帧动作。`None` = 本帧无点击。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +86,7 @@ pub fn show_jw_catalog_notice(
                         TypeToken::BodyMedium,
                         scheme.on_surface_variant,
                     );
-                    ui.add_space(20.0);
+                    ui.add_space(DIALOG_BUTTON_TOP_DP);
                     let close = resolve_string_locale("jw_pending_close", locale);
                     if may_try {
                         let try_anyway = resolve_string_locale("jw_catalog_try", locale);
@@ -104,7 +109,6 @@ pub fn show_jw_catalog_notice(
                             },
                         );
                     }
-                    ui.add_space(DIALOG_TEXT_BOTTOM_DP);
                 });
         });
     action

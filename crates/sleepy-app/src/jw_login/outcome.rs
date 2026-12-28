@@ -49,7 +49,10 @@ pub fn retryable_error_message(result: &LoginHostResult) -> Option<String> {
             resolve_string("jw_parse_failed_hint"),
         )),
         LoginHostResult::EmptyCourses => Some(resolve_string("jw_err_empty_semester")),
-        LoginHostResult::Pending | LoginHostResult::Parsed(_) | LoginHostResult::Closed => None,
+        LoginHostResult::Pending
+        | LoginHostResult::Parsed(_)
+        | LoginHostResult::NeedsStartDate { .. }
+        | LoginHostResult::Closed => None,
     }
 }
 
@@ -61,6 +64,7 @@ pub fn decide_jw_login_outcome_action(result: &LoginHostResult) -> Option<JwLogi
         LoginHostResult::Closed => Some(JwLoginOutcomeAction::ReturnToSchoolSelectSilently),
         LoginHostResult::Pending
         | LoginHostResult::Parsed(_)
+        | LoginHostResult::NeedsStartDate { .. }
         | LoginHostResult::FetchError(_)
         | LoginHostResult::ParseError(_)
         | LoginHostResult::EmptyCourses => None,
@@ -92,6 +96,7 @@ mod tests {
             protocol_type: String::new(),
             raw_source: String::new(),
             captured_periods: Vec::new(),
+            dated_origin: None,
         };
         assert_eq!(
             decide_jw_login_outcome_action(&LoginHostResult::Parsed(Box::new(capture))),
