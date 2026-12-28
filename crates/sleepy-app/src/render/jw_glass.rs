@@ -208,3 +208,64 @@ impl JwGlassDragHostState {
         )
     }
 }
+
+/// JwImportGlassChrome.kt:266 `viewConfiguration.longPressTimeoutMillis`。
+///
+/// 安卓取平台 `ViewConfiguration` 系统默认值,非源码字面常量,桌面标定值
+/// (500ms 量级,常见平台默认),记入 CI 标定清单,类比 `float_host.rs` 顶部
+/// "RETURN_ANIM_SECONDS 为桌面标定值" 注释先例。
+pub const LONG_PRESS_TIMEOUT_MS: u64 = 500;
+
+/// JwImportGlassChrome.kt:258 `viewConfiguration.touchSlop`。
+///
+/// 同上为桌面标定值(8dp 量级平台默认,非源码字面常量)。
+pub const TOUCH_SLOP_PX: f32 = 8.0;
+
+/// JwImportGlassChrome.kt:255-280 长按手势三态纯判定结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LongPressOutcome {
+    /// :270-271 `!change.pressed` → `withTimeoutOrNull` 返回 true,长按前取消。
+    CancelledByRelease,
+    /// :272-276 位移超过 `touchSlop` → 同样返回 true,长按前取消。
+    CancelledBySlop,
+    /// :278 `withTimeoutOrNull` 超时返回 null(未被取消)→ 触发长按。
+    Triggered,
+}
+
+/// JwImportGlassChrome.kt:261-278 长按阈值时间窗口内的轮询结果纯判定。
+///
+/// 对位安卓 `withTimeoutOrNull(longPressTimeoutMillis) { while(true) {...} }`
+/// 轮询循环: 窗口内每次迭代先查指针是否仍按住(:270-271 `!change.pressed`),
+/// 再查位移是否越界(:272-276 `getDistance() > slop`),二者任一先发生即视为
+/// "长按前取消"(:261 `endedBeforeLongPress == true`);窗口内两者均未发生则
+/// `withTimeoutOrNull` 自然超时返回 null,视为触发长按(:278)。
+///
+/// 调用方对整个窗口观察结果(窗口内是否发生过释放、是否发生过越界)归约为
+/// 本函数的两个布尔输入,按安卓判定顺序(先释放后越界)求值,不额外发明状态。
+///
+/// 鼠标模型替代(第四节): 以"鼠标左键按住计时"替代触屏长按,`released_within_timeout`
+/// 对应鼠标按钮在窗口内释放,`slop_exceeded_within_timeout` 对应鼠标位移越界。
+pub fn evaluate_long_press_window(
+    released_within_timeout: bool,
+    slop_exceeded_within_timeout: bool,
+) -> LongPressOutcome {
+    if released_within_timeout {
+        LongPressOutcome::CancelledByRelease
+    } else if slop_exceeded_within_timeout {
+        LongPressOutcome::CancelledBySlop
+    } else {
+        LongPressOutcome::Triggered
+    }
+}
+
+/// JwImportGlassChrome.kt:232-236 `liftScale` 目标值选择(弹簧目标,非插值)。
+///
+/// `targetValue = if (dragging) 1.08f else 1f`。真正弹簧插值(`spring(dampingRatio=.72,
+/// stiffness=420)`)留给批四 `SpringState` 接入层,本函数只做目标值选择。
+pub fn lift_scale_target(dragging: bool) -> f32 {
+    if dragging {
+        1.08
+    } else {
+        1.0
+    }
+}
