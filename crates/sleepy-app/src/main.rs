@@ -3753,7 +3753,7 @@ impl ShellApp {
                     // `CaptureBar`/`onCapturePage`, 画在主窗口(登录网页是
                     // 独立 wry 子窗口, 不在 egui 树里, 这一处布局与安卓
                     // 不同, 在回复里单独记档)。
-                    self.paint_jw_import_capture_bar(ui, scheme);
+                    self.paint_jw_import_capture_bar(ui, scheme, settings_style.liquid_glass);
                 }
             }
             // C05a 续批: 打开失败(wry 建窗错误)的用户可见反馈, 复用教务
@@ -4081,14 +4081,19 @@ impl ShellApp {
     /// 不重复触发, 按钮在绘制层已置灰, 这里再加一道同口径判断防止测试之外
     /// 的意外重入。窗口已随 `host.into_result()` 关闭(`jw_login_host` 为
     /// `None`)时本方法是 no-op, 不会在选校页等其他子页画出这个入口。
-    fn paint_jw_import_capture_bar(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+    fn paint_jw_import_capture_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        scheme: &WakeUpColorScheme,
+        glass: bool,
+    ) {
         let locale = self.repo.prefs().get_language();
         let Some(host) = self.jw_login_host.as_mut() else {
             return;
         };
         let capturing = host.is_capturing();
         let action = sleepy_app::render::jw_import_capture_bar::paint_jw_import_capture_bar(
-            ui, scheme, &locale, capturing,
+            ui, scheme, &locale, capturing, glass,
         );
         use sleepy_app::render::jw_import_capture_bar::JwImportCaptureBarAction;
         if action == JwImportCaptureBarAction::Capture && !capturing {

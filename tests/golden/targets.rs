@@ -1406,12 +1406,12 @@ fn paint_component_frame(
             }
             ComponentFamily::JwImportCaptureBarIdle => {
                 let _ = sleepy_app::render::jw_import_capture_bar::paint_jw_import_capture_bar(
-                    ui, scheme, "zh-CN", false,
+                    ui, scheme, "zh-CN", false, glass,
                 );
             }
             ComponentFamily::JwImportCaptureBarCapturing => {
                 let _ = sleepy_app::render::jw_import_capture_bar::paint_jw_import_capture_bar(
-                    ui, scheme, "zh-CN", true,
+                    ui, scheme, "zh-CN", true, glass,
                 );
             }
         }

@@ -13,6 +13,7 @@
 use egui::Color32;
 
 use crate::render::strings::resolve_string_locale;
+use crate::screens::mine::settings::layout::LIQUID_GLASS_CARD_CORNER_DP;
 use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::type_scale::{text_format, TypeToken};
 
@@ -41,13 +42,32 @@ fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32)
 /// 这里加这道闸是桌面独有的轻量去重, 不影响抓取协议本身, 不算"比安卓多
 /// 的行为"的范畴(安卓也不会在同一会话里真的允许两次抓取互相覆盖产生
 /// 用户可感知的额外结果, 这里只是把同一诉求做得更明确)。
+///
+/// `glass` 仅影响容器底板的圆角(经典 16dp / 玻璃 26dp, 对位
+/// `SettingsStyle` 既有的卡形圆角单点 `LIQUID_GLASS_CARD_CORNER_DP`), 不
+/// 改变文案、点击判定或抓取协议——玻璃态容器底色也换成半透明的
+/// `surface_container_high`, 与其余组件场景(如 ExpandableCard)保持同一套
+/// "玻璃/经典底板差异"惯例, 不新增独立的玻璃视觉规范。
 pub fn paint_jw_import_capture_bar(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     locale: &str,
     capturing: bool,
+    glass: bool,
 ) -> JwImportCaptureBarAction {
     let mut action = JwImportCaptureBarAction::None;
+    let corner = if glass {
+        LIQUID_GLASS_CARD_CORNER_DP
+    } else {
+        16.0
+    };
+    let fill = if glass {
+        scheme.surface_container_high.gamma_multiply(0.92)
+    } else {
+        scheme.surface_container
+    };
+    ui.painter()
+        .rect_filled(ui.max_rect(), egui::CornerRadius::same(corner as u8), fill);
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             styled_label(
@@ -139,7 +159,7 @@ mod tests {
         let ctx = app_ctx();
         let scheme = scheme();
         let mut out = ctx.run_ui(base_input(), |ui| {
-            let action = paint_jw_import_capture_bar(ui, &scheme, "zh-CN", false);
+            let action = paint_jw_import_capture_bar(ui, &scheme, "zh-CN", false, false);
             assert_eq!(action, JwImportCaptureBarAction::None);
         });
         out.textures_delta.clear();
@@ -150,19 +170,19 @@ mod tests {
         let ctx = app_ctx();
         let scheme = scheme();
         let mut primed = ctx.run_ui(base_input(), |ui| {
-            let _ = paint_jw_import_capture_bar(ui, &scheme, "zh-CN", false);
+            let _ = paint_jw_import_capture_bar(ui, &scheme, "zh-CN", false, false);
         });
         primed.textures_delta.clear();
 
         let mut frame1 = ctx.run_ui(base_input(), |ui| {
-            let _ = paint_jw_import_capture_bar(ui, &scheme, "zh-CN", false);
+            let _ = paint_jw_import_capture_bar(ui, &scheme, "zh-CN", false, false);
         });
         frame1.textures_delta.clear();
         let center = label_center(&frame1, "导入此页");
 
         let mut action = JwImportCaptureBarAction::None;
         let mut frame2 = ctx.run_ui(click_at(center), |ui| {
-            action = paint_jw_import_capture_bar(ui, &scheme, "zh-CN", false);
+            action = paint_jw_import_capture_bar(ui, &scheme, "zh-CN", false, false);
         });
         frame2.textures_delta.clear();
         assert_eq!(action, JwImportCaptureBarAction::Capture);
@@ -175,12 +195,12 @@ mod tests {
         let ctx = app_ctx();
         let scheme = scheme();
         let mut primed = ctx.run_ui(base_input(), |ui| {
-            let _ = paint_jw_import_capture_bar(ui, &scheme, "zh-CN", true);
+            let _ = paint_jw_import_capture_bar(ui, &scheme, "zh-CN", true, false);
         });
         primed.textures_delta.clear();
 
         let mut frame1 = ctx.run_ui(base_input(), |ui| {
-            let _ = paint_jw_import_capture_bar(ui, &scheme, "zh-CN", true);
+            let _ = paint_jw_import_capture_bar(ui, &scheme, "zh-CN", true, false);
         });
         frame1.textures_delta.clear();
         assert!(frame1
@@ -191,7 +211,7 @@ mod tests {
 
         let mut action = JwImportCaptureBarAction::None;
         let mut frame2 = ctx.run_ui(click_at(center), |ui| {
-            action = paint_jw_import_capture_bar(ui, &scheme, "zh-CN", true);
+            action = paint_jw_import_capture_bar(ui, &scheme, "zh-CN", true, false);
         });
         frame2.textures_delta.clear();
         assert_eq!(action, JwImportCaptureBarAction::None);
