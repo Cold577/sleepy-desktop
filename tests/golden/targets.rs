@@ -1021,7 +1021,7 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
         target.component_family,
         Some(ComponentFamily::JwImportCaptureBarCapturing)
     ) {
-        let _ = ctx.run_ui(input.clone(), |ui| {
+        let mut warmup = ctx.run_ui(input.clone(), |ui| {
             paint_component_frame(
                 ui,
                 &scheme2,
@@ -1031,6 +1031,11 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
                 h,
             );
         });
+        // 热身帧只为给 Area 预热一帧记忆尺寸, 不产出最终图元; 其
+        // `textures_delta`(如首帧字形纹理增量)本函数不消费, drop 前
+        // 必须显式 clear, 否则 epaint TexturesDelta::drop 的
+        // debug_assert 会 panic("Deltas need to be handled")。
+        warmup.textures_delta.clear();
     }
     let output = ctx.run_ui(input, |ui| match target.family {
         GoldenFamily::Shell | GoldenFamily::Nav => paint_shell_frame(
