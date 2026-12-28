@@ -32,6 +32,12 @@ pub const PREFS_FILE: &str = "sleepy_prefs.json";
 /// WebDAV 端点信封文档 (基线 WebDavCredentialStore PREFERENCES="sleepy_webdav" 对位)。
 pub const WEBDAV_PREFS_FILE: &str = "sleepy_webdav.json";
 
+/// 已排课前闹钟代号账本 (对位安卓 `AndroidBeforeClassEnv` 独立 SharedPreferences 文件
+/// `sleepy_alarm_ledger`, widget/notification/CourseNotificationScheduler.kt:501-509,
+/// 基线 b356e2349; 注释明文"闹钟是本机状态, 不能跟 sleepy_prefs.xml 一起被云备份/
+/// 换机迁移带走", 故与 PREFS_FILE/WEBDAV_PREFS_FILE 同级但各自独立成文件, 不混进任一个)。
+pub const ALARM_LEDGER_FILE: &str = "sleepy_alarm_ledger.json";
+
 /// 单实例锁与唤起通道的基准路径: unix 锁文件取同名 .lock 并在此 bind socket,
 /// Windows 互斥体与命名管道名由它派生 (platform/instance.rs)。按平台的取法见
 /// [`instance_base_path`]。
@@ -126,6 +132,11 @@ impl DataPaths {
 
     pub fn webdav_prefs(&self) -> PathBuf {
         self.root.join(WEBDAV_PREFS_FILE)
+    }
+
+    /// 已排课前闹钟代号账本路径 (见 [`ALARM_LEDGER_FILE`])。
+    pub fn alarm_ledger(&self) -> PathBuf {
+        self.root.join(ALARM_LEDGER_FILE)
     }
 
     pub fn instance_sock(&self) -> PathBuf {

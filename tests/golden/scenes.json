@@ -299,8 +299,21 @@
         "expandable_card",
         "subpage_shell",
         "jw_import_capture_bar_idle",
-        "jw_import_capture_bar_capturing"
+        "jw_import_capture_bar_capturing",
+        "jw_glass_toolbar_collapsed",
+        "jw_glass_toolbar_expanded"
       ],
+      "width": 480,
+      "height": 320,
+      "fixture": "golden"
+    },
+    {
+      "id": "jw_glass_capture_bar_scenes",
+      "batch": "G06-11",
+      "enabled": true,
+      "kind": "component",
+      "themes": ["glass_light", "glass_dark"],
+      "components": ["jw_glass_capture_bar"],
       "width": 480,
       "height": 320,
       "fixture": "golden"

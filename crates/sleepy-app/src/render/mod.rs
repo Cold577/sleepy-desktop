@@ -15,6 +15,7 @@ pub mod import;
 pub mod jw_catalog_notice;
 pub mod jw_glass;
 pub mod jw_glass_motion_host;
+pub mod jw_glass_paint;
 pub mod jw_glass_toolbar_motion;
 pub mod jw_import_capture_bar;
 pub mod manage;

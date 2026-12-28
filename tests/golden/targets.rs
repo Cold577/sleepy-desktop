@@ -107,6 +107,17 @@ pub enum ComponentFamily {
     /// 三候选且 `default_selected_index = Some(1)`(选中第二项)。主题画法
     /// 同理只拍经典明暗两态。
     JwSgSelectionDialog,
+    /// G06-11 批五: 教务登录页玻璃工具条, 折叠端点(expandProgress=0)。
+    JwGlassToolbarCollapsed,
+    /// G06-11 批五: 教务登录页玻璃工具条, 展开端点(expandProgress=1)。
+    JwGlassToolbarExpanded,
+    /// G06-11 批六: 教务登录页玻璃底部提示条与导入按钮
+    /// (`paint_jw_glass_capture_bar`, 只画 Glasmio 分支)。经典主题下
+    /// 安卓并不调用这个组件(`JwImportGlassCaptureBar`只在液态玻璃主题下
+    /// 被调用, `JwWebViewLoginScreen.kt:1090-1091`), 但桌面绘制函数本身
+    /// 不分支, 四主题沿用与 `JwGlassToolbarCollapsed`/`Expanded`一致的
+    /// 既有做法: 同一调用只换 `scheme`, 不按主题跳过。
+    JwGlassCaptureBar,
 }
 
 impl ComponentFamily {
@@ -120,6 +131,9 @@ impl ComponentFamily {
             ComponentFamily::JwSgAlertDialog => "sg_interaction_dialog_alert",
             ComponentFamily::JwSgPromptDialog => "sg_interaction_dialog_prompt",
             ComponentFamily::JwSgSelectionDialog => "sg_interaction_dialog_selection",
+            ComponentFamily::JwGlassToolbarCollapsed => "jw_glass_toolbar_collapsed",
+            ComponentFamily::JwGlassToolbarExpanded => "jw_glass_toolbar_expanded",
+            ComponentFamily::JwGlassCaptureBar => "jw_glass_capture_bar",
         }
     }
 }
@@ -823,6 +837,9 @@ fn component_family_from_id(id: &str) -> ComponentFamily {
         "sg_interaction_dialog_alert" => ComponentFamily::JwSgAlertDialog,
         "sg_interaction_dialog_prompt" => ComponentFamily::JwSgPromptDialog,
         "sg_interaction_dialog_selection" => ComponentFamily::JwSgSelectionDialog,
+        "jw_glass_toolbar_collapsed" => ComponentFamily::JwGlassToolbarCollapsed,
+        "jw_glass_toolbar_expanded" => ComponentFamily::JwGlassToolbarExpanded,
+        "jw_glass_capture_bar" => ComponentFamily::JwGlassCaptureBar,
         other => panic!("scenes.json 未知 component: {other}"),
     }
 }
@@ -1614,6 +1631,40 @@ fn paint_component_frame(
                 let dialog_ctx = ui.ctx().clone();
                 let _ =
                     show_sg_interaction_dialog(&dialog_ctx, scheme, &request, &mut state, "zh-CN");
+            }
+            ComponentFamily::JwGlassToolbarCollapsed => {
+                let _ = sleepy_app::render::jw_glass_paint::paint_jw_glass_toolbar(
+                    ui,
+                    scheme,
+                    sleepy_app::render::jw_glass_paint::JwGlassToolbarEndpoint::Collapsed,
+                    1.0,
+                    "某某大学",
+                    glass,
+                );
+            }
+            ComponentFamily::JwGlassToolbarExpanded => {
+                let _ = sleepy_app::render::jw_glass_paint::paint_jw_glass_toolbar(
+                    ui,
+                    scheme,
+                    sleepy_app::render::jw_glass_paint::JwGlassToolbarEndpoint::Expanded,
+                    1.0,
+                    "某某大学",
+                    glass,
+                );
+            }
+            ComponentFamily::JwGlassCaptureBar => {
+                // 只画 Glasmio 分支(批六已删经典分支), 四主题同一调用,
+                // 只随 `scheme`变化, 与 toolbar 两个端点场景同口径。
+                let _ = sleepy_app::render::jw_glass_paint::paint_jw_glass_capture_bar(
+                    ui,
+                    scheme,
+                    "zh-CN",
+                    true,
+                    None,
+                    sleepy_app::render::jw_glass::GlassOffset::ZERO,
+                    sleepy_app::render::jw_glass::GlassOffset::ZERO,
+                    1.0,
+                );
             }
         }
     });

@@ -186,6 +186,7 @@ fn data_files_sit_directly_under_the_root_with_baseline_names() {
     assert_eq!(paths.prefs(), root.join("sleepy_prefs.json"));
     assert_eq!(paths.webdav_prefs(), root.join("sleepy_webdav.json"));
     assert_eq!(paths.instance_sock(), root.join("sleepy_instance.sock"));
+    assert_eq!(paths.alarm_ledger(), root.join("sleepy_alarm_ledger.json"));
 }
 
 #[test]
