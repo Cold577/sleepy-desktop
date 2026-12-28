@@ -844,6 +844,10 @@ struct ShellApp {
     /// 小组件设置页刷新按钮提示(mine_refresh_widgets_done 对位 WidgetSettingsScreen.kt
     /// :217-220 snackbar.showSnackbar); 仅刷新按钮点击时置位, 开关改变刷新时不置位。
     widget_toast: Option<String>,
+    /// widget_toast 的到期时间戳(ui.input().time 口径), 同 import_toast_until 先例:
+    /// 首次绘制时 get_or_insert(now + 4.0), 到时清空两字段; 再次点击刷新前先置 None
+    /// 重新计时。离开该页期间也按时间过期, 不另加清理入口。
+    widget_toast_until: Option<f64>,
     appearance_mode: String,
     import_state: Option<ImportEntryState>,
     import_text: String,
@@ -1245,6 +1249,7 @@ impl ShellApp {
             widget_vert_punct: false,
             widget_global_card: GlobalCardState::default(),
             widget_toast: None,
+            widget_toast_until: None,
             appearance_mode,
             import_state: None,
             import_text: String::new(),
@@ -14019,6 +14024,23 @@ mod widget_settings_page_wiring {
             "拨开关应产出一次刷新请求"
         );
         assert_eq!(None, app.widget_toast, "拨开关不应显示提示");
+    }
+
+    #[test]
+    fn refresh_toast_appears_then_expires_on_timeout() {
+        let mut app = widget_app();
+        place_one_instance(&mut app);
+        let c = ctx();
+        let refresh_title = resolve_string("mine_refresh_widgets");
+        click_text(&c, &mut app, &refresh_title);
+        assert_eq!(
+            app.widget_toast,
+            Some(resolve_string("mine_refresh_widgets_done")),
+            "点刷新按钮后应显示完成提示"
+        );
+        app.widget_toast_until = Some(0.0);
+        let _ = paint_widget(&c, &mut app);
+        assert_eq!(app.widget_toast, None, "到期后再画一帧提示应消失");
     }
 }
 

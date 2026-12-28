@@ -58,10 +58,24 @@ pub(crate) fn paint(
         Some("mine_refresh_widgets") => {
             app.repo.notify_data_changed();
             app.widget_toast = Some(resolve_string("mine_refresh_widgets_done"));
+            // 重新计时: 再次点击刷新应让提示重新显示满 4 秒, 不沿用上一次的到期点。
+            app.widget_toast_until = None;
         }
         _ => {}
     }
-    if let Some(msg) = &app.widget_toast {
-        styled_label(ui, msg, TypeToken::BodySmall, scheme.on_surface_variant);
+    // 提示短时自动消失(Material3 SnackbarDuration.Short, 对位 WidgetSettingsScreen.kt
+    // :212-231 snackbar), 写法同 main.rs 的 paint_import_message/import_toast_until:
+    // get_or_insert(now + 4.0), 到时清空; 离开该页期间也按时间过期, 不另加清理入口。
+    if let Some(msg) = app.widget_toast.clone() {
+        let now = ui.input(|input| input.time);
+        let until = *app.widget_toast_until.get_or_insert(now + 4.0);
+        if now >= until {
+            app.widget_toast = None;
+            app.widget_toast_until = None;
+        } else {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+            styled_label(ui, &msg, TypeToken::BodySmall, scheme.on_surface_variant);
+        }
     }
 }
