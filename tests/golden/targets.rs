@@ -1021,7 +1021,7 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
         target.component_family,
         Some(ComponentFamily::JwImportCaptureBarCapturing)
     ) {
-        let _ = ctx.run_ui(input.clone(), |ui| {
+        let mut warmup = ctx.run_ui(input.clone(), |ui| {
             paint_component_frame(
                 ui,
                 &scheme2,
@@ -1031,6 +1031,11 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
                 h,
             );
         });
+        // epaint 的 `TexturesDelta` 带 `Drop` 校验, 必须显式 `clear`
+        // 才能丢弃(否则 panic "Dropped TexturesDelta with N unapplied
+        // deltas"), 对位本文件单元测试里同款 `out.textures_delta.clear()`
+        // 约定。
+        warmup.textures_delta.clear();
     }
     let output = ctx.run_ui(input, |ui| match target.family {
         GoldenFamily::Shell | GoldenFamily::Nav => paint_shell_frame(
