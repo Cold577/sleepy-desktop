@@ -1105,14 +1105,20 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
         GoldenFamily::WeekPage => paint_week_page_frame(ui, &scheme2, dark, w, h),
     });
     let primitives = ctx.tessellate(output.shapes, 1.0);
-    let textures_delta = match warmup_textures_delta {
-        Some(mut delta) => {
-            delta.set.extend(output.textures_delta.set);
-            delta.free.extend(output.textures_delta.free);
-            delta
+    // `TexturesDelta` 带 `Drop`, 不能按字段整体移出(`delta.set` 这样的
+    // 整段移动会被 E0509 拒绝), 改用 `mem::take` 原地换出字段内容再合并,
+    // 保持热身帧的增量在前、正式帧的增量在后的时间顺序。
+    let mut textures_delta = output.textures_delta;
+    if let Some(mut warmup_delta) = warmup_textures_delta {
+        let mut merged_set = std::mem::take(&mut warmup_delta.set);
+        for (id, deltas) in std::mem::take(&mut textures_delta.set) {
+            merged_set.entry(id).or_default().extend(deltas);
         }
-        None => output.textures_delta,
-    };
+        textures_delta.set = merged_set;
+        textures_delta
+            .free
+            .extend(std::mem::take(&mut warmup_delta.free));
+    }
     ComposedFrame {
         primitives,
         textures_delta,
