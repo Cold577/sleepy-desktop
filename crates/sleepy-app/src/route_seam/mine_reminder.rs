@@ -8,12 +8,12 @@ use sleepy_app::render::strings::resolve_string;
 use sleepy_app::screens::mine::model::MineRoute;
 use sleepy_app::screens::mine::settings::layout::SettingsStyle;
 use sleepy_app::screens::mine::settings::reminder::{
-    attention_visible, build_before_class_preview_text, class_dnd_toggle,
+    attention_visible, build_before_class_preview_text_locale, class_dnd_toggle,
     desktop_reliability_snapshot, find_next_class, ClassDndOutcome, DateRuleChoices,
     ReminderCourseInput, ReminderDayPreview, ReminderGatesSnapshot, ReminderSchedulePreview,
 };
 use sleepy_app::screens::mine::settings::reminder::{
-    build_daily_preview_text, DailyReminderChoices,
+    build_daily_preview_text_locale, DailyReminderChoices,
 };
 use sleepy_app::theme::palette::WakeUpColorScheme;
 
@@ -94,17 +94,29 @@ fn paint_with_sink(
     sink: &mut impl NotificationSink,
 ) {
     // 与页面的 remember 生命周期一致。离开页面再进入时重新读取课表和输入值。
+    let language = app.repo.prefs().get_language();
     let id = ui.scope_id().with("before_class_state");
     let frame = ui.ctx().cumulative_frame_nr();
     let saved = ui
         .ctx()
-        .data(|data| data.get_temp::<(u64, BeforeClassState)>(id));
+        .data(|data| data.get_temp::<(u64, String, BeforeClassState)>(id));
     let mut before = match saved {
-        Some((last, state)) if frame.saturating_sub(last) <= 1 => state,
+        Some((last, lang, mut state)) if frame.saturating_sub(last) <= 1 => {
+            if lang != language {
+                // 语言变了: 只重新生成预览文字, 不丢弃倒计时/下拉菜单会话等
+                // 用户正在编辑的其他状态。
+                let preview = schedule_preview(app)
+                    .as_ref()
+                    .map(|p| build_before_class_preview_text_locale(p, &language))
+                    .unwrap_or_else(|| "reminder_before_class_preview".into());
+                state.set_preview(preview);
+            }
+            state
+        }
         _ => {
             let preview = schedule_preview(app)
                 .as_ref()
-                .map(build_before_class_preview_text)
+                .map(|p| build_before_class_preview_text_locale(p, &language))
                 .unwrap_or_else(|| "reminder_before_class_preview".into());
             BeforeClassState::new(
                 app.repo.prefs().get_before_class_minutes(),
@@ -116,18 +128,34 @@ fn paint_with_sink(
     let daily_id = ui.scope_id().with("daily_preview_state");
     let daily_saved = ui
         .ctx()
-        .data(|data| data.get_temp::<(u64, String, String)>(daily_id));
+        .data(|data| data.get_temp::<(u64, String, String, String)>(daily_id));
     let (today_preview, tomorrow_preview) = match daily_saved {
-        Some((last, today, tomorrow)) if frame.saturating_sub(last) <= 1 => (today, tomorrow),
+        Some((last, lang, today, tomorrow))
+            if frame.saturating_sub(last) <= 1 && lang == language =>
+        {
+            (today, tomorrow)
+        }
         _ => {
             let preview = schedule_preview(app);
             let today = preview
                 .as_ref()
-                .map(|p| build_daily_preview_text(&p.today, "reminder_preview_today_date"))
+                .map(|p| {
+                    build_daily_preview_text_locale(
+                        &p.today,
+                        "reminder_preview_today_date",
+                        &language,
+                    )
+                })
                 .unwrap_or_else(|| "reminder_daily_today_preview".into());
             let tomorrow = preview
                 .as_ref()
-                .map(|p| build_daily_preview_text(&p.tomorrow, "reminder_preview_tomorrow_date"))
+                .map(|p| {
+                    build_daily_preview_text_locale(
+                        &p.tomorrow,
+                        "reminder_preview_tomorrow_date",
+                        &language,
+                    )
+                })
                 .unwrap_or_else(|| "reminder_tomorrow_preview".into());
             (today, tomorrow)
         }
@@ -135,7 +163,12 @@ fn paint_with_sink(
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             daily_id,
-            (frame, today_preview.clone(), tomorrow_preview.clone()),
+            (
+                frame,
+                language.clone(),
+                today_preview.clone(),
+                tomorrow_preview.clone(),
+            ),
         )
     });
     let prefs = app.repo.prefs();
@@ -228,7 +261,7 @@ fn paint_with_sink(
         ui.ctx().request_repaint();
     }
     ui.ctx()
-        .data_mut(|data| data.insert_temp(id, (frame, before)));
+        .data_mut(|data| data.insert_temp(id, (frame, language.clone(), before)));
     if gates.date_rules_enabled != enabled {
         prefs.set_holiday_reminder_rules_enabled(gates.date_rules_enabled);
     }
@@ -567,7 +600,9 @@ mod tests {
         }
         app.repo.prefs_mut().set_reminder_enabled(true);
         app.repo.prefs_mut().set_before_class_enabled(true);
-        let preview = build_before_class_preview_text(&schedule_preview(&mut app).unwrap());
+        let language = app.repo.prefs().get_language();
+        let preview =
+            build_before_class_preview_text_locale(&schedule_preview(&mut app).unwrap(), &language);
         let ctx = new_ctx();
         let scheme = sleepy_app::theme::palette::light_scheme();
         let style = app.settings_style(UiStyle::Classic);
@@ -577,6 +612,70 @@ mod tests {
             preview.contains("数据结构") && preview.contains("10:15") && preview.contains("A202")
         );
         assert!(!preview.contains("已开始"));
+    }
+
+    #[test]
+    fn daily_preview_text_follows_language_setting() {
+        use sleepy_core::migration::database::{CourseDao, SqliteDaos};
+        use sleepy_core::model::{Course, TimeTable};
+        let mut app = reminder_app();
+        let monday = chrono::NaiveDate::from_ymd_opt(2026, 9, 7).unwrap();
+        app.test_now = monday.and_hms_opt(9, 0, 0);
+        let table_id = app
+            .repo
+            .insert_table(TimeTable {
+                name: "测试课表".into(),
+                start_date: monday.to_string(),
+                max_week: 16,
+                nodes_per_day: 12,
+                time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+                ..TimeTable::default()
+            })
+            .unwrap();
+        app.repo.prefs_mut().set_current_table_id(table_id);
+        CourseDao::insert(
+            &mut SqliteDaos::new(app.repo.connection()),
+            Course {
+                table_id,
+                course_name: "数据结构".into(),
+                room: "A202".into(),
+                day: 1,
+                start_node: 1,
+                step: 1,
+                start_week: 1,
+                end_week: 16,
+                own_time: true,
+                start_time: "10:15".into(),
+                end_time: "11:00".into(),
+                ..Course::default()
+            },
+        );
+        app.repo.prefs_mut().set_reminder_enabled(true);
+        app.repo.prefs_mut().set_daily_reminder_enabled(true);
+        app.repo.prefs_mut().set_language("en");
+
+        let schedule = schedule_preview(&mut app).unwrap();
+        let expected_en =
+            build_daily_preview_text_locale(&schedule.today, "reminder_preview_today_date", "en");
+        let expected_zh = build_daily_preview_text_locale(
+            &schedule.today,
+            "reminder_preview_today_date",
+            "zh-CN",
+        );
+        assert_ne!(
+            expected_en, expected_zh,
+            "中英文预览文字应不同, 否则测试没有区分力"
+        );
+
+        let ctx = new_ctx();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let frame = paint_reminder_page(&mut app, &ctx, &scheme, style, base_input());
+        assert!(
+            has_text(&frame, &expected_en),
+            "语言设为 en 时, 每日预览文字应等于 build_daily_preview_text_locale(..., \"en\") 的结果"
+        );
+        assert!(!has_text(&frame, &expected_zh), "不应还显示中文预览文字");
     }
 
     // 关: 只有标题/副标题/inactive 文案, 四子开关与 advanced 按钮都不上屏。

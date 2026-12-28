@@ -33,6 +33,12 @@ impl BeforeClassState {
         }
     }
 
+    /// 只替换预览文字, 不动其余正在编辑的状态(倒计时、下拉菜单会话等)。
+    /// 语言切换后重新生成预览文字时用这个, 而不是重建整个 `BeforeClassState`。
+    pub fn set_preview(&mut self, preview: String) {
+        self.preview = preview;
+    }
+
     pub fn take_due_minutes(&mut self, ctx: &egui::Context) -> Option<i32> {
         let remaining = self.deadline? - ctx.input(|i| i.time);
         if remaining > 0.0 {
