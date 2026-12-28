@@ -129,7 +129,7 @@ fn vertical_wide_grid_has_no_shape_or_side_rows() {
     let state = edit_state(WeekGridWideMode::Vertical, WeekGridWideLabelSide::Left);
     let sections = build_edit_sections(state.receiver_simple_name.as_deref());
     let mut output = c.run_ui(base_input(), |ui| {
-        show_edit_page(ui, &scheme, style(), &state, &sections, None)
+        let _ = show_edit_page(ui, &scheme, style(), &state, &sections, None);
     });
     let texts = text_shapes(&mut output);
     assert!(
@@ -158,12 +158,12 @@ fn horizontal_wide_grid_click_right_emits_label_side_right() {
     // 空画两帧, 让侧位行布局稳定下来再取其矩形。
     for _ in 0..2 {
         let mut warm = c.run_ui(base_input(), |ui| {
-            show_edit_page(ui, &scheme, style(), &state, &sections, Some(&preview))
+            let _ = show_edit_page(ui, &scheme, style(), &state, &sections, Some(&preview));
         });
         warm.textures_delta.clear();
     }
     let mut probe = c.run_ui(base_input(), |ui| {
-        show_edit_page(ui, &scheme, style(), &state, &sections, Some(&preview))
+        let _ = show_edit_page(ui, &scheme, style(), &state, &sections, Some(&preview));
     });
     probe.textures_delta.clear();
     let right_center = probe
@@ -191,7 +191,7 @@ fn horizontal_wide_grid_click_right_emits_label_side_right() {
         ..base_input()
     };
     let mut mid = c.run_ui(press, |ui| {
-        show_edit_page(ui, &scheme, style(), &state, &sections, Some(&preview))
+        let _ = show_edit_page(ui, &scheme, style(), &state, &sections, Some(&preview));
     });
     mid.textures_delta.clear();
     let release = RawInput {
@@ -225,7 +225,7 @@ fn no_table_shows_create_schedule_message() {
     let state = edit_state(WeekGridWideMode::Vertical, WeekGridWideLabelSide::Left);
     let sections = build_edit_sections(state.receiver_simple_name.as_deref());
     let mut output = c.run_ui(base_input(), |ui| {
-        show_edit_page(ui, &scheme, style(), &state, &sections, None)
+        let _ = show_edit_page(ui, &scheme, style(), &state, &sections, None);
     });
     let texts = text_shapes(&mut output);
     assert!(
@@ -243,7 +243,7 @@ fn ready_preview_paints_course_name() {
     let prefs = JsonFilePrefs::in_memory();
     let preview = preview_with_course(&prefs, WeekGridWideMode::Vertical);
     let mut output = c.run_ui(base_input(), |ui| {
-        show_edit_page(ui, &scheme, style(), &state, &sections, Some(&preview))
+        let _ = show_edit_page(ui, &scheme, style(), &state, &sections, Some(&preview));
     });
     let texts = text_shapes(&mut output);
     assert!(

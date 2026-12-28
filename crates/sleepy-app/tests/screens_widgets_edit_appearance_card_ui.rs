@@ -96,7 +96,7 @@ fn appearance_toggles_and_reset_row_sit_inside_the_card_with_one_16_inset() {
     let state = edit_state("TodayWidgetReceiver", TodayWidgetAppearance::default());
     let sections = build_edit_sections(state.receiver_simple_name.as_deref());
     let mut output = c.run_ui(base_input(), |ui| {
-        show_edit_page(ui, &scheme, style(), &state, &sections, None)
+        let _ = show_edit_page(ui, &scheme, style(), &state, &sections, None);
     });
     let card = card_rect(&output, &scheme);
     let marker_title = resolve("widget_course_color_marker");
@@ -155,11 +155,11 @@ fn clicking_reset_row_restores_default_appearance() {
 
     // 先空画两帧, 让分组卡/行布局稳定, 再定位重置行矩形。
     let mut warm = c.run_ui(base_input(), |ui| {
-        show_edit_page(ui, &scheme, style(), &state, &sections, None)
+        let _ = show_edit_page(ui, &scheme, style(), &state, &sections, None);
     });
     warm.textures_delta.clear();
     let mut warm2 = c.run_ui(base_input(), |ui| {
-        show_edit_page(ui, &scheme, style(), &state, &sections, None)
+        let _ = show_edit_page(ui, &scheme, style(), &state, &sections, None);
     });
     warm2.textures_delta.clear();
 
@@ -180,7 +180,7 @@ fn clicking_reset_row_restores_default_appearance() {
         ..base_input()
     };
     let mut mid = c.run_ui(press, |ui| {
-        show_edit_page(ui, &scheme, style(), &state, &sections, None)
+        let _ = show_edit_page(ui, &scheme, style(), &state, &sections, None);
     });
     mid.textures_delta.clear();
     let release = RawInput {
@@ -214,7 +214,7 @@ fn wide_grid_family_has_no_toggles_but_still_has_reset_row() {
     );
     let sections = build_edit_sections(state.receiver_simple_name.as_deref());
     let mut output = c.run_ui(base_input(), |ui| {
-        show_edit_page(ui, &scheme, style(), &state, &sections, None)
+        let _ = show_edit_page(ui, &scheme, style(), &state, &sections, None);
     });
     let entries = text_entries(&mut output);
     let marker_title = resolve("widget_course_color_marker");
