@@ -14,7 +14,7 @@
 //! (新青果 NTSS, 逐周按页面 `#zc` 下拉动态取周并行请求, 非固定 1..22 周)、
 //! `parsers::seu_capture::FETCH_JS`(东南大学, WISEDU_FETCH_JS 两处替换,
 //! 单独走下方 `CaptureRoute::Seu` 分支, 不在本表里)。
-//! 其余协议分支(nuit/kust/yethan/fdu/fstvc/gdbh/whut/boya_pp/qz_app/
+//! 其余协议分支(nuit/kust/yethan/fstvc/gdbh/whut/boya_pp/qz_app/
 //! bjtu/zf_new 等)桌面尚无脚本模板。sg_asset 分支安卓侧另依赖候选适配器/
 //! 已选适配器/文档是否已用过三项会话态(jw_capture_router.rs 模块头已记
 //! 的已知缺口, 拾光适配器的
@@ -28,10 +28,10 @@
 //! 替换结果, 六个类型均由 `parsers::shuwei_new::script_for` 统一返回
 //! 对应脚本常量, 命中 `TreewiseJson` 时不再落回 Frame。
 //!
-//! `CaptureRoute::Cqu`(重庆大学 my.cqu.edu.cn 门户)单类型固定脚本, 脚本
-//! 来自 `parsers::cqu_capture::script_for`, 为总台账第五批 H
-//! (jw-scripts-h)落地, 命中时不再落回 Frame。fdu/Paged(fstvc/gdbh)留在
-//! 本批后续提交补齐。
+//! `CaptureRoute::Cqu`(重庆大学)/`Fdu`(复旦)各自单类型固定脚本, 脚本
+//! 来自 `parsers::cqu_capture::script_for`/`parsers::fdu_capture::script_for`,
+//! 为总台账第五批 H(jw-scripts-h)落地, 命中时不再落回 Frame。
+//! Paged(fstvc/gdbh)留在本批后续提交补齐。
 
 use sleepy_jw::jw_capture_router::CaptureRoute;
 
@@ -126,6 +126,19 @@ pub fn dispatch_capture(
             None => CaptureDispatch::Frame,
         };
     }
+    // fdu(复旦本科/研究生教务门户): 单类型固定脚本, 本科/研究生两条
+    // 入口共用同一常量(脚本内部按页面控件判定), 脚本常量不在
+    // script_template_for_route 的表里, 本批补 fdu 的单独分派, 来自
+    // `parsers::fdu_capture::script_for`。
+    if decision.route == sleepy_jw::jw_capture_router::CaptureRoute::Fdu {
+        return match sleepy_jw::parsers::fdu_capture::script_for(school_type) {
+            Some(js) => CaptureDispatch::Script {
+                js,
+                timeout_ms: decision.timeout_ms,
+            },
+            None => CaptureDispatch::Frame,
+        };
+    }
     // eams5 / eams5(AHU): 占位符 __EAMS5_PREFIX__ 按 school_url 推断的
     // 前缀替换(parsers::eams5_capture::script_for), 结果随学校地址变化,
     // 不是编译期 'static 常量, 与本函数其余分支(脚本本身仍是固定常量)
@@ -211,8 +224,8 @@ mod tests {
     #[test]
     fn protocols_without_desktop_script_fall_back_to_frame() {
         for ty in [
-            "fstvc", "sustech", "ustc", "fdu", "sues", "nuit", "kust", "yethan", "whut",
-            "boya_pp", "qz_app", "bjtu",
+            "fstvc", "sustech", "ustc", "sues", "nuit", "kust", "yethan", "whut", "boya_pp",
+            "qz_app", "bjtu",
         ] {
             let d = dispatch_capture(Some(ty), "https://x.example", false, "");
             assert_eq!(d, CaptureDispatch::Frame, "type={ty}");
@@ -226,6 +239,18 @@ mod tests {
             d,
             CaptureDispatch::Script {
                 js: sleepy_jw::parsers::cqu_capture::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn fdu_dispatches_script() {
+        let d = dispatch_capture(Some("fdu"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::fdu_capture::FETCH_JS,
                 timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
             }
         );

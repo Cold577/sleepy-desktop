@@ -31,6 +31,7 @@ pub mod eams5;
 pub mod eams5_capture;
 pub mod ecjtu;
 pub mod fdu;
+pub mod fdu_capture;
 pub mod fstvc;
 pub mod gdbh;
 pub mod gdei;
