@@ -1616,6 +1616,8 @@ fn manual_scroll_after_landing_is_not_pulled_back() {
                 unit: egui::MouseWheelUnit::Point,
                 delta: egui::vec2(0.0, 2000.0),
                 phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Modifiers::default(),
             },
         ],
         ..base.clone()
