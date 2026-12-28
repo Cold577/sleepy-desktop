@@ -18,21 +18,33 @@
 //! 线程结果经 `drain_results` 逐帧回收(由 `ShellApp::update` 每帧调用
 //! 一次, 本文件不重复调用), 数据可见性因此滞后一帧, 不改变落槽语义
 //! (见 `holiday_fetch_pipeline.rs` 文件头说明)。
+use std::collections::HashSet;
+
 use chrono::Datelike;
 
 use crate::ShellApp;
 use sleepy_app::render::strings::resolve_string_locale;
 use sleepy_app::screens::mine::settings::holiday::active_table_name;
 use sleepy_app::screens::mine::settings::holiday::{
-    data_source_action, data_source_line, holiday_data_source_ui_state, year_next_enabled,
-    year_prev_enabled, DataSourceLine, DataSourceUiState, MAX_YEAR, MIN_YEAR,
+    build_transfer_card, compute_workday_dates, data_source_action, data_source_line,
+    holiday_data_source_ui_state, transfer_group_key, year_next_enabled, year_prev_enabled,
+    DataSourceLine, DataSourceUiState, ExpansionState, MAX_YEAR, MIN_YEAR,
     SOURCE_ACTION_TOUCH_TARGET_DP,
 };
+use sleepy_app::screens::mine::settings::holiday_transfer_card::paint_transfer_card;
 use sleepy_app::screens::mine::settings::layout::{group_corner_dp, SettingsStyle, CARD_GAP_DP};
 use sleepy_app::theme::palette::WakeUpColorScheme;
+use sleepy_core::prefs::holiday::TYPE_PUBLIC_HOLIDAY;
 
 fn year_id(ui: &egui::Ui) -> egui::Id {
     ui.scope_id().with("holiday_settings_year")
+}
+
+/// 映射卡展开集 id (:144-147 `remember(year, activeTableId)`): 换年/换表
+/// 重置, 本批(E)起首次消费 `holiday::ExpansionState`。
+fn transfer_expansion_id(ui: &egui::Ui, year: i32, active_table_id: Option<i64>) -> egui::Id {
+    ui.scope_id()
+        .with(("holiday_settings_transfer_expansion", year, active_table_id))
 }
 
 /// 卡片外框 (SettingsLayout.groupShape)。
@@ -252,6 +264,60 @@ pub(crate) fn paint(
 
     ui.add_space(CARD_GAP_DP);
     paint_makeup_info_card(app, ui, scheme, settings_style, &string);
+
+    // parity100 批次E(plan_HOLIDAY_DATA.md): 放假日段映射卡 (:386-411 起卡,
+    // :634-708 HolidayTransferCard)。`merged` 就地重合并(覆盖+本年网络条目,
+    // 不重新走网络), 对位 :395 注释行为。
+    let active_table_id = app.pipeline.selected_table_id();
+    let overrides = app.repo.prefs_mut().get_holiday_ranges();
+    let user_range_ids: HashSet<String> = overrides.iter().map(|r| r.id.clone()).collect();
+    let merged = sleepy_core::prefs::holiday::merge_segments(&entries, &overrides);
+    let holiday_segments: Vec<_> = merged
+        .active
+        .iter()
+        .filter(|seg| seg.kind == TYPE_PUBLIC_HOLIDAY)
+        .collect();
+    if !holiday_segments.is_empty() {
+        let workday_dates = compute_workday_dates(&merged.active);
+        let expansion_id = transfer_expansion_id(ui, year, active_table_id);
+        let mut expansion = ui
+            .ctx()
+            .data(|d| d.get_temp::<ExpansionState>(expansion_id))
+            .unwrap_or_default();
+        let transfers = app.pipeline.transfers().to_vec();
+        let mut pick: Option<(String, chrono::NaiveDate, Option<chrono::NaiveDate>)> = None;
+        for seg in &holiday_segments {
+            let group_key = transfer_group_key(seg, &user_range_ids);
+            let card = build_transfer_card(seg, &transfers);
+            ui.add_space(CARD_GAP_DP);
+            paint_transfer_card(
+                ui,
+                scheme,
+                settings_style,
+                &string,
+                &mut expansion,
+                &group_key,
+                &card,
+                &workday_dates,
+                |source_date, target_date| {
+                    pick = Some((seg.id.clone(), source_date, target_date));
+                },
+            );
+        }
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(expansion_id, expansion));
+        if let (Some(table_id), Some((segment_id, source_date, target_date))) =
+            (active_table_id, pick)
+        {
+            app.repo.prefs_mut().update_holiday_transfer(
+                table_id,
+                source_date,
+                target_date,
+                &segment_id,
+            );
+            app.pipeline.refresh_transfers(app.repo.prefs_mut());
+        }
+    }
 
     ui.ctx().data_mut(|d| d.insert_temp(year_id, year));
 }

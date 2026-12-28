@@ -152,6 +152,16 @@ impl SchedulePipeline {
         &self.transfers
     }
 
+    /// 调休映射写入后重读缓存(对位 Android `saveTransfer` 写入 AppPrefs 后,
+    /// `transfers` 状态源自同一 StateFlow 自动重组; 桌面无响应式状态,
+    /// 由调用方(parity100 批次E)写入 prefs 后显式调用本方法同步, 不改变
+    /// 落槽语义, 只补发射口径的桌面等价形状)。
+    pub fn refresh_transfers<S: PrefsStore>(&mut self, prefs: &mut AppPrefs<S>) {
+        if let Some(id) = self.selected_table_id {
+            self.transfers = prefs.get_holiday_transfers(id);
+        }
+    }
+
     pub fn effective_period_table(&self) -> Option<&PeriodTable> {
         self.effective_period_table.as_ref()
     }
