@@ -215,6 +215,13 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
         &self.result
     }
 
+    /// 断点 E: 取走终态结果, 宿主随之整体丢弃(登录 `WebView` 随 Drop 关闭,
+    /// 对位安卓解析成功/失败/超时后关掉 `JwWebViewLoginScreen`)。调用方应先
+    /// 用 `result()` 判定非 `Pending` 再调用本方法, 本方法不做该判定。
+    pub fn into_result(self) -> LoginHostResult {
+        self.result
+    }
+
     /// 测试专用事件注入口: 模拟真实 WebView 的 handler/ipc 把一条
     /// `LoginShellEvent` push 进事件 sink, 供下一次 `pump` 消费——假窗口
     /// 场景下没有真实 `with_ipc_handler` 等回调, 测试借本方法等价驱动。
