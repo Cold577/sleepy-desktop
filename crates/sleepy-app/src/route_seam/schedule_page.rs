@@ -50,13 +50,13 @@ pub(crate) fn apply_view_mode_change(
 /// 课程列表/调休设置/当前有效时间表 JSON 任一项不同即视为需要重算。
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ScheduleDetailInputs {
-    week: i32,
-    table_id: i64,
-    start_date: String,
-    max_week: i32,
-    courses: Vec<Course>,
-    transfers: Vec<HolidayTransferEntry>,
-    time_json: Option<String>,
+    pub(crate) week: i32,
+    pub(crate) table_id: i64,
+    pub(crate) start_date: String,
+    pub(crate) max_week: i32,
+    pub(crate) courses: Vec<Course>,
+    pub(crate) transfers: Vec<HolidayTransferEntry>,
+    pub(crate) time_json: Option<String>,
 }
 
 /// 课表页来源详情弹层的当前输入快照; 当前课表取不到时返回 None, 调用方
