@@ -596,7 +596,6 @@ mod tests {
         let mut p = harness_prefs();
         p.set_before_class_enabled(true);
         p.set_before_class_minutes(10);
-        p.set_before_class_banner_enabled(true);
         let mut env = Harness {
             prefs: p,
             ledger: BTreeSet::new(),
@@ -634,7 +633,6 @@ mod tests {
         let mut p = harness_prefs();
         p.set_before_class_enabled(true);
         p.set_before_class_minutes(10);
-        p.set_before_class_banner_enabled(true);
         let mut env = Harness {
             prefs: p,
             ledger: BTreeSet::new(),
@@ -735,7 +733,6 @@ mod tests {
         // 常规 10 分钟, 08:45 恰是第 1 节的 (半开区间) 结束点, 不落在区间内,
         // 测不出"连堂抑制"这个场景, 所以这条测试单独用更大的分钟数。
         p.set_before_class_minutes(50);
-        p.set_before_class_banner_enabled(true);
         p.set_class_dnd_enabled(true);
         let mut env = Harness {
             prefs: p,
