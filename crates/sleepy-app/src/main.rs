@@ -453,7 +453,10 @@ struct ShellApp {
     jw_catalog_notice: Option<JwCatalogNotice>,
     /// C05a 续批: 登录窗口创建失败 (wry 建窗错误, 安卓同一入口不会出现
     /// 这个失败态, 是桌面平台特有分支) 的用户可见反馈, 复用
-    /// `show_jw_error_dialog` 骨架渲染。
+    /// `show_jw_error_dialog` 骨架渲染。jw-login-retry 批次订正后同一个
+    /// 槽位也承接 `LoginHost::take_retryable_error` 取走的抓取失败/解析
+    /// 失败/零门课文案——这三类结局不关闭登录窗, 弹窗关闭后按钮即恢复
+    /// 可点, 允许原地重试。
     jw_login_open_error: Option<String>,
     /// lastDiagnosticSnapshot remember(:208); 错误路置 null(:1271)。
     last_diagnostic_snapshot: Option<sleepy_app::screens::import::diag_dump::DiagnosticSnapshot>,
@@ -3054,9 +3057,17 @@ impl eframe::App for ShellApp {
             host.pump();
         }
         // 断点 E: pump 之后立刻取走终态结果——与安卓 onHtmlCaptured 协程里
-        // parseHtml 成功/失败同一拍进下一 Stage 同序, 不跨帧滞留。本批只接
-        // Parsed 分支; FetchError/ParseError/Closed 的反馈与「仍要尝试」
-        // 二次确认不在本批范围(窗口已随 host 整体丢弃关闭)。
+        // parseHtml 成功/失败同一拍进下一 Stage 同序, 不跨帧滞留。
+        // jw-login-retry 批次订正: FetchError/ParseError/EmptyCourses 三个
+        // 可重试结局不再整体丢弃 host——先经 `take_retryable_error` 只取走
+        // 错误文案并把内部结果重置回 Pending(登录网页与会话原样保留,
+        // 对位安卓 :291-295 catch/:1150 空学期分支原地给用户重试的行为),
+        // 只有 Parsed/Closed 这两个真正的终态才整体 into_result 收口。
+        if let Some(host) = self.jw_login_host.as_mut() {
+            if let Some(message) = host.take_retryable_error() {
+                self.jw_login_open_error = Some(message);
+            }
+        }
         let jw_login_done = self
             .jw_login_host
             .as_ref()
@@ -3757,10 +3768,11 @@ impl ShellApp {
                 }
             }
             // C05a 续批: 打开失败(wry 建窗错误)的用户可见反馈, 复用教务
-            // 错误弹窗骨架。jw-outcomes 批把这一行搬出 `JwWebViewLogin`
-            // 专属分支: `FetchError`/`ParseError` 结局退回选校页之后,
-            // 同一条消息要能在 `SchoolSelect` 子页继续显示, 不该只在登录
-            // 窗子页才画得出来。
+            // 错误弹窗骨架。jw-login-retry 批次订正后同一个槽位也用来
+            // 承接 `FetchError`/`ParseError`/`EmptyCourses` 的可重试错误
+            // 文案——这三类结局不再退回选校页, 登录窗子页原地保留, 画在
+            // `match` 外层使弹窗与 `JwWebViewLogin` 子页同帧共存(对位安卓
+            // 停在 `WebViewLogin` 弹 `errorMsg` 原地重试的行为)。
             self.paint_jw_login_open_error(ui, scheme);
         });
     }
@@ -3935,8 +3947,11 @@ impl ShellApp {
         }
     }
 
-    /// 断点 E/F 终态分发(main.rs 每帧 pump 之后取走调用): `Parsed` 走既有
-    /// 落库尾段; `FetchError`/`ParseError`/`Closed` 三类结局经
+    /// 断点 E/F 终态分发(main.rs 每帧 pump 之后取走调用, 且在
+    /// `take_retryable_error` 拦截掉可重试三态之后才会被调用): `Parsed`
+    /// 走既有落库尾段; 剩下能到达这里的只有 `Closed`(`Pending`/
+    /// `FetchError`/`ParseError`/`EmptyCourses` 均已在上一步被拦截重置
+    /// 回 `Pending`, 不会整体取走 host), 经
     /// `jw_login::outcome::decide_jw_login_outcome_action` 纯函数映射后,
     /// 由 `apply_jw_login_outcome_action` 执行最薄的界面动作分派(jw-outcomes
     /// 批收口断点 F)。
@@ -3957,19 +3972,16 @@ impl ShellApp {
         }
     }
 
-    /// jw-outcomes 批: 结局动作 → 界面状态变更。两个分支都要退回选校页
-    /// (对位安卓 :1275 `onBack = { stage = Stage.SelectSchool }` 同一个
-    /// 落点), 区别只在于是否顺带弹错误提示。
+    /// jw-outcomes 批(jw-login-retry 批次订正后只剩 `Closed` 一条实际
+    /// 到达路径): 结局动作 → 界面状态变更, 退回选校页(对位安卓 :1275
+    /// `onBack = { stage = Stage.SelectSchool }`), 不弹错误提示(安卓同
+    /// 路径没有产出任何 `errorMsg`)。
     fn apply_jw_login_outcome_action(
         &mut self,
         action: sleepy_app::jw_login::outcome::JwLoginOutcomeAction,
     ) {
         use sleepy_app::jw_login::outcome::JwLoginOutcomeAction;
         match action {
-            JwLoginOutcomeAction::ShowErrorAndReturnToSchoolSelect { message } => {
-                self.jw_login_open_error = Some(message);
-                self.return_to_school_select();
-            }
             JwLoginOutcomeAction::ReturnToSchoolSelectSilently => {
                 self.return_to_school_select();
             }
@@ -4074,13 +4086,18 @@ impl ShellApp {
         }
     }
 
-    /// M-071 批次 0: 登录子页「导入此页」入口(对位安卓 `CaptureBar`/
-    /// `onCapturePage`)唯一生产调用点——点击时生成一个新的 `capture_id`
-    /// (对位安卓 `UUID.randomUUID()`, 每次点击都是新编号), 调
-    /// `LoginHost::request_capture` 一次; 抓取进行中(`host.is_capturing()`)
-    /// 不重复触发, 按钮在绘制层已置灰, 这里再加一道同口径判断防止测试之外
-    /// 的意外重入。窗口已随 `host.into_result()` 关闭(`jw_login_host` 为
-    /// `None`)时本方法是 no-op, 不会在选校页等其他子页画出这个入口。
+    /// M-071 批次 0 + jw-capture-behavior 批: 登录子页「导入此页」入口
+    /// (对位安卓 `CaptureBar`/`onCapturePage`)唯一生产调用点——点击时
+    /// 生成一个新的 `capture_id`(对位安卓 `UUID.randomUUID()`, 每次点击
+    /// 都是新编号), 调 `LoginHost::request_capture` 一次。对齐安卓
+    /// :848: 不再因"抓取进行中"而跳过, 每次点击都真的发起一次新抓取
+    /// (旧一代由 `JwFetchBudget`/`JwFetchSession` 自然失效, 不在这里拦)。
+    /// 第二行导航提示按 `LoginHost::capture_nav_hint_key` 取键; 点击时按
+    /// `LoginHost::should_announce_fetching`(对位 :601-620, 分享链接分支
+    /// 不弹)决定是否把 `jw_fetching` 推进既有提示条通道
+    /// (`show_import_message`)。窗口已随 `host.into_result()` 关闭
+    /// (`jw_login_host` 为 `None`)时本方法是 no-op, 不会在选校页等其他
+    /// 子页画出这个入口。
     fn paint_jw_import_capture_bar(
         &mut self,
         ui: &mut egui::Ui,
@@ -4091,14 +4108,25 @@ impl ShellApp {
         let Some(host) = self.jw_login_host.as_mut() else {
             return;
         };
-        let capturing = host.is_capturing();
+        let nav_hint_key = host.capture_nav_hint_key();
         let action = sleepy_app::render::jw_import_capture_bar::paint_jw_import_capture_bar(
-            ui, scheme, &locale, capturing, glass,
+            ui,
+            scheme,
+            &locale,
+            nav_hint_key,
+            glass,
         );
         use sleepy_app::render::jw_import_capture_bar::JwImportCaptureBarAction;
-        if action == JwImportCaptureBarAction::Capture && !capturing {
+        if action == JwImportCaptureBarAction::Capture {
+            let should_announce = host.should_announce_fetching();
             let capture_id = uuid::Uuid::new_v4().to_string();
-            let _ = host.request_capture(&capture_id);
+            let _ = host.request_capture(&capture_id, &locale);
+            if should_announce {
+                self.show_import_message(sleepy_app::render::strings::resolve_string_locale(
+                    "jw_fetching",
+                    &locale,
+                ));
+            }
         }
     }
 

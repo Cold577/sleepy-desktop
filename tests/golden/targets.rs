@@ -1011,6 +1011,27 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
         ..Default::default()
     };
     let scheme2 = scheme;
+    // jw-capture-behavior 批: `jw_import_capture_bar_capturing` 场景在
+    // 绘制层之外额外叠一条 `show_import_message` 悬浮提示条——`egui::Area`
+    // 的锚定位置要靠上一帧记忆的内容尺寸才能落在正确坐标, 本函数平时只
+    // `run_ui` 一次(静态首帧快照), Area 首帧没有记忆尺寸会定位到视口外,
+    // 导致截图里什么都看不到(已用 compare.py 产物核验到这一点)。只给
+    // 这一个场景单独补一次热身帧, 不改变其余场景一贯的单帧快照约定。
+    if matches!(
+        target.component_family,
+        Some(ComponentFamily::JwImportCaptureBarCapturing)
+    ) {
+        let _ = ctx.run_ui(input.clone(), |ui| {
+            paint_component_frame(
+                ui,
+                &scheme2,
+                ui_style,
+                ComponentFamily::JwImportCaptureBarCapturing,
+                w,
+                h,
+            );
+        });
+    }
     let output = ctx.run_ui(input, |ui| match target.family {
         GoldenFamily::Shell | GoldenFamily::Nav => paint_shell_frame(
             ui,
@@ -1406,12 +1427,29 @@ fn paint_component_frame(
             }
             ComponentFamily::JwImportCaptureBarIdle => {
                 let _ = sleepy_app::render::jw_import_capture_bar::paint_jw_import_capture_bar(
-                    ui, scheme, "zh-CN", false, glass,
+                    ui,
+                    scheme,
+                    "zh-CN",
+                    "jw_nav_hint",
+                    glass,
                 );
             }
             ComponentFamily::JwImportCaptureBarCapturing => {
+                // jw-capture-behavior 批: 按钮本身不再因"抓取中"置灰或换
+                // 文案(对齐安卓 :848/:620——与 idle 态绘制结果一致), 这个
+                // 场景改为展示点击后真正的可见差异: 既有提示条通道弹出的
+                // `jw_fetching` 提示, 不是底栏常驻文案。
                 let _ = sleepy_app::render::jw_import_capture_bar::paint_jw_import_capture_bar(
-                    ui, scheme, "zh-CN", true, glass,
+                    ui,
+                    scheme,
+                    "zh-CN",
+                    "jw_nav_hint",
+                    glass,
+                );
+                sleepy_app::render::import::show_import_message(
+                    ui.ctx(),
+                    scheme,
+                    &sleepy_app::render::strings::resolve_string("jw_fetching"),
                 );
             }
         }
