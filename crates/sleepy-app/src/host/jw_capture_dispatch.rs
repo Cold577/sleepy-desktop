@@ -92,6 +92,41 @@ pub fn dispatch_capture(
             None => CaptureDispatch::Frame,
         };
     }
+    // buaa(北航 homeapp 网关): 单类型固定脚本, 其脚本常量不在
+    // script_template_for_route 的表里(该表目前只收 ChaoxingShare/Neu/
+    // Chaoxing/ClassicEams/Wisedu/CfNew 六个路由), 本批(总台账
+    // jw-buaa-eams5)补 buaa 的单独分派, 脚本来自
+    // `parsers::buaa_capture::script_for`, 不改表本身的形状假设。
+    if decision.route == sleepy_jw::jw_capture_router::CaptureRoute::Buaa {
+        return match sleepy_jw::parsers::buaa_capture::script_for(school_type) {
+            Some(js) => CaptureDispatch::Script {
+                js,
+                timeout_ms: decision.timeout_ms,
+            },
+            None => CaptureDispatch::Frame,
+        };
+    }
+    // eams5 / eams5(AHU): 占位符 __EAMS5_PREFIX__ 按 school_url 推断的
+    // 前缀替换(parsers::eams5_capture::script_for), 结果随学校地址变化,
+    // 不是编译期 'static 常量, 与本函数其余分支(脚本本身仍是固定常量)
+    // 不同。CaptureDispatch::Script 的 js 字段类型是 &'static str(本批
+    // 不改这个公开类型, 也不改消费方 host_wiring.rs), 用 Box::leak 把
+    // 现算结果提升到 'static —— 每次用户点"导入此页"只泄漏一份脚本
+    // 字符串(数十 KB 量级), 不是高频热路径, 与改公开类型签名相比是
+    // 本批范围内的最小改动。
+    if decision.route == sleepy_jw::jw_capture_router::CaptureRoute::Eams5
+        || decision.route == sleepy_jw::jw_capture_router::CaptureRoute::Eams5Ahu
+    {
+        let is_ahu = decision.route == sleepy_jw::jw_capture_router::CaptureRoute::Eams5Ahu;
+        return match sleepy_jw::parsers::eams5_capture::script_for(school_type, is_ahu, school_url)
+        {
+            Some(js) => CaptureDispatch::Script {
+                js: Box::leak(js.into_boxed_str()),
+                timeout_ms: decision.timeout_ms,
+            },
+            None => CaptureDispatch::Frame,
+        };
+    }
     match script_template_for_route(decision.route) {
         Some(js) => CaptureDispatch::Script {
             js,
@@ -156,11 +191,73 @@ mod tests {
     #[test]
     fn protocols_without_desktop_script_fall_back_to_frame() {
         for ty in [
-            "fstvc", "sustech", "buaa", "ustc", "fdu", "sues", "nuit", "kust", "yethan", "cqu",
-            "whut", "boya_pp", "qz_app", "bjtu",
+            "fstvc", "sustech", "ustc", "fdu", "sues", "nuit", "kust", "yethan", "cqu", "whut",
+            "boya_pp", "qz_app", "bjtu",
         ] {
             let d = dispatch_capture(Some(ty), "https://x.example", false, "");
             assert_eq!(d, CaptureDispatch::Frame, "type={ty}");
+        }
+    }
+
+    #[test]
+    fn buaa_dispatches_script() {
+        let d = dispatch_capture(Some("buaa"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::buaa_capture::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn eams5_dispatches_prefix_substituted_script() {
+        let d = dispatch_capture(
+            Some("eams5"),
+            "https://portal.example/x",
+            false,
+            "https://jxglstu.hfut.edu.cn/eams5-student",
+        );
+        match d {
+            CaptureDispatch::Script { js, timeout_ms } => {
+                assert_eq!(timeout_ms, sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS);
+                assert!(!js.contains(sleepy_jw::parsers::eams5::EAMS5_PREFIX_PLACEHOLDER));
+                assert_eq!(
+                    js,
+                    sleepy_jw::parsers::eams5_capture::FETCH_JS.replace(
+                        sleepy_jw::parsers::eams5::EAMS5_PREFIX_PLACEHOLDER,
+                        sleepy_jw::parsers::eams5::DEFAULT_PREFIX,
+                    )
+                );
+            }
+            other => panic!("eams5 应走 Script 分支, 实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn eams5_ahu_dispatches_ahu_template_not_plain() {
+        // :798-800 两处 contains(ignoreCase=true) 任一命中 ahu.edu.cn 都
+        // 走 JwAhuCapture.FETCH_JS, 不是常规 EAMS5_FETCH_JS。
+        let d = dispatch_capture(
+            Some("eams5"),
+            "https://jw.ahu.edu.cn/student/for-std/x",
+            false,
+            "",
+        );
+        match d {
+            CaptureDispatch::Script { js, timeout_ms } => {
+                assert_eq!(timeout_ms, sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS);
+                assert_eq!(
+                    js,
+                    sleepy_jw::parsers::eams5_capture::AHU_FETCH_JS.replace(
+                        sleepy_jw::parsers::eams5::EAMS5_PREFIX_PLACEHOLDER,
+                        sleepy_jw::parsers::eams5::STUDENT_PREFIX,
+                    )
+                );
+                assert_ne!(js, sleepy_jw::parsers::eams5_capture::FETCH_JS);
+            }
+            other => panic!("eams5(AHU) 应走 Script 分支, 实际 {other:?}"),
         }
     }
 
