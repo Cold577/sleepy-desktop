@@ -370,8 +370,21 @@ pub fn show_sg_interaction_dialog(
                                 for (index, item) in request.items.iter().enumerate() {
                                     let index = index as i32;
                                     let is_selected = state.selected_index == Some(index);
+                                    // 适配器选择框等多行条目(名称\n网址):
+                                    // 行高按行数增高, 单行条目仍是固定 48dp
+                                    // (对位安卓系统单选列表默认行高, 多行时
+                                    // 该行自然撑高, 此处用字号行高折算)。
+                                    let line_count = item.matches('\n').count() + 1;
+                                    let row_height = if line_count <= 1 {
+                                        SELECTION_ROW_MIN_HEIGHT_DP
+                                    } else {
+                                        (crate::theme::type_scale::line_height(
+                                            TypeToken::BodyMedium,
+                                        ) * line_count as f32)
+                                            .max(SELECTION_ROW_MIN_HEIGHT_DP)
+                                    };
                                     let (row_rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(content_width, SELECTION_ROW_MIN_HEIGHT_DP),
+                                        egui::vec2(content_width, row_height),
                                         egui::Sense::hover(),
                                     );
                                     let mut row_ui = ui.new_child(
@@ -386,12 +399,25 @@ pub fn show_sg_interaction_dialog(
                                         scheme.on_surface_variant
                                     };
                                     paint_radio(&mut row_ui, is_selected, radio_color);
-                                    styled_label(
-                                        &mut row_ui,
-                                        item,
-                                        TypeToken::BodyMedium,
-                                        scheme.on_surface,
-                                    );
+                                    if line_count <= 1 {
+                                        styled_label(
+                                            &mut row_ui,
+                                            item,
+                                            TypeToken::BodyMedium,
+                                            scheme.on_surface,
+                                        );
+                                    } else {
+                                        row_ui.vertical(|ui| {
+                                            for line in item.split('\n') {
+                                                styled_label(
+                                                    ui,
+                                                    line,
+                                                    TypeToken::BodyMedium,
+                                                    scheme.on_surface,
+                                                );
+                                            }
+                                        });
+                                    }
                                     if !state.submitting {
                                         let interact = ui.interact(
                                             row_rect,
@@ -745,6 +771,45 @@ mod tests {
         });
         frame4.textures_delta.clear();
         assert_eq!(action, SgDialogAction::Confirmed(RespondValue::Int(1)));
+    }
+
+    /// jw-sg-asset 第 4 步: 适配器选择框复用本函数, 条目为"名称\n网址"
+    /// 两行文案, 行高应随内容增高(不卡死在单行 48dp), 两行各自仍是
+    /// 独立可读的文本(各自一次 `label_center` 命中)。
+    #[test]
+    fn selection_two_line_items_grow_row_height_beyond_single_line() {
+        let ctx = app_ctx();
+        let scheme = scheme();
+        let mut request = selection_request();
+        request.items = vec![
+            "东北大学金智教育教务适配\nhttp://jwxt.neu.edu.cn/".to_string(),
+            "东北大学研究生金智教育教务适配\nhttps://yjs.neu.edu.cn/".to_string(),
+        ];
+        request.default_selected_index = None;
+        let mut state = SgDialogEditState::initial(&request);
+
+        let mut primed = ctx.run_ui(base_input(), |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        primed.textures_delta.clear();
+        let mut out = ctx.run_ui(base_input(), |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        out.textures_delta.clear();
+
+        // 四行文案各自作为独立 Label 画出, 均应能单独命中。
+        let first_name_y = label_center(&out, "东北大学金智教育教务适配").y;
+        let first_url_y = label_center(&out, "http://jwxt.neu.edu.cn/").y;
+        let second_name_y = label_center(&out, "东北大学研究生金智教育教务适配").y;
+        assert!(
+            first_url_y > first_name_y,
+            "同一候选内, 网址行应排在名称行下方"
+        );
+        assert!(
+            second_name_y - first_name_y >= 47.5,
+            "两行条目的行高应不小于单行最小高度 48dp, 实得 {}",
+            second_name_y - first_name_y
+        );
     }
 
     #[test]

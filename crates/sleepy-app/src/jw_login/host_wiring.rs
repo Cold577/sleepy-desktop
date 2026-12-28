@@ -59,17 +59,17 @@ use crate::jw_login::shell::{
 use crate::render::sg_interaction_dialog::{
     show_sg_interaction_dialog, SgDialogAction, SgDialogEditState,
 };
-use crate::render::strings::resolve_string;
+use crate::render::strings::{resolve_string, resolve_string_locale};
 use crate::screens::import::thu_warning::thu_parser_warning;
 use sleepy_jw::catalog::School;
 use sleepy_jw::parsers::sg_bridge;
-use sleepy_jw::parsers::sg_bridge::interaction::Kind as SgInteractionKind;
+use sleepy_jw::parsers::sg_bridge::interaction::{InteractionRequest, Kind as SgInteractionKind};
 use sleepy_jw::registry::ParserOutput;
 
 /// sg_bridge::manifest 的缓存键(对位安卓 `context.applicationInfo.dataDir
 /// ?: "app"`): 桌面内嵌资源不随用户数据目录变化, 用固定字符串即可, 仅
 /// 影响 `manifest_cache` 的键身份, 不影响内嵌内容本身。
-const SG_ASSET_DATA_DIR: &str = "desktop";
+pub(crate) const SG_ASSET_DATA_DIR: &str = "desktop";
 
 /// 生产时钟: 系统时间毫秒 (测试一律传假时钟, 本函数只服务 `open` 生产路径)。
 pub fn system_now_millis() -> i64 {
@@ -150,6 +150,24 @@ pub struct LoginHost<F: Fn() -> i64 + Clone> {
     /// `set_visible` 调用失败(平台不支持等)时退化为"弹窗可能被网页盖住"
     /// 而非 panic, 本字段记最近一次是否已隐藏, 避免每帧重复调用。
     webview_hidden_for_dialog: bool,
+    /// jw-sg-asset 第 4 步: 当前学校的候选适配器清单(`open`/`new_without_
+    /// window` 时算一次, 内嵌资源编译期固定, 不随帧变化, 候选判断与
+    /// 弹窗渲染都读这份缓存而非每次重新解析 manifest)。
+    sg_adapter_candidates: Vec<sg_bridge::SchoolEntry>,
+    /// 对位 `sgAdapterDialog`(:172): 选择框当前是否应显示。
+    sg_adapter_dialog_open: bool,
+    /// 选择框跨帧编辑态(与 `sg_dialog_state` 分离持有, 两个弹窗互斥
+    /// 显示但键身份与生命周期彼此独立, 不共用一个字段)。
+    sg_adapter_dialog_state: Option<SgDialogEditState>,
+    /// 选择框占用期间的网页隐藏标记, 语义同 `webview_hidden_for_dialog`,
+    /// 两个弹窗各自独立记, 避免一个弹窗的收起误把另一个弹窗期间的隐藏
+    /// 状态提前复位。
+    webview_hidden_for_adapter_dialog: bool,
+    /// 对位 `chooseSgAdapter` 回调里的 `wv.loadUrl(choice.importUrl)`:
+    /// 确认选择后产生的导航请求。测试环境无真实 `WebView` 时只落在这个
+    /// 字段供断言; 生产环境 `open` 之后每帧一并消费并真正调用
+    /// `WebView::load_url`。
+    pending_sg_navigation: Option<String>,
 }
 
 impl<F: Fn() -> i64 + Clone> LoginHost<F> {
@@ -158,6 +176,17 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     pub fn new_without_window(school: School, now: F) -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let (commands_tx, commands_rx) = channel();
+        let sg_adapter_candidates = if school.ty.as_deref() == Some("sg_asset") {
+            let read_asset = |path: &str| {
+                sg_bridge::embedded_assets::read_embedded_asset(path).map(str::to_owned)
+            };
+            sg_bridge::entries(SG_ASSET_DATA_DIR, &school.name, &read_asset)
+        } else {
+            Vec::new()
+        };
+        let decision = sg_bridge::decide_sg_adapter(&sg_adapter_candidates, &school.url);
+        let mut runtime = JwFetchRuntime::new(now.clone(), school);
+        runtime.set_sg_adapter_choice(decision.selected);
         Self {
             events,
             _capture: LoginCaptureState::new(commands_tx.clone()),
@@ -165,7 +194,7 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             commands_rx,
             navigation: Arc::new(Mutex::new(NavigationUrlState::new(""))),
             generation: Arc::new(AtomicU32::new(0)),
-            session: JwFetchSession::new(JwFetchRuntime::new(now.clone(), school)),
+            session: JwFetchSession::new(runtime),
             now,
             frame_host: None,
             frame_generation: 0,
@@ -176,6 +205,11 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             result: LoginHostResult::Pending,
             sg_dialog_state: None,
             webview_hidden_for_dialog: false,
+            sg_adapter_dialog_open: decision.open_dialog,
+            sg_adapter_candidates,
+            sg_adapter_dialog_state: None,
+            webview_hidden_for_adapter_dialog: false,
+            pending_sg_navigation: None,
         }
     }
 
@@ -338,6 +372,110 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             SgDialogAction::None => {}
         }
         self.sg_dialog_state = Some(state);
+    }
+
+    /// jw-sg-asset 第 4 步: 适配器选择框(基线 `showJwSgAdapterChooser` +
+    /// `chooseSgAdapter`/:214-221)。渲染外观直接复用 `show_sg_interaction_
+    /// dialog` 的单选列表分支(`Kind::Selection`, 行高 48dp、整行可点),
+    /// 不另写一套——每个候选拼成"适配器名称\n导入网址"两行塞进一个
+    /// `items` 条目, 对位 `entries.map { "${adapterName}\n${importUrl}" }`
+    /// (:18)。初始不选中任何项(`default_selected_index = None`), 选中
+    /// 前确认键不可点、取消键只关闭不改选择, 两条都由
+    /// `show_sg_interaction_dialog` 既有的 `positive_enabled`/
+    /// `Cancelled` 语义天然覆盖, 本方法不重复判定。
+    ///
+    /// 与 `paint_sg_interaction_dialog` 同样临时隐藏原生 WebView 层
+    /// (各自独立的隐藏标记, 见字段文档), 两弹窗按会话状态互斥, 不会
+    /// 同帧都要求显示。
+    pub fn paint_sg_adapter_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        scheme: &crate::theme::palette::WakeUpColorScheme,
+        locale: &str,
+    ) {
+        if !self.sg_adapter_dialog_open {
+            if self.webview_hidden_for_adapter_dialog {
+                if let Some(webview) = &self.webview {
+                    let _ = webview.set_visible(true);
+                }
+                self.webview_hidden_for_adapter_dialog = false;
+            }
+            self.sg_adapter_dialog_state = None;
+            return;
+        }
+        if !self.webview_hidden_for_adapter_dialog {
+            if let Some(webview) = &self.webview {
+                let _ = webview.set_visible(false);
+            }
+            self.webview_hidden_for_adapter_dialog = true;
+        }
+        let request = InteractionRequest {
+            session_id: String::new(),
+            id: 0,
+            kind: SgInteractionKind::Selection,
+            title: resolve_string_locale("jw_select_academic_adapter", locale),
+            content: String::new(),
+            confirm_text: String::new(),
+            tip: String::new(),
+            default_text: String::new(),
+            items: self
+                .sg_adapter_candidates
+                .iter()
+                .map(|entry| format!("{}\n{}", entry.adapter_name, entry.import_url))
+                .collect(),
+            default_selected_index: None,
+        };
+        let mut state = self
+            .sg_adapter_dialog_state
+            .take()
+            .unwrap_or_else(|| SgDialogEditState::initial(&request));
+        let action = show_sg_interaction_dialog(ctx, scheme, &request, &mut state, locale);
+        match action {
+            SgDialogAction::Confirmed(_) => {
+                if let Some(index) = state.selected_index {
+                    self.confirm_sg_adapter_selection(index);
+                }
+                self.sg_adapter_dialog_open = false;
+                self.sg_adapter_dialog_state = None;
+            }
+            SgDialogAction::Cancelled => {
+                // :19 `setNegativeButton(... , null)`: 只关闭, 不改选择。
+                self.sg_adapter_dialog_open = false;
+                self.sg_adapter_dialog_state = None;
+            }
+            SgDialogAction::None => {
+                self.sg_adapter_dialog_state = Some(state);
+            }
+        }
+    }
+
+    /// 对位 :215-218 `chooseSgAdapter` 回调体, 抽成独立方法供
+    /// `paint_sg_adapter_dialog` 与测试共用(测试不必经真实 egui 绘制/
+    /// 点击就能驱动同一条确认路径, 与文件里其它 sg_asset 测试直接调用
+    /// `SgInteraction` 方法同一写法)。先取消正在进行的抓取会话, 再记下
+    /// 选择, 再让登录视图打开所选项的 importUrl; `index` 越界(理论上
+    /// 不会发生, `can_confirm` 已核验已选中且选项数不变)时静默不做
+    /// 任何事, 不 panic。
+    fn confirm_sg_adapter_selection(&mut self, index: i32) {
+        let Some(entry) = self.sg_adapter_candidates.get(index as usize).cloned() else {
+            return;
+        };
+        self.session.runtime_mut().cancel_capture();
+        self.session
+            .runtime_mut()
+            .set_sg_adapter_choice(Some(entry.clone()));
+        self.navigate_to(&entry.import_url);
+    }
+
+    /// 对位 `wv.loadUrl(...)`: 记一条导航请求供断言/消费, 真实 `WebView`
+    /// 在场时直接调用(桌面同一主线程句柄, 与既有 `set_visible` 用法
+    /// 同口径, 不经命令通道排队)。无窗口的测试环境只落在
+    /// `pending_sg_navigation` 字段。
+    fn navigate_to(&mut self, url: &str) {
+        self.pending_sg_navigation = Some(url.to_string());
+        if let Some(webview) = &self.webview {
+            let _ = webview.load_url(url);
+        }
     }
 
     /// `LoginShellEvent::FrameSnapshot` 消费点 (基线 captureOnce 回调
@@ -559,26 +697,15 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     /// (`sgDocumentUsed`, :662-666)留给第二批, 本批落回既有 Frame 抓取,
     /// 不编造选择、不产生比安卓多的行为。
     fn request_sg_asset_capture(&mut self, capture_id: &str, school: &School) -> wry::Result<()> {
+        let selected = self.session.runtime().sg_adapter_choice().cloned();
+        if selected.is_none() && !self.sg_adapter_candidates.is_empty() {
+            // 基线 :655-658: 候选存在但尚未选定, 点导入重新弹选择框,
+            // 本次不抓取、不编造选择。
+            self.sg_adapter_dialog_open = true;
+            return Ok(());
+        }
         let read_asset =
             |path: &str| sg_bridge::embedded_assets::read_embedded_asset(path).map(str::to_owned);
-        let candidates = sg_bridge::entries(SG_ASSET_DATA_DIR, &school.name, &read_asset);
-        let selected = sg_bridge::restore_choice(&candidates, "").cloned();
-        if selected.is_none() && !candidates.is_empty() {
-            let Some(webview) = &self.webview else {
-                return Ok(());
-            };
-            self.frame_generation = self.frame_generation.wrapping_add(1);
-            let generation = self.frame_generation;
-            self.frame_declared_type = school.ty.clone();
-            let mut frame_host = JwFrameHost::new(self.now.clone(), &self.locale);
-            let script = frame_host.request_capture(school.ty.as_deref(), &school.url);
-            self.frame_host = Some(frame_host);
-            let result = request_frame_capture(webview, &script, generation, self.events.clone());
-            if result.is_err() {
-                self.frame_host = None;
-            }
-            return result;
-        }
         match sg_bridge::bridge_js(
             SG_ASSET_DATA_DIR,
             &school.name,
@@ -802,6 +929,121 @@ mod tests {
             .expect("sg_asset single-candidate path does not touch any real webview");
         assert_eq!(*host.result(), LoginHostResult::Pending);
         assert!(host.session.runtime().sg_session_id().is_some());
+    }
+
+    /// jw-sg-asset 第 4 步: 候选单一时构造即自动选中, 不开选择框
+    /// (对位 :178-179 `restoreChoice` 单候选分支 + :882-884 判定体)。
+    #[test]
+    fn sg_asset_single_candidate_auto_selected_without_dialog() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "三峡大学".to_string();
+        let host = LoginHost::new_without_window(school, || 0);
+        assert!(!host.sg_adapter_dialog_open);
+        assert_eq!(host.sg_adapter_candidates.len(), 1);
+        assert_eq!(
+            host.session
+                .runtime()
+                .sg_adapter_choice()
+                .map(|entry| entry.adapter_id.as_str()),
+            Some("CTGU")
+        );
+    }
+
+    /// jw-sg-asset 第 4 步: 候选多于一个且没有已存偏好时, 构造阶段即
+    /// 判定需要立即弹选择框, 且未产生任何自动选择(对位 :882-884
+    /// `sgAdapters.isNotEmpty() && sgAdapterChoice == null` 判定体,
+    /// `东北大学`/NEU 在内嵌 manifest 里有本科/研究生两个适配器)。
+    #[test]
+    fn sg_asset_multiple_candidates_open_dialog_with_no_initial_choice() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "东北大学".to_string();
+        let host = LoginHost::new_without_window(school, || 0);
+        assert!(host.sg_adapter_dialog_open);
+        assert_eq!(host.sg_adapter_candidates.len(), 2);
+        assert_eq!(host.session.runtime().sg_adapter_choice(), None);
+    }
+
+    /// jw-sg-asset 第 4 步: 点导入时仍未选择, 重新弹出选择框, 本次不
+    /// 抓取(对位 :655-658) —— `sg_session_id` 应保持未置位, 不产生任何
+    /// 待注入脚本。
+    #[test]
+    fn sg_asset_capture_without_choice_reopens_dialog_and_skips_fetch() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "东北大学".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
+        // 先人工关闭构造阶段自动弹出的选择框, 模拟用户已把它划走的场景,
+        // 核验"点导入"本身也会重新弹出, 不依赖构造阶段那一次。
+        host.sg_adapter_dialog_open = false;
+        host.request_capture("cap-1", "zh-CN")
+            .expect("未选择分支不应触碰真实 webview");
+        assert!(
+            host.sg_adapter_dialog_open,
+            "点导入时未选择应重新弹出选择框"
+        );
+        assert_eq!(*host.result(), LoginHostResult::Pending);
+        assert!(
+            host.session.runtime().sg_session_id().is_none(),
+            "未选择分支不应发起任何抓取会话"
+        );
+    }
+
+    /// jw-sg-asset 第 4 步: 确认选择后 —— 取消正在进行的抓取会话、
+    /// 记下选择、产生导航请求(对位 :215-218 `chooseSgAdapter` 回调三步)。
+    #[test]
+    fn confirming_sg_adapter_selection_cancels_records_and_navigates() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "东北大学".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
+        assert!(host.sg_adapter_dialog_open);
+
+        // 模拟一轮已在进行的(非 sg_asset)抓取会话, 核验确认选择时会
+        // 先行取消它(对位 `cancelCapture`), 而不是留着旧会话不管。
+        host.session.runtime_mut().evaluate_fetch_with_timeout(
+            "void 0;",
+            5_000,
+            "stale-cap",
+            false,
+        );
+        assert!(host.session.runtime().budget().capture_id().is_some());
+
+        host.confirm_sg_adapter_selection(1); // 第二项: 研究生适配。
+
+        assert!(
+            host.session.runtime().budget().capture_id().is_none(),
+            "确认选择应先取消正在进行的抓取会话"
+        );
+        let choice = host
+            .session
+            .runtime()
+            .sg_adapter_choice()
+            .expect("确认选择后应记下选中的适配器");
+        assert_eq!(choice.adapter_id, "NEU_2");
+        assert_eq!(
+            host.pending_sg_navigation.as_deref(),
+            Some("https://yjs.neu.edu.cn/"),
+            "确认选择应产生导航请求, 打开所选项的 importUrl"
+        );
+    }
+
+    /// jw-sg-asset 第 4 步: 确认后再次点导入应直接用选中的脚本抓取,
+    /// 不再重新弹框(对位 :655-658 `selected` 非空分支)。
+    #[test]
+    fn sg_asset_capture_after_choice_uses_selected_script() {
+        let mut school = fake_school();
+        school.ty = Some("sg_asset".to_string());
+        school.name = "东北大学".to_string();
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.confirm_sg_adapter_selection(0); // 第一项: 本科适配。
+        host.sg_adapter_dialog_open = false;
+
+        host.request_capture("cap-2", "zh-CN")
+            .expect("已选择分支不应触碰真实 webview");
+        assert!(!host.sg_adapter_dialog_open, "已选择不应再重新弹框");
+        assert_eq!(host.session.runtime().sg_session_id(), Some("cap-2"));
     }
 
     #[test]

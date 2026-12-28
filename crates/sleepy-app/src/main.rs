@@ -3064,6 +3064,13 @@ impl eframe::App for ShellApp {
                 &theme.scheme,
                 &self.repo.prefs().get_language(),
             );
+            // jw-sg-asset 第 4 步: 多候选适配器选择框, 与脚本交互弹窗
+            // 同一拍画(互斥显示, 见 `paint_sg_adapter_dialog` 文档)。
+            host.paint_sg_adapter_dialog(
+                ui.ctx(),
+                &theme.scheme,
+                &self.repo.prefs().get_language(),
+            );
         }
         // 断点 E: pump 之后立刻取走终态结果——与安卓 onHtmlCaptured 协程里
         // parseHtml 成功/失败同一拍进下一 Stage 同序, 不跨帧滞留。
