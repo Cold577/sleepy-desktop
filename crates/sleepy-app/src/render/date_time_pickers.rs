@@ -968,7 +968,7 @@ mod tests {
     fn date_dialog_layout_has_no_overlaps() {
         let ctx = egui::Context::default();
         crate::theme::fonts::install_fonts(&ctx);
-        ctx.style_mut(|style| style.animation_time = 0.0);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
         let scheme = crate::theme::palette::light_scheme();
         let mut state = DatePickerState::new(d(2026, 12, 7));
         // 2026-12-01 偏移 1（周二），第 0 行第 1 列为 1 号，第 1 行第 1 列为 8 号，
