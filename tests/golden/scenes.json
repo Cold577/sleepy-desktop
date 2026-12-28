@@ -286,7 +286,8 @@
         "jw_import_capture_bar_idle",
         "jw_import_capture_bar_capturing",
         "jw_glass_toolbar_collapsed",
-        "jw_glass_toolbar_expanded"
+        "jw_glass_toolbar_expanded",
+        "jw_glass_capture_bar"
       ],
       "width": 480,
       "height": 320,

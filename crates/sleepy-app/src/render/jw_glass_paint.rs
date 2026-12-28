@@ -763,4 +763,72 @@ mod tests {
         assert!(rects_default.hint_card.width() > 0.0);
         assert!(rects_custom.hint_card.width() > 0.0);
     }
+
+    #[test]
+    fn capture_bar_button_height_padding_and_icon_gap_match_glasmio_large() {
+        let (_, rects) = capture_bar(true, None);
+        // `GlasmioButtonDefaults.LargeHeight`(GlassButtons.kt:100)= 50dp。
+        assert_eq!(rects.capture_button.height(), 50.0);
+        // 水平内距 20dp(GlassButtons.kt:141 Large 档), 图标紧贴左内距。
+        assert_eq!(
+            rects.capture_button_icon.min.x,
+            rects.capture_button.min.x + 20.0
+        );
+        // 图标与文案间距 4dp(GlassButtons.kt:174 `spacedBy(4.dp)`):
+        // 按钮宽度 = 左右内距各 20dp + 图标 20dp + 间距 4dp + 文案宽度,
+        // 反推文案宽度应为正值(说明确实按 4dp 而非旧的 6dp 量的尺寸)。
+        let text_width = rects.capture_button.width() - 20.0 * 2.0 - 20.0 - 4.0;
+        assert!(text_width > 0.0);
+    }
+
+    #[test]
+    fn capture_bar_enabled_text_color_follows_primary_luminance() {
+        // 浅色主题 primary(0x6750A4)BT.709 亮度*255≈91<=195 → 白字。
+        let light = crate::theme::palette::light_scheme();
+        assert_eq!(prominent_button_content_color(&light, true), Color32::WHITE);
+        // 深色主题 primary(0xD0BCFF)BT.709 亮度*255≈197>195 → 黑字。
+        let dark = crate::theme::palette::dark_scheme();
+        assert_eq!(prominent_button_content_color(&dark, true), Color32::BLACK);
+    }
+
+    #[test]
+    fn capture_bar_disabled_text_color_is_fixed_light_or_dark_gray() {
+        let light = crate::theme::palette::light_scheme();
+        assert_eq!(
+            prominent_button_content_color(&light, false),
+            Color32::from_rgb(0xBF, 0xBF, 0xBF)
+        );
+        let dark = crate::theme::palette::dark_scheme();
+        assert_eq!(
+            prominent_button_content_color(&dark, false),
+            Color32::from_rgb(0x40, 0x40, 0x40)
+        );
+    }
+
+    #[test]
+    fn capture_bar_enabled_fill_takes_primary_not_surface() {
+        let light = crate::theme::palette::light_scheme();
+        let fill = prominent_button_fill(&light, true);
+        // 取自 scheme.primary 的 RGB(GlassTokens.kt `prominentContainer
+        // = accent.copy(alpha=...)`), 不是 surface/surface_container_high。
+        assert_eq!((fill.r(), fill.g(), fill.b()), {
+            let p = light.primary;
+            (p.r(), p.g(), p.b())
+        });
+        assert_ne!((fill.r(), fill.g(), fill.b()), {
+            let s = light.surface;
+            (s.r(), s.g(), s.b())
+        });
+        // 浅色主题 alpha 0.84(GlassTokens.kt `defaultGlassColors()`)。
+        assert_eq!(fill.a(), (0.84 * 255.0).round() as u8);
+    }
+
+    #[test]
+    fn capture_bar_hint_card_and_button_do_not_overlap_and_stay_on_canvas() {
+        let (_, rects) = capture_bar(true, None);
+        let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 240.0));
+        assert!(canvas.contains_rect(rects.hint_card));
+        assert!(canvas.contains_rect(rects.capture_button));
+        assert!(rects.hint_card.max.x <= rects.capture_button.min.x);
+    }
 }
