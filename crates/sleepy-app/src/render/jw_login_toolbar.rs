@@ -343,6 +343,18 @@ mod tests {
         glass: bool,
     ) -> JwLoginToolbarAction {
         let scheme = scheme();
+        // egui 用上一帧记录的控件位置做命中测试, 首帧画出控件后才知道
+        // 它们的位置, 同一帧内发的指针事件因此点不中任何控件。先用同一
+        // 个 Context 空画两帧(不带指针事件)建立好位置缓存, 再把真正
+        // 带点击事件的输入喂给下一帧, 命中测试才会用到刚画出的正确
+        // 位置。
+        for _ in 0..2 {
+            let mut warm_up = ctx.run_ui(base_input(), |ui| {
+                let _ =
+                    paint_jw_login_toolbar(ui, &scheme, "zh-CN", toolbar_rect(), 1.0, glass, state);
+            });
+            warm_up.textures_delta.clear();
+        }
         let mut action = JwLoginToolbarAction::None;
         let mut out = ctx.run_ui(input, |ui| {
             action =
