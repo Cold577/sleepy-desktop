@@ -3009,6 +3009,25 @@ impl eframe::App for ShellApp {
         if let Some(host) = self.jw_login_host.as_mut() {
             host.pump();
         }
+        // 断点 E: pump 之后立刻取走终态结果——与安卓 onHtmlCaptured 协程里
+        // parseHtml 成功/失败同一拍进下一 Stage 同序, 不跨帧滞留。本批只接
+        // Parsed 分支; FetchError/ParseError/Closed 的反馈与「仍要尝试」
+        // 二次确认不在本批范围(窗口已随 host 整体丢弃关闭)。
+        let jw_login_done = self
+            .jw_login_host
+            .as_ref()
+            .map(|host| {
+                !matches!(
+                    host.result(),
+                    sleepy_app::jw_login::host_wiring::LoginHostResult::Pending
+                )
+            })
+            .unwrap_or(false);
+        if jw_login_done {
+            if let Some(host) = self.jw_login_host.take() {
+                self.consume_jw_login_result(host.into_result());
+            }
+        }
 
         // host-runtime 义务 2: 单实例通道帧 drain — Wake 聚焦主窗,
         // Payload 已进 receiver 槽 → 切 Manage + 打开导入页(基线
@@ -3863,6 +3882,38 @@ impl ShellApp {
         }
     }
 
+    /// 断点 E 终态分发(main.rs 每帧 pump 之后取走调用): 本批只实现 `Parsed`
+    /// 消费, 其余三类结局留给失败/超时/关窗批次。
+    fn consume_jw_login_result(
+        &mut self,
+        result: sleepy_app::jw_login::host_wiring::LoginHostResult,
+    ) {
+        use sleepy_app::jw_login::host_wiring::LoginHostResult;
+        if let LoginHostResult::Parsed(capture) = result {
+            self.ingest_jw_login_parsed(*capture);
+        }
+    }
+
+    /// 断点 E 落地入口消费(对位安卓 `onHtmlCaptured` 解析成功后"不直接落库,
+    /// 进配置确认页" :1212-1215): 关登录窗(随 `host.into_result()` 已经
+    /// 发生) → 退回选校子页 → 切 Manage + 开导入壳(与 `push_import_entry`
+    /// 同一条, `adding_courses=false` 恒新建表) → 复用
+    /// `build_import_preview_from_capture` 产出同一个 `PreviewOutcome`,
+    /// 交给与手动粘贴导入共用的 `dispatch_preview_outcome` 尾段。
+    fn ingest_jw_login_parsed(
+        &mut self,
+        capture: sleepy_app::jw_login::capture_bridge::ParsedCapture,
+    ) {
+        use sleepy_app::screens::import::preview_chain::build_import_preview_from_capture;
+        self.subpages.clear();
+        self.host.session_mut().select(Tab::Manage);
+        self.push_import_entry(false);
+        self.import_school = Some(capture.school.clone());
+        let target = self.import_target_table_id;
+        let outcome = build_import_preview_from_capture(capture);
+        self.dispatch_preview_outcome(outcome, target);
+    }
+
     /// C05a 续批: catalogNotice 弹窗绘制 + 动作消费(「关闭」= 清空通知态,
     /// 不跳转, 对位 :1328 `onDismissRequest`/:1341 非 mayTry 分支)。
     fn paint_jw_catalog_notice(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
@@ -4680,16 +4731,32 @@ impl ShellApp {
         &mut self,
         transport: &dyn sleepy_app::desktop::wakeup_client::WakeUpTransport,
     ) {
-        use sleepy_app::screens::import::entry::PreviewRoute;
-        use sleepy_app::screens::import::preview_chain::{
-            build_import_preview_live, PreviewOutcome,
-        };
+        use sleepy_app::screens::import::preview_chain::build_import_preview_live;
         let target = self.import_target_table_id;
         let Some(state) = self.import_state.as_mut() else {
             return;
         };
         state.set_loading(true);
         let outcome = build_import_preview_live(&self.import_text, target, transport);
+        self.dispatch_preview_outcome(outcome, target);
+        if let Some(state) = self.import_state.as_mut() {
+            state.set_loading(false);
+        }
+    }
+
+    /// u11r 落库尾段单点(断点 E 新增抽出): `PreviewOutcome` → 路由分发/
+    /// 落库, 手动粘贴导入(`run_import_parse`)与教务直连登录
+    /// (`ingest_jw_login_parsed`)共用同一条, 不另写一套。
+    fn dispatch_preview_outcome(
+        &mut self,
+        outcome: sleepy_app::screens::import::preview_chain::PreviewOutcome,
+        target: i64,
+    ) {
+        use sleepy_app::screens::import::entry::PreviewRoute;
+        use sleepy_app::screens::import::preview_chain::PreviewOutcome;
+        let Some(state) = self.import_state.as_mut() else {
+            return;
+        };
         match outcome {
             PreviewOutcome::Parsed(parsed) => {
                 let count = parsed.courses.len();
@@ -4729,9 +4796,6 @@ impl ShellApp {
                 state.report_error(error, &detail);
                 self.import_parsed = None;
             }
-        }
-        if let Some(state) = self.import_state.as_mut() {
-            state.set_loading(false);
         }
     }
 

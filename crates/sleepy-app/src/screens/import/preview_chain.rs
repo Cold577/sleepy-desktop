@@ -12,6 +12,7 @@ use sleepy_core::format::schedule_parser;
 use sleepy_core::wakeup::protocol::{self, Device, V6170};
 
 use crate::desktop::wakeup_client::{fetch_schedule_json_with, WakeUpTransport};
+use crate::jw_login::capture_bridge::ParsedCapture;
 use crate::screens::import::entry::ImportError;
 
 /// ScheduleParser.parse 默认课色(ScheduleParser.kt:100 默认参数逐字)。
@@ -98,4 +99,148 @@ pub fn build_import_preview_live(
         now_ms_wall(),
         transport,
     )
+}
+
+/// 断点 E 落地入口(`JwImportActivity.kt:1118-1212` `onHtmlCaptured` 解析成功
+/// 分支对位, 到“进配置确认页”为止)。`host_wiring::LoginHost` 产出的
+/// `ParsedCapture` 已经是协议解析完成的课程数据, 不重新走文本 →
+/// `schedule_parser::parse` 那条口令/明文判别(那是手动粘贴导入专属入口),
+/// 只做 `JwImportViewModel.toCourseEntities`(:650-681, 已在
+/// `sleepy_jw::draft::to_course_entities` 落地)那一步字段翻译, 再并入同一个
+/// `PreviewOutcome::Parsed` 出口——下游装配
+/// (`sleepy_jw::pipeline::preview::build_import_preview`)/路由
+/// (`screens::import::entry::preview_route`)/落库(`commit_preview`/
+/// `handle_preview_apply`)与手动粘贴导入共用, 不另写一套。
+///
+/// 纯函数, 不碰任何窗口/GUI 状态; 调用方(`main.rs`)恒传 `table_id=0`——
+/// 选校页登录只走新建表(对位安卓 `targetTableId<=0` 分支); `Stage.Preview`
+/// 更新既有表分支是旧版 `start_jw_update`/WebView Activity 入口, 不在本函数
+/// 覆盖范围, 本批不动。
+///
+/// 已知与安卓少的地方(不做比安卓多的行为, 批次说明里记档): `table_name`/
+/// `time_json`/`period_table` 留空——安卓 `ConfigureConfirm` 还会用
+/// `JwSourceTableName`/`JwSourcePeriods`/`JwSourceCalendar` 从原始 HTML 现算
+/// 预填, `ParsedCapture` 没有携带原始 HTML, 本函数留给确认页按既有 ifBlank
+/// 默认值与用户手填兜底。
+pub fn build_import_preview_from_capture(capture: ParsedCapture) -> PreviewOutcome {
+    let courses = match sleepy_jw::draft::to_course_entities(&capture.courses, 0, DEFAULT_COLOR) {
+        Ok(courses) => courses,
+        Err(msg) => {
+            return PreviewOutcome::Rejected {
+                error: ImportError::ImportFailed,
+                detail: msg,
+            }
+        }
+    };
+    let max_week = courses.iter().map(|c| c.end_week).max().unwrap_or(0);
+    let jw_school_source_json =
+        sleepy_jw::draft::JwImportDraftCodec::to_school_source_json(&capture.school);
+    PreviewOutcome::Parsed(ParseResult {
+        table_name: String::new(),
+        start_date: capture.start_date,
+        courses,
+        time_json: String::new(),
+        nodes_per_day: 0,
+        dropped_lines: Vec::new(),
+        warnings: Vec::new(),
+        max_week,
+        group_ids_authoritative: true,
+        period_table: None,
+        import_source_json: String::new(),
+        combo_schedule_json: String::new(),
+        jw_school_source_json,
+    })
+}
+
+#[cfg(test)]
+mod jw_capture_tests {
+    use super::*;
+    use sleepy_core::prefs::store::{AppPrefs, JsonFilePrefs};
+    use sleepy_jw::catalog::School;
+
+    fn test_repo() -> crate::host::repo::Repo<JsonFilePrefs, fn() -> i64> {
+        let conn = sleepy_core::db::open_memory().unwrap();
+        let prefs = AppPrefs::new(JsonFilePrefs::in_memory());
+        crate::host::repo::Repo::new(conn, prefs, (|| 1_700_000_000_000) as fn() -> i64)
+    }
+
+    fn fake_capture() -> ParsedCapture {
+        ParsedCapture {
+            courses: vec![
+                sleepy_jw::course::Course::new("高等数学", "教1-101", "张老师", 1, 1, 2, 1, 16),
+                sleepy_jw::course::Course::new("大学英语", "教2-203", "李老师", 3, 3, 4, 1, 16),
+            ],
+            attempts: Vec::new(),
+            school: School {
+                name: "示例大学".to_string(),
+                ..School::default()
+            },
+            start_date: "2026-09-07".to_string(),
+            snackbars: Vec::new(),
+            protocol_type: "wisedu".to_string(),
+        }
+    }
+
+    #[test]
+    fn build_import_preview_from_capture_translates_courses() {
+        let outcome = build_import_preview_from_capture(fake_capture());
+        let PreviewOutcome::Parsed(parsed) = outcome else {
+            panic!("期望 Parsed, 实得 Rejected");
+        };
+        assert_eq!(parsed.courses.len(), 2);
+        assert_eq!(parsed.courses[0].course_name, "高等数学");
+        assert_eq!(parsed.courses[0].table_id, 0);
+        assert_eq!(parsed.courses[0].color, DEFAULT_COLOR);
+        assert_eq!(parsed.start_date, "2026-09-07");
+        assert_eq!(parsed.max_week, 16);
+        assert!(!parsed.jw_school_source_json.trim().is_empty());
+    }
+
+    #[test]
+    fn build_import_preview_from_capture_rejects_invalid_course() {
+        let mut capture = fake_capture();
+        capture.courses[0].day = 9; // 越界, 对位 toCourseEntities 的 require
+        let outcome = build_import_preview_from_capture(capture);
+        match outcome {
+            PreviewOutcome::Rejected { error, .. } => assert_eq!(error, ImportError::ImportFailed),
+            PreviewOutcome::Parsed(_) => panic!("越界课程应被拒绝"),
+        }
+    }
+
+    /// 本批验收: 从 `ParsedCapture` 假数据一路走到落库后能读回课程
+    /// (断点 E 完整尾段, 复用手动粘贴导入同一条
+    /// `build_import_preview`/`apply_new_table_import` 落库链)。
+    #[test]
+    fn capture_roundtrips_through_commit_into_readable_courses() {
+        let mut repo = test_repo();
+        let outcome = build_import_preview_from_capture(fake_capture());
+        let PreviewOutcome::Parsed(parsed) = outcome else {
+            panic!("期望 Parsed");
+        };
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 9, 1).unwrap();
+        let preview =
+            sleepy_jw::pipeline::preview::build_import_preview(&mut repo, parsed, 0, today)
+                .expect("装配预览不应失败");
+        let table_id = sleepy_jw::pipeline::preview::apply_new_table_import(
+            &mut repo,
+            &preview,
+            sleepy_jw::pipeline::preview::NewTableImportRequest {
+                confirmed_start_date_raw: "2026-09-07".to_string(),
+                confirmed_table_name: "教务直连测试表".to_string(),
+                confirmed_time_json: String::new(),
+                bind_period_table_id: None,
+                confirmed_smart_config_json: String::new(),
+                confirmed_combo_schedule_json: String::new(),
+                from_confirmed_jw_import: true,
+            },
+        )
+        .expect("落库不应失败");
+        let readback =
+            sleepy_jw::pipeline::preview::ScheduleImportStore::get_courses(&mut repo, table_id);
+        assert_eq!(readback.len(), 2);
+        let names: std::collections::HashSet<&str> =
+            readback.iter().map(|c| c.course_name.as_str()).collect();
+        assert!(names.contains("高等数学"));
+        assert!(names.contains("大学英语"));
+    }
 }
