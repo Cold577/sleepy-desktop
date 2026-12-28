@@ -18,6 +18,13 @@
 //! 的已知缺口, 拾光适配器的
 //! 二次选择与刷新提示不在本批), 同样不得编造脚本。以上分支一律按安卓
 //! "该分支不可用"同等地落到既有 Frame 抓取路径, 不产生比安卓多的行为。
+//!
+//! `CaptureRoute::TreewiseJson` 对应安卓 `JwTreewiseJsonCapture`,
+//! 命中 shuwei_new/jmu/nwpu/cumtb/ahnu/hfu 六个类型共用同一模板按
+//! `__TREEWISE_TYPE__` 替换。本批(总台账 jw-shuwei-new)只落地
+//! `shuwei_new` 这一支的替换结果(`parsers::shuwei_new::script_for`),
+//! 其余五校桌面仍无脚本常量, 命中 `TreewiseJson` 但类型不是
+//! `shuwei_new` 时同样落回 Frame, 不编造脚本。
 
 use sleepy_jw::jw_capture_router::CaptureRoute;
 
@@ -57,6 +64,18 @@ pub fn dispatch_capture(
 ) -> CaptureDispatch {
     let decision =
         sleepy_jw::jw_capture_router::route(school_type, current_url, enable_fetch, school_url);
+    // TreewiseJson 覆盖六个类型, 桌面本批只落地 shuwei_new 的脚本常量,
+    // 不走 script_template_for_route 的单类型固定映射(那张表假设路由
+    // 分支与脚本模板一一对应, TreewiseJson 不满足这个假设)。
+    if decision.route == sleepy_jw::jw_capture_router::CaptureRoute::TreewiseJson {
+        return match sleepy_jw::parsers::shuwei_new::script_for(school_type) {
+            Some(js) => CaptureDispatch::Script {
+                js,
+                timeout_ms: decision.timeout_ms,
+            },
+            None => CaptureDispatch::Frame,
+        };
+    }
     match script_template_for_route(decision.route) {
         Some(js) => CaptureDispatch::Script {
             js,
@@ -210,5 +229,28 @@ mod tests {
             dispatch_capture(None, "https://portal.example/login", false, ""),
             CaptureDispatch::Frame,
         );
+    }
+
+    #[test]
+    fn shuwei_new_dispatches_script() {
+        let d = dispatch_capture(Some("shuwei_new"), "https://x.example", false, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::shuwei_new::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn other_treewise_types_without_desktop_script_fall_back_to_frame() {
+        // jmu/nwpu/cumtb/ahnu/hfu 同样命中 jw_capture_router 的
+        // TreewiseJson 路由(router 本身早已覆盖六个类型), 但桌面本批只
+        // 落地 shuwei_new 的脚本常量, 其余五校不得编造脚本。
+        for ty in ["jmu", "nwpu", "cumtb", "ahnu", "hfu"] {
+            let d = dispatch_capture(Some(ty), "https://x.example", false, "");
+            assert_eq!(d, CaptureDispatch::Frame, "type={ty}");
+        }
     }
 }
