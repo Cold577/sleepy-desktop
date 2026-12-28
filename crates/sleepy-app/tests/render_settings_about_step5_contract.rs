@@ -181,7 +181,8 @@ fn author_card_blank_area_not_clickable_but_trailing_icon_is() {
         "clicking author card blank area must no-op"
     );
 
-    let icon_pos = pos2(card.rect.max.x - 10.0, title.center().y);
+    // 按钮占 48dp 紧贴内容区右边缘(内边距 20), 按钮中心 = card.rect.max.x - 20 - 24。
+    let icon_pos = pos2(card.rect.max.x - 44.0, title.center().y);
     let icon_action = click(&ctx, icon_pos);
     assert_eq!(
         icon_action,
@@ -189,8 +190,8 @@ fn author_card_blank_area_not_clickable_but_trailing_icon_is() {
     );
 }
 
-// 作者卡尾部图标按钮触达区扩到 48dp(IconButton 默认最小触达区), 图标视觉仍 20dp。
-// 图标右边缘贴卡片内容区右边缘(内边距 20dp), 图标中心 = card.rect.max.x - 20 - 10。
+// 作者卡尾部按钮占 48dp、紧贴内容区右边缘(内边距 20), 按钮中心 = card.rect.max.x -
+// 20 - 24 = card.rect.max.x - 44。
 #[test]
 fn author_card_trailing_icon_hit_area_is_48dp_centered_on_icon() {
     let ctx = new_ctx();
@@ -200,7 +201,7 @@ fn author_card_trailing_icon_hit_area_is_48dp_centered_on_icon() {
     run(&ctx, base_input());
     let (shapes, _) = run(&ctx, base_input());
     let (title, card) = card_for(&shapes, &scheme, "Lingion");
-    let icon_center = pos2(card.rect.max.x - 30.0, title.center().y);
+    let icon_center = pos2(card.rect.max.x - 44.0, title.center().y);
 
     let inside_action = click(&ctx, pos2(icon_center.x - 20.0, icon_center.y));
     assert_eq!(
@@ -213,5 +214,58 @@ fn author_card_trailing_icon_hit_area_is_48dp_centered_on_icon() {
     assert_eq!(
         outside_action, None,
         "30px left of icon center must fall outside the 48dp hit area"
+    );
+}
+
+// 反馈卡两个尾部按钮各占 48dp、相邻无间距: GitHub 在左, 邮件在右, 分界线 x =
+// card.rect.max.x - 20(内边距) - 48(邮件按钮宽) = card.rect.max.x - 68。
+#[test]
+fn feedback_card_adjacent_buttons_split_at_boundary_with_no_overlap() {
+    let ctx = new_ctx();
+    let scheme = light_scheme();
+    run(&ctx, base_input());
+    run(&ctx, base_input());
+    let (shapes, _) = run(&ctx, base_input());
+    let (title, card) = card_for(&shapes, &scheme, "反馈与建议");
+    let boundary_x = card.rect.max.x - 68.0;
+
+    let github_action = click(&ctx, pos2(boundary_x - 2.0, title.center().y));
+    assert_eq!(
+        github_action,
+        Some(AboutPageAction::Card("about_feedback_github")),
+        "2px left of the boundary must hit only the GitHub button"
+    );
+
+    let email_action = click(&ctx, pos2(boundary_x + 2.0, title.center().y));
+    assert_eq!(
+        email_action,
+        Some(AboutPageAction::Card("about_feedback_email")),
+        "2px right of the boundary must hit only the email button"
+    );
+}
+
+// QQ 卡尾部按钮占 48dp 紧贴内容区右边缘, 主体命中区在按钮左边缘处截止, 两者不重叠。
+#[test]
+fn qq_card_button_and_body_hit_areas_meet_without_overlap() {
+    let ctx = new_ctx();
+    let scheme = light_scheme();
+    run(&ctx, base_input());
+    run(&ctx, base_input());
+    let (shapes, _) = run(&ctx, base_input());
+    let (title, card) = card_for(&shapes, &scheme, "QQ 交流群");
+    let button_left_x = card.rect.max.x - 68.0;
+
+    let button_action = click(&ctx, pos2(button_left_x + 2.0, title.center().y));
+    assert_eq!(
+        button_action,
+        Some(AboutPageAction::Card("about_qq_copy")),
+        "2px right of the button's left edge must hit only the copy button"
+    );
+
+    let body_action = click(&ctx, pos2(button_left_x - 2.0, title.center().y));
+    assert_eq!(
+        body_action,
+        Some(AboutPageAction::Card("about_qq_group")),
+        "2px left of the button's left edge must hit only the card body"
     );
 }

@@ -2037,9 +2037,9 @@ fn paint_icon_slot(ui: &mut egui::Ui, icon: &Icon, size: f32, tint: Color32) -> 
     rect
 }
 
-/// 尾部图标按钮: 视觉图标仍按 `size` 画在布局分配到的位置(不占用额外布局宽度,
-/// 不把图标挤离卡片右边缘), 命中区以图标中心为圆心扩到 `hit` 见方
-/// (IconButton 48dp 最小触达区, 对齐 AboutScreen.kt 三处尾部 IconButton)。
+/// 尾部图标按钮: 直接按 `hit` 见方占位(IconButton 48dp 最小触达区, 对齐
+/// AboutScreen.kt 三处尾部 IconButton 相邻无间距布局), 图标按 `size` 在占位内
+/// 居中画, 整个占位矩形就是点击区, 返回该响应供调用方取矩形或判定点击。
 fn trailing_icon_button(
     ui: &mut egui::Ui,
     id_source: &str,
@@ -2048,9 +2048,9 @@ fn trailing_icon_button(
     hit: f32,
     tint: Color32,
 ) -> egui::Response {
-    let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let (hit_rect, _) = ui.allocate_exact_size(egui::vec2(hit, hit), egui::Sense::hover());
+    let icon_rect = egui::Rect::from_center_size(hit_rect.center(), egui::vec2(size, size));
     paint_icon(ui.painter(), icon, icon_rect, tint);
-    let hit_rect = egui::Rect::from_center_size(icon_rect.center(), egui::vec2(hit, hit));
     let id = ui.make_persistent_id(id_source);
     ui.interact(hit_rect, id, egui::Sense::click())
 }
@@ -2150,10 +2150,11 @@ fn about_feedback_card(
     let mut github_clicked = false;
     let mut email_clicked = false;
     info_card(ui, scheme, style, |ui| {
-        let buttons_w = 2.0 * INFO_CARD_TRAILING_ICON_DP + CONTROL_GAP_DP;
-        let trailing_w = CONTROL_GAP_DP + buttons_w;
+        // 两个尾部按钮各占 48dp、相邻无间距(AboutScreen.kt:462-497 两个 IconButton 直接
+        // 相邻); 文字列与按钮列之间也无额外间距, 故这里只减按钮总宽, 不再加 CONTROL_GAP_DP。
+        let buttons_w = 2.0 * INFO_CARD_TRAILING_HIT_DP;
         let text_w =
-            (ui.available_width() - INFO_CARD_ICON_DP - CONTROL_GAP_DP - trailing_w).max(0.0);
+            (ui.available_width() - INFO_CARD_ICON_DP - CONTROL_GAP_DP - buttons_w).max(0.0);
         let title_token = if style.is_glasmio() {
             TypeToken::LabelLarge
         } else {
@@ -2169,7 +2170,7 @@ fn about_feedback_card(
             text_w,
         );
         let text_h = title.size().y + DESCRIPTION_GAP_DP + detail.size().y;
-        ui.set_min_height(text_h.max(INFO_CARD_ICON_DP));
+        ui.set_min_height(text_h.max(INFO_CARD_TRAILING_HIT_DP));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             paint_icon_slot(
@@ -2189,11 +2190,10 @@ fn about_feedback_card(
                 },
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
+                ui.spacing_mut().item_spacing.x = 0.0;
                 // Row 序 GitHub 在前、邮件在后(:462-497); right_to_left 先放的落最右, 故邮件
-                // 先放, GitHub 后放自然排在邮件左侧, 视觉序与基线一致。两个按钮视觉仍 20dp,
-                // 命中区各自以图标中心为圆心扩到 48dp(IconButton 默认触达区), 不占用额外
-                // 布局宽度, 不挤离右边缘。
+                // 先放, GitHub 后放自然排在邮件左侧, 视觉序与基线一致。两个按钮各占 48dp
+                // 相邻无间距, 不再重叠。
                 let email_resp = trailing_icon_button(
                     ui,
                     "about_feedback_email",
@@ -2250,9 +2250,10 @@ fn about_qq_card(
     let mut copy_rect_capture: Option<egui::Rect> = None;
     let mut copy_clicked = false;
     let rect = info_card(ui, scheme, style, |ui| {
-        let trailing_w = CONTROL_GAP_DP + INFO_CARD_TRAILING_ICON_DP;
+        // 按钮占 48dp, 文字列与按钮列之间无额外间距(同反馈卡)。
         let text_w =
-            (ui.available_width() - INFO_CARD_ICON_DP - CONTROL_GAP_DP - trailing_w).max(0.0);
+            (ui.available_width() - INFO_CARD_ICON_DP - CONTROL_GAP_DP - INFO_CARD_TRAILING_HIT_DP)
+                .max(0.0);
         let title_token = if style.is_glasmio() {
             TypeToken::LabelLarge
         } else {
@@ -2274,7 +2275,7 @@ fn about_qq_card(
             text_w,
         );
         let text_h = title.size().y + DESCRIPTION_GAP_DP + detail.size().y;
-        ui.set_min_height(text_h.max(INFO_CARD_ICON_DP));
+        ui.set_min_height(text_h.max(INFO_CARD_TRAILING_HIT_DP));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             paint_icon_slot(
@@ -2294,27 +2295,13 @@ fn about_qq_card(
                 },
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // 视觉仍 20dp, 命中区以图标中心为圆心扩到 48dp(IconButton 默认触达区),
-                // 不占用额外布局宽度, 不挤离右边缘。
-                let copy_icon_rect = ui.allocate_exact_size(
-                    egui::vec2(INFO_CARD_TRAILING_ICON_DP, INFO_CARD_TRAILING_ICON_DP),
-                    egui::Sense::hover(),
-                );
-                let copy_icon_rect = copy_icon_rect.0;
-                paint_icon(
-                    ui.painter(),
+                let copy_resp = trailing_icon_button(
+                    ui,
+                    "about_qq_copy",
                     &crate::render::icons::CONTENT_COPY_OUTLINED,
-                    copy_icon_rect,
+                    INFO_CARD_TRAILING_ICON_DP,
+                    INFO_CARD_TRAILING_HIT_DP,
                     scheme.primary,
-                );
-                let copy_hit_rect = egui::Rect::from_center_size(
-                    copy_icon_rect.center(),
-                    egui::vec2(INFO_CARD_TRAILING_HIT_DP, INFO_CARD_TRAILING_HIT_DP),
-                );
-                let copy_resp = ui.interact(
-                    copy_hit_rect,
-                    ui.make_persistent_id("about_qq_copy"),
-                    egui::Sense::click(),
                 );
                 copy_resp.widget_info(|| {
                     egui::WidgetInfo::labeled(
@@ -2324,13 +2311,12 @@ fn about_qq_card(
                     )
                 });
                 copy_clicked = copy_resp.clicked();
-                copy_rect_capture = Some(copy_icon_rect);
+                copy_rect_capture = Some(copy_resp.rect);
             });
         });
     });
-    // 主体命中区裁掉尾部按钮那一列, 与更新横幅主体/叉号的裁法同(避免两处可点区重判)。
-    // 这里用图标视觉矩形(非扩大后的命中区)来裁, 保持与此前行为一致, 不把主体命中区
-    // 往左多切 14dp。
+    // 主体命中区裁掉尾部按钮那 48dp 占位, 与更新横幅主体/叉号的裁法同(避免两处可点
+    // 区重判), 这里用按钮的 48dp 占位矩形来裁, 与按钮点击区恰好相接、不重叠。
     let mut body = rect;
     if let Some(copy_rect) = copy_rect_capture {
         body.max.x = copy_rect.min.x;
@@ -2712,16 +2698,14 @@ pub fn show_about_page(
         if card.key == "about_author" {
             // 只有尾部外链图标按钮可点, 前导图标/标题/作者名/卡片空白都不可点
             // (AboutScreen.kt:551-594 只有 IconButton 包住 OpenInNew, 外层 Row
-            // 无 clickable 修饰; 订正前桌面整卡可点)。按钮视觉仍是 20dp 图标,
-            // 命中区用 trailing_icon_button 以图标中心为圆心扩到 48dp, 对齐
-            // IconButton 默认最小触达区, 不占用额外布局宽度, 不挤离右边缘。
+            // 无 clickable 修饰; 订正前桌面整卡可点)。按钮占 48dp, 文字列与按钮列
+            // 之间无额外间距(同反馈卡/QQ 卡)。
             let mut link_clicked = false;
             info_card(ui, scheme, style, |ui| {
                 let text_w = (ui.available_width()
                     - INFO_CARD_ICON_DP
                     - CONTROL_GAP_DP
-                    - CONTROL_GAP_DP
-                    - INFO_CARD_TRAILING_ICON_DP)
+                    - INFO_CARD_TRAILING_HIT_DP)
                     .max(0.0);
                 let title = styled_wrapped_galley(
                     ui,
@@ -2738,7 +2722,7 @@ pub fn show_about_page(
                     text_w,
                 );
                 let text_h = title.size().y + DESCRIPTION_GAP_DP + subtitle.size().y;
-                ui.set_min_height(text_h.max(INFO_CARD_ICON_DP));
+                ui.set_min_height(text_h.max(INFO_CARD_TRAILING_HIT_DP));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     paint_icon_slot(
