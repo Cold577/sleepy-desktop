@@ -841,6 +841,9 @@ struct ShellApp {
     widget_separator: bool,
     widget_vert_punct: bool,
     widget_global_card: GlobalCardState,
+    /// 小组件设置页刷新按钮提示(mine_refresh_widgets_done 对位 WidgetSettingsScreen.kt
+    /// :217-220 snackbar.showSnackbar); 仅刷新按钮点击时置位, 开关改变刷新时不置位。
+    widget_toast: Option<String>,
     appearance_mode: String,
     import_state: Option<ImportEntryState>,
     import_text: String,
@@ -1241,6 +1244,7 @@ impl ShellApp {
             widget_separator: false,
             widget_vert_punct: false,
             widget_global_card: GlobalCardState::default(),
+            widget_toast: None,
             appearance_mode,
             import_state: None,
             import_text: String::new(),
@@ -13764,6 +13768,257 @@ mod host_widget_refresh_wiring {
         assert!(app.schedule_toast.is_some(), "空栈 toast");
         assert_eq!(repo_now, app.repo.refresh_widgets_requests());
         assert_eq!(pipe_now, app.pipeline.refresh_widgets_requests());
+    }
+}
+
+#[cfg(test)]
+mod widget_settings_page_wiring {
+    //! 小组件设置页课表显示入口/刷新按钮/开关刷新接通(WidgetSettingsScreen.kt
+    //! :89-91 items_non_empty、:166-170/:177-181/:203-207 三开关、:185-195
+    //! onOpenScheduleDisplay、:212-231 刷新按钮)。
+
+    use super::*;
+    use sleepy_app::screens::widgets::create::build_create_request;
+
+    fn widget_app() -> ShellApp {
+        let conn = sleepy_core::db::open_memory().unwrap();
+        let prefs = AppPrefs::new(JsonFilePrefs::in_memory());
+        let mut app = ShellApp::with_repo(
+            sleepy_app::host::repo::Repo::new(conn, prefs, || 1_700_000_000_000),
+            None,
+        );
+        app.test_now = Some(
+            chrono::NaiveDate::from_ymd_opt(2026, 9, 21)
+                .unwrap()
+                .and_hms_opt(10, 0, 0)
+                .unwrap(),
+        );
+        app
+    }
+
+    fn place_one_instance(app: &mut ShellApp) {
+        let variant = &sleepy_app::widgets::forms::all_widget_variants()[0];
+        let request = build_create_request(variant, None).unwrap();
+        app.float_widgets.register(request);
+    }
+
+    fn ctx() -> egui::Context {
+        let c = egui::Context::default();
+        install_fonts(&c);
+        c
+    }
+
+    fn paint_widget(c: &egui::Context, app: &mut ShellApp) -> egui::FullOutput {
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(600.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = c.run_ui(input, |ui| {
+            app.paint_mine_route(ui, MineRoute::Widget, &scheme, style);
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    /// 同 ctx 三帧点击(布局帧 → 按下帧 → 抬起帧), 目标 = 指定文案第一处。
+    fn click_text(c: &egui::Context, app: &mut ShellApp, text: &str) {
+        let first = paint_widget(c, app);
+        let pos = first
+            .shapes
+            .iter()
+            .filter_map(|cl| match &cl.shape {
+                egui::Shape::Text(t) if t.galley.job.text == text => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .next()
+            .unwrap_or_else(|| panic!("小组件设置页应渲染文案 {text}"));
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let base = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(600.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let press = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            ..base.clone()
+        };
+        let mut mid = c.run_ui(press, |ui| {
+            app.paint_mine_route(ui, MineRoute::Widget, &scheme, style);
+        });
+        mid.textures_delta.clear();
+        let release = egui::RawInput {
+            events: vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            ..base
+        };
+        let mut out = c.run_ui(release, |ui| {
+            app.paint_mine_route(ui, MineRoute::Widget, &scheme, style);
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn shared_display_click_routes_and_close_returns() {
+        let mut app = widget_app();
+        app.subpages.push(Subpage::Mine(MineRoute::Widget));
+        let c = ctx();
+        let title = resolve_string("settings_widget_shared_display");
+        click_text(&c, &mut app, &title);
+        assert_eq!(
+            app.subpages.last().copied(),
+            Some(Subpage::Mine(MineRoute::ScheduleDisplay)),
+            "点击共享课表显示应路由到 ScheduleDisplay"
+        );
+        app.close_subpage();
+        assert_eq!(
+            app.subpages.last().copied(),
+            Some(Subpage::Mine(MineRoute::Widget)),
+            "返回应回到小组件设置页"
+        );
+    }
+
+    #[test]
+    fn refresh_button_visible_only_with_placed_instances() {
+        let mut app = widget_app();
+        let c = ctx();
+        let refresh_title = resolve_string("mine_refresh_widgets");
+        let empty = paint_widget(&c, &mut app);
+        assert!(
+            !empty.shapes.iter().any(
+                |cl| matches!(&cl.shape, egui::Shape::Text(t) if t.galley.job.text == refresh_title)
+            ),
+            "无实例时不应出现刷新按钮"
+        );
+        place_one_instance(&mut app);
+        let with_item = paint_widget(&c, &mut app);
+        assert!(
+            with_item.shapes.iter().any(
+                |cl| matches!(&cl.shape, egui::Shape::Text(t) if t.galley.job.text == refresh_title)
+            ),
+            "有实例时应出现刷新按钮"
+        );
+    }
+
+    #[test]
+    fn refresh_click_bumps_requests_and_shows_toast() {
+        let mut app = widget_app();
+        place_one_instance(&mut app);
+        let c = ctx();
+        let before = app.repo.refresh_widgets_requests();
+        let refresh_title = resolve_string("mine_refresh_widgets");
+        click_text(&c, &mut app, &refresh_title);
+        assert_eq!(
+            before + 1,
+            app.repo.refresh_widgets_requests(),
+            "点刷新应产出一次刷新请求"
+        );
+        assert_eq!(
+            Some(resolve_string("mine_refresh_widgets_done")),
+            app.widget_toast,
+            "点刷新应显示完成提示"
+        );
+    }
+
+    /// 经典主题开关行文字点击不翻值(既有契约), 要拨开关须点开关轨道本体;
+    /// 轨道几何取 render/settings.rs 的 SWITCH_TRACK_W_DP/H_DP。
+    fn click_first_switch_track(c: &egui::Context, app: &mut ShellApp) {
+        let first = paint_widget(c, app);
+        let pos = first
+            .shapes
+            .iter()
+            .filter_map(|cl| match &cl.shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - sleepy_app::render::settings::SWITCH_TRACK_W_DP).abs()
+                        < 0.6
+                        && (r.rect.height() - sleepy_app::render::settings::SWITCH_TRACK_H_DP)
+                            .abs()
+                            < 0.6 =>
+                {
+                    Some(r.rect.center())
+                }
+                _ => None,
+            })
+            .next()
+            .unwrap_or_else(|| panic!("小组件设置页应渲染至少一个开关轨道"));
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let base = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(600.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let press = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            ..base.clone()
+        };
+        let mut mid = c.run_ui(press, |ui| {
+            app.paint_mine_route(ui, MineRoute::Widget, &scheme, style);
+        });
+        mid.textures_delta.clear();
+        let release = egui::RawInput {
+            events: vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            ..base
+        };
+        let mut out = c.run_ui(release, |ui| {
+            app.paint_mine_route(ui, MineRoute::Widget, &scheme, style);
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn toggle_click_bumps_requests_without_toast() {
+        let mut app = widget_app();
+        let c = ctx();
+        let before = app.repo.refresh_widgets_requests();
+        let before_colorless = app.widget_colorless;
+        click_first_switch_track(&c, &mut app);
+        assert_ne!(
+            before_colorless, app.widget_colorless,
+            "点开关轨道本体应翻转开关值"
+        );
+        assert_eq!(
+            before + 1,
+            app.repo.refresh_widgets_requests(),
+            "拨开关应产出一次刷新请求"
+        );
+        assert_eq!(None, app.widget_toast, "拨开关不应显示提示");
     }
 }
 
