@@ -72,6 +72,7 @@ pub mod sg_bridge;
 pub mod shcc;
 pub mod shtu2024;
 pub mod shuwei;
+pub mod shuwei_new;
 pub mod simc;
 pub mod south_soft;
 pub mod stum;
