@@ -2100,7 +2100,7 @@ fn paint_period_page_frame(
     ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
         ui.set_clip_rect(area);
         let fixture = period_page_fixture();
-        let modal_width = (w - 64.0).min(560.0).max(280.0);
+        let modal_width = (w - 64.0).clamp(280.0, 560.0);
         match route {
             PeriodPageRoute::TablesList => {
                 egui::ScrollArea::vertical().show(ui, |ui| {

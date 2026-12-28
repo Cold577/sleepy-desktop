@@ -38,9 +38,7 @@ use sleepy_app::render::icons::{
 // `render::period_edit`(金像截图批次, 需要纯绘制面脱离 bin-only 的 route_seam
 // 才能从 tests/golden 外部调用), 本文件(ScheduleExportEntry 自己的七项仍留
 // 这里)改成引用那边的单点, 不留重复定义。
-use sleepy_app::render::period_edit::{
-    paint_item_divider, paint_item_row, EntryText, PeriodTableExportEntry,
-};
+use sleepy_app::render::period_edit::{paint_item_row, EntryText, PeriodTableExportEntry};
 use sleepy_app::render::strings::resolve_string;
 use sleepy_app::screens::today::share::{
     share_file_name, share_payload, share_stamp, ShareError, ShareFormat, ShareLinkEncoder,
