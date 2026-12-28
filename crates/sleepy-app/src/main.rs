@@ -8076,9 +8076,9 @@ mod host_backup_wiring {
             out.platform_output.events.iter().any(|e| matches!(
                 e,
                 egui::output::OutputEvent::Clicked(info)
-                    if info.label.as_deref() == Some("隐藏密码")
+                    if info.label.as_deref() == Some("显示密码")
             )),
-            ":268-269 可见态换隐藏态节点名称, events={:?}",
+            ":268-269 点击帧上报的是点击当时(隐藏态)的按钮名称, 状态在点击后才翻转, events={:?}",
             out.platform_output.events
         );
         let out = click_backup_trailing_icon(&c, &mut app, "密码（可选）");
@@ -8087,9 +8087,9 @@ mod host_backup_wiring {
             out.platform_output.events.iter().any(|e| matches!(
                 e,
                 egui::output::OutputEvent::Clicked(info)
-                    if info.label.as_deref() == Some("显示密码")
+                    if info.label.as_deref() == Some("隐藏密码")
             )),
-            "隐藏态再点回显示密码, events={:?}",
+            "点击帧上报的是点击当时(可见态)的按钮名称, 状态在点击后才翻转, events={:?}",
             out.platform_output.events
         );
     }
