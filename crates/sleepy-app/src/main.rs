@@ -5172,6 +5172,8 @@ impl ShellApp {
             confirmed_table_name: self.confirmed_table_name.clone(),
             confirmed_time_json: self.confirmed_time_json.clone(),
             bind_period_table_id: self.confirmed_bind_period_id,
+            from_confirmed_jw_import: self.import_from_jw_activity,
+            confirmed_combo_schedule_json: preview.parse_result.combo_schedule_json.clone(),
             ..sleepy_jw::pipeline::preview::NewTableImportRequest::default()
         };
         match sleepy_jw::pipeline::preview::apply_new_table_import(
@@ -9946,6 +9948,45 @@ mod host_import_preview_wiring {
         assert!(app.import_preview.is_none(), "preview = null");
         assert_eq!(Some("导入成功".to_owned()), app.import_toast);
         assert!(app.subpages.is_empty(), "onImported = navigator.pop");
+    }
+
+    /// JwImportActivity.kt:1044-1056: 教务来源确认后入库
+    /// jw_school_source_verified = true(NewTableImportRequest.
+    /// from_confirmed_jw_import 透传 import_from_jw_activity)。
+    #[test]
+    fn new_table_confirm_from_jw_activity_marks_school_source_verified() {
+        let mut app = import_app();
+        app.push_import_entry(false);
+        app.import_from_jw_activity = true;
+        app.import_text = NEW_TABLE_JSON.to_owned();
+        app.run_import_parse(&NoNet);
+        app.confirmed_start_date = "2026-09-21".to_owned();
+        app.confirmed_table_name = "教务表".to_owned();
+        app.handle_new_table_confirm();
+        assert_eq!(None, app.confirm_error);
+        let tables = app.repo.get_all_tables();
+        assert_eq!(1, tables.len());
+        assert!(tables[0].jw_school_source_verified, "教务确认须标记已验证");
+    }
+
+    /// 文件导入路径(import_from_jw_activity = false 默认): 落库不得标
+    /// jw_school_source_verified。
+    #[test]
+    fn new_table_confirm_from_file_leaves_school_source_unverified() {
+        let mut app = import_app();
+        app.push_import_entry(false);
+        app.import_text = NEW_TABLE_JSON.to_owned();
+        app.run_import_parse(&NoNet);
+        app.confirmed_start_date = "2026-09-21".to_owned();
+        app.confirmed_table_name = "文件表".to_owned();
+        app.handle_new_table_confirm();
+        assert_eq!(None, app.confirm_error);
+        let tables = app.repo.get_all_tables();
+        assert_eq!(1, tables.len());
+        assert!(
+            !tables[0].jw_school_source_verified,
+            "文件导入不得标教务来源已确认"
+        );
     }
 
     #[test]
