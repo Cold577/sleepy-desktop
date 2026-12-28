@@ -1536,7 +1536,7 @@ fn paint_settings_page_frame(
         // 0), 量出的 content_size.y - inner_rect.height() (不小于 0) 存进同一个
         // ctx 的临时数据; 本函数真正返回帧要用的那一遍再从 ctx 读出这个真实
         // 偏移量喂给 vertical_scroll_offset, 全程不出现任何任意大数。
-        let scroll_bottom_offset_id = egui::Id::new("golden_scroll_bottom_offset");
+        let scroll_bottom_offset_id = egui::Id::unique("golden_scroll_bottom_offset");
         let stored_offset = if header_variant == "scroll_bottom" {
             ui.ctx()
                 .data(|d| d.get_temp::<f32>(scroll_bottom_offset_id))

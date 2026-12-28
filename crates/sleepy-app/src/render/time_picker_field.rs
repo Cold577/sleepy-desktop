@@ -59,6 +59,7 @@ pub fn time_field_with_dialog(
 /// - `id`：字段的稳定唯一标识, 与原函数一致语义。
 /// - `open_now`：本帧字段本体是否被点击(调用点自己判定), true 时打开弹窗
 ///   并把当前 `value` 带入表盘编辑态, 其余与原逻辑一致。
+///
 /// 返回 true 表示 `value` 在本帧被写回。
 pub fn time_dialog_for_field(
     ui: &mut Ui,
