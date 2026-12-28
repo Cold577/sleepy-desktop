@@ -285,16 +285,24 @@ fn paint_share_sheet_modal(app: &mut ShellApp, ui: &mut egui::Ui, scheme: &WakeU
             let (file_name, content) =
                 super::export::period_table_export_payload(entry, &table, &stamp);
             if let Some(state) = app.period_edit.as_mut() {
-                // C09g 第 6 步: 先生成 .sleepy 再生成 json 时, 路径框要么
-                // 还是上次自动填的值(整段换成新默认路径), 要么已被手改(保留
-                // 目录只换文件名)——与导出整页共用同一条判断, 不重复一份。
+                // C09g 第 6/7 步: 先生成 .sleepy 再生成 json 时, 路径框要么
+                // 还是上次自动填的值(整段换成新默认路径, 这次的新值记成新的
+                // "自动填"基线), 要么已被手改(保留目录只换文件名, 不能把
+                // 手改的目录也记成"自动", 否则下次换条目又跳回默认目录)
+                // ——与导出整页共用同一条判断, 不重复一份。
+                let was_auto = super::export::pending_path_is_auto(
+                    &state.share_pending_path,
+                    &state.share_pending_path_auto,
+                );
                 let next = super::export::refreshed_pending_path(
                     &state.share_pending_path,
                     &state.share_pending_path_auto,
                     &file_name,
                 );
                 state.share_pending_path = next.clone();
-                state.share_pending_path_auto = next;
+                if was_auto {
+                    state.share_pending_path_auto = next;
+                }
                 state.share_pending = Some(PendingShareExport { file_name, content });
             }
         }

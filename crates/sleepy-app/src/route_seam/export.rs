@@ -870,6 +870,13 @@ fn default_save_path(file_name: &str) -> String {
     dir.join(file_name).display().to_string()
 }
 
+/// 路径框是否仍是"没被手改"的自动填值(含首次为空)——`refreshed_pending_path`
+/// 与调用方是否该把算出的新值记成新的"自动填"基线共用同一条判据。`pub(super)`:
+/// `route_seam::period_edit` 分享面板同一状态复用同一条判断。
+pub(super) fn pending_path_is_auto(current: &str, last_auto: &str) -> bool {
+    current.is_empty() || current == last_auto
+}
+
 /// 换条目后路径框该取的值(C09g 第 6 步, 存错文件名根因修复)——先点第一项
 /// 再点第二项时, 旧实现只在路径框为空才更新, 导致第二项的内容被存进第一项
 /// 的文件名(如 JSON 内容存进了 `.sleepy` 文件): `current` 仍等于上次自动
@@ -881,7 +888,7 @@ pub(super) fn refreshed_pending_path(
     last_auto: &str,
     new_file_name: &str,
 ) -> String {
-    if current.is_empty() || current == last_auto {
+    if pending_path_is_auto(current, last_auto) {
         default_save_path(new_file_name)
     } else {
         let dir = std::path::Path::new(current)
@@ -894,10 +901,18 @@ pub(super) fn refreshed_pending_path(
 
 /// 生成新待导出文件时统一落 `pending`/`pending_path`/`pending_path_auto`
 /// 三槽(本页 4 处生成点共用, 避免各自重复换算路径逻辑)。
+///
+/// `pending_path_auto` 只有这次真走了整段替换(换之前的路径为空或等于
+/// `pending_path_auto`)才跟着更新; 保留目录的那条分支不能把手改的目录也
+/// 记成"自动填", 否则下次换条目会被 `pending_path_is_auto` 误判成没改过,
+/// 又跳回默认目录(C09g 第 7 步, 第 6 步遗留的二次回归)。
 fn set_pending_file(state: &mut ExportPageState, file_name: String, content: String) {
+    let was_auto = pending_path_is_auto(&state.pending_path, &state.pending_path_auto);
     let next = refreshed_pending_path(&state.pending_path, &state.pending_path_auto, &file_name);
     state.pending_path = next.clone();
-    state.pending_path_auto = next;
+    if was_auto {
+        state.pending_path_auto = next;
+    }
     state.pending = Some(PendingExport::File { file_name, content });
 }
 
@@ -1224,21 +1239,65 @@ mod tests {
     }
 
     /// C09g 第 6 步: 用户已手改过路径框(current != last_auto)时, 换条目只
-    /// 换文件名, 目录保留。
+    /// 换文件名, 目录保留。期望值用 `Path::join` 现算, 不写死分隔符——
+    /// Windows 上 `Path::join` 拼反斜杠, 写死 `/` 必然在那条平台上断言失败。
     #[test]
     fn refreshed_pending_path_keeps_directory_when_hand_edited() {
         let last_auto = default_save_path("sleepy_甲作息_20261229_000000.sleepy");
-        let hand_edited = "/custom/export/dir/我的作息.sleepy";
+        let dir = std::path::Path::new("/custom/export/dir");
+        let hand_edited = dir.join("我的作息.sleepy").display().to_string();
 
         let next = refreshed_pending_path(
-            hand_edited,
+            &hand_edited,
             &last_auto,
             "sleepy_甲作息_20261229_000000.json",
         );
 
         assert_eq!(
             next,
-            "/custom/export/dir/sleepy_甲作息_20261229_000000.json"
+            dir.join("sleepy_甲作息_20261229_000000.json")
+                .display()
+                .to_string()
+        );
+    }
+
+    /// C09g 第 7 步: 手改目录后连续换两次条目(先点原生再点 JSON), 两次都
+    /// 保留该目录——回归 `set_pending_file` 曾经把保留目录那条也错记成
+    /// "自动填", 导致第二次换条目又跳回默认 Downloads 目录的问题。
+    #[test]
+    fn set_pending_file_keeps_hand_edited_directory_across_multiple_switches() {
+        let dir = std::path::Path::new("/custom/export/dir");
+        let mut state = ExportPageState {
+            pending_path: dir.join("我的作息.sleepy").display().to_string(),
+            // 与 pending_path 不同即视为"已手改"; 真实流程里 pending_path_auto
+            // 是上一次自动填的默认路径, 这里直接给一个不同的占位值即可。
+            pending_path_auto: default_save_path("其他文件.sleepy"),
+            ..ExportPageState::default()
+        };
+
+        set_pending_file(
+            &mut state,
+            "sleepy_甲作息_20261229_000000.sleepy".to_owned(),
+            "content-a".to_owned(),
+        );
+        assert_eq!(
+            state.pending_path,
+            dir.join("sleepy_甲作息_20261229_000000.sleepy")
+                .display()
+                .to_string()
+        );
+
+        set_pending_file(
+            &mut state,
+            "sleepy_甲作息_20261229_000000.json".to_owned(),
+            "content-b".to_owned(),
+        );
+        assert_eq!(
+            state.pending_path,
+            dir.join("sleepy_甲作息_20261229_000000.json")
+                .display()
+                .to_string(),
+            "第二次换条目也应保留手改目录, 不跳回默认 Downloads"
         );
     }
 
