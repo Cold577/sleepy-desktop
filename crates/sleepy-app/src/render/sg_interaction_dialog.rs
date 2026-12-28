@@ -477,9 +477,18 @@ mod tests {
         let ctx = app_ctx();
         let scheme = scheme();
         let mut state = state;
+        // 与其余点击类用例一致先跑一帧热身(Area 首帧无记忆尺寸, 文案帧
+        // 以第二帧为准), 热身帧的纹理增量在断言前先行清空, 避免中途
+        // panic 时因 unwind 丢弃未清空的 TexturesDelta 触发二次 panic
+        // 升级为 abort, 掩盖断言本身的失败信息。
+        let mut primed = ctx.run_ui(base_input(), |ui| {
+            let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
+        });
+        primed.textures_delta.clear();
         let mut out = ctx.run_ui(base_input(), |ui| {
             let _ = show_sg_interaction_dialog(ui.ctx(), &scheme, &request, &mut state, "zh-CN");
         });
+        out.textures_delta.clear();
         let message_shown = out.shapes.iter().any(|c| {
             matches!(
                 &c.shape,
@@ -487,7 +496,6 @@ mod tests {
             )
         });
         assert!(message_shown, "prompt 应显示 tip 而不是 content");
-        out.textures_delta.clear();
     }
 
     #[test]
