@@ -4387,7 +4387,7 @@ impl ShellApp {
                             self.jw_login_editing_url,
                         );
                     let glass_progress = if settings_style.liquid_glass {
-                        if ui.ctx().style().animation_time == 0.0 {
+                        if ui.style().animation_time == 0.0 {
                             self.jw_glass_toolbar_motion.jump_to(effective_collapsed);
                         } else {
                             let dt = (ui.input(|i| i.stable_dt) as f64).min(0.05);

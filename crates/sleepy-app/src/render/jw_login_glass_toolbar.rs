@@ -57,9 +57,6 @@ use crate::theme::type_scale::{text_format, TypeToken};
 /// `GlassSurface` 同款 `heightIn(min = 40.dp)`)。本批两个胶囊都按固定
 /// 高度绘制(不做随内容增高的动态布局), 40 本身已满足"最小"约束。
 const PILL_MIN_HEIGHT_DP: f32 = 40.0;
-/// 地址胶囊外框最小高度(对位 `JwImportGlassAddressField` 外层
-/// `Box(...).heightIn(min = 44.dp)`, 比胶囊本身高一圈留出触控余量)。
-const ADDRESS_SLOT_MIN_HEIGHT_DP: f32 = 44.0;
 /// 学校名胶囊内边距(对位 `JwImportSchoolNameChip` 经典玻璃分支
 /// `.padding(horizontal = 14.dp, vertical = 9.dp)`)。
 const SCHOOL_PAD_H_DP: f32 = 14.0;
@@ -553,7 +550,7 @@ fn paint_address_pill(
     if outer_rect.width() <= 0.0 {
         return JwLoginToolbarAction::None;
     }
-    let pill_height = ADDRESS_SLOT_MIN_HEIGHT_DP.min(outer_rect.height().max(0.0));
+    let pill_height = PILL_MIN_HEIGHT_DP.min(outer_rect.height().max(0.0));
     let pill_rect = Rect::from_center_size(
         outer_rect.center(),
         Vec2::new(outer_rect.width(), pill_height),
@@ -573,6 +570,29 @@ fn paint_address_pill(
     }
 
     let mut action = JwLoginToolbarAction::None;
+    if !state.editing_url {
+        // 非编辑态: 安卓整个 44 高外框(`outer_rect`, 不是胶囊本身的
+        // 40 高可见范围)都可点, 点击等同于点编辑。固定盐 id, 不随
+        // 每帧内容变化, 与下面只管显示的文字分开登记, 右侧空白(胶囊
+        // 之外、外框之内的那圈)也点得中。
+        let edit_label = resolve_string_locale("jw_edit_url", locale);
+        let sense = if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let tap_response = ui.interact(
+            outer_rect,
+            egui::Id::unique("jw_login_glass_toolbar_address_tap_area"),
+            sense,
+        );
+        tap_response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, edit_label.clone())
+        });
+        if tap_response.clicked() {
+            action = JwLoginToolbarAction::StartEditingUrl;
+        }
+    }
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(content_rect)
@@ -609,10 +629,14 @@ fn paint_address_pill(
             } else {
                 let focus_done_id = egui::Id::unique("jw_login_glass_toolbar_url_focus_once");
                 ui.ctx().data_mut(|d| d.insert_temp(focus_done_id, false));
+                // 非编辑态占位提示(网址为空时)与编辑态的占位提示不是
+                // 同一处: 编辑态草稿为空时用 `on_surface_variant`(弱化
+                // 的占位灰), 非编辑态哪怕网址为空也当成正文显示, 用
+                // `on_surface`。
                 let (display_text, display_color) = if state.current_url.is_empty() {
                     (
                         resolve_string_locale("jw_url_hint", locale),
-                        scheme.on_surface_variant,
+                        scheme.on_surface,
                     )
                 } else {
                     (state.current_url.to_string(), scheme.on_surface)
@@ -623,20 +647,16 @@ fn paint_address_pill(
                     color: display_color.gamma_multiply(alpha),
                     ..Default::default()
                 };
-                let sense = if enabled {
-                    Sense::click()
-                } else {
-                    Sense::hover()
-                };
-                let response = ui.add(
+                // 点击判定已经交给外层整块 `outer_rect` 的
+                // `tap_response`, 这里的文字只管显示, 不再单独感知
+                // 点击(`Sense::hover()` 仅用于悬停态视觉, 不产生独立
+                // 的点击动作)。
+                let _ = ui.add(
                     egui::Label::new(egui::text::LayoutJob::single_section(display_text, format))
                         .truncate()
                         .selectable(false)
-                        .sense(sense),
+                        .sense(Sense::hover()),
                 );
-                if response.clicked() {
-                    action = JwLoginToolbarAction::StartEditingUrl;
-                }
             }
         },
     );
@@ -772,7 +792,7 @@ mod tests {
         assert_eq!(toolbar_height(1.0), 120.0);
     }
 
-    /// 1. 折叠时只有返回键、学校名、展开按钮; 点展开按钮得到
+    /// 折叠时只有返回键、学校名、展开按钮; 点展开按钮得到
     /// `ToggleCollapsed`。校名本身不感知点击(与普通主题一致), 这里只
     /// 核对返回键与展开按钮各自命中对应动作, 且两者点击区不冲突。
     #[test]
@@ -815,7 +835,7 @@ mod tests {
         assert_eq!(mid_click, JwLoginToolbarAction::None);
     }
 
-    /// 2. 展开(稳定态, `progress=1.0`、`effective_collapsed=false`)时
+    /// 展开(稳定态, `progress=1.0`、`effective_collapsed=false`)时
     /// 五个动作按钮逐个点击得到对应动作; `show_adapter` 为假时没有
     /// 切换入口按钮(该位置点不中, 编辑按钮因此没有左移)。稳定态下
     /// 级联位移与缩放都已恒等(`cascade_translation_x(1,..)==0`、
@@ -945,7 +965,39 @@ mod tests {
         assert_eq!(address_click, JwLoginToolbarAction::StartEditingUrl);
     }
 
-    /// 3. 编辑网址时切换UA与刷新仍能点到(与普通主题不同, 普通主题编辑
+    /// 审查修正: 非编辑态时整个地址外框(`outer_rect`, 比胶囊可见高度
+    /// 高一圈留出的触控余量)都要可点, 不是只有文字本身。网址很短时
+    /// 文字只占外框左侧一小段, 点右端大片空白也必须命中, 等同于点
+    /// 编辑。
+    #[test]
+    fn short_url_click_near_right_edge_of_address_pill_starts_editing() {
+        let ctx = app_ctx();
+        let rect = toolbar_rect(600.0);
+        let mut draft = String::new();
+        let mut state = JwLoginToolbarState {
+            school_name: "示例大学",
+            current_url: "a.cn",
+            url_draft: &mut draft,
+            editing_url: false,
+            show_adapter: false,
+            desktop_ua: false,
+        };
+        // 地址外框在 600 宽、无适配器、展开稳定态下是 x:[72,416]、
+        // y:[8,56](与 `EDIT_CENTER_EXPANDED_NO_ADAPTER` 同一套几何
+        // 推导), 点 x=400(贴近外框右边界, 远离 "a.cn" 这种短文字的
+        // 实际绘制范围)应该命中。
+        let near_right_edge_click = run_once(
+            &ctx,
+            rect,
+            1.0,
+            false,
+            click_at(rect, egui::pos2(400.0, 32.0)),
+            &mut state,
+        );
+        assert_eq!(near_right_edge_click, JwLoginToolbarAction::StartEditingUrl);
+    }
+
+    /// 编辑网址时切换UA与刷新仍能点到(与普通主题不同, 普通主题编辑
     /// 态整体隐藏这些次要动作; 玻璃主题展开态下编辑网址不影响动作簇的
     /// 挂载与可点性)。
     #[test]
@@ -992,7 +1044,7 @@ mod tests {
         assert_eq!(refresh_action, JwLoginToolbarAction::Refresh);
     }
 
-    /// 4. 宽 320 时折叠与展开(稳定态)两种状态下, 所有点击区互不重叠、
+    /// 宽 320 时折叠与展开(稳定态)两种状态下, 所有点击区互不重叠、
     /// 且都在 `rect` 之内——用几何公式复算各控件矩形直接断言。
     #[test]
     fn narrow_320_keeps_all_hit_areas_disjoint_and_within_rect() {
