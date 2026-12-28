@@ -265,6 +265,36 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
         self.session.runtime().budget().capture_id().is_some()
     }
 
+    /// jw-capture-behavior 批: 对位 JwWebViewLoginScreen.kt:464-470 第二行
+    /// 导航提示按协议类型选字符串键的纯判定面——按 `school.type`(声明类型,
+    /// 非识别出的协议类型)选, 供调用方(main.rs 唯一生产调用点)取参传给
+    /// 绘制层, 本结构不持有任何字符串资源。
+    pub fn capture_nav_hint_key(&self) -> &'static str {
+        crate::render::jw_import_capture_bar::capture_nav_hint_key(
+            self.session.runtime().school().ty.as_deref(),
+        )
+    }
+
+    /// jw-capture-behavior 批: 对位 JwWebViewLoginScreen.kt:601-620——
+    /// `onCapturePage` 在 `webViewRef == null` 与分享链接(`ChaoxingShare`,
+    /// 该分支在拿到 fetchingMsg snackbar 之前已 return)两种情况下不弹
+    /// "正在抓取"提示, 其余分支点击后一律弹一次。桌面只有已有登录窗才会
+    /// 画出这条底栏(对位 webViewRef != null 的前提已满足), 本方法只复核
+    /// 分享链接这一支, 与真实点击同一路由单源(`jw_capture_router::route`,
+    /// 不重复实现判定)。返回真值时调用方应把这条提示推进桌面已有的提示条
+    /// 通道(`ShellApp::show_import_message`)。
+    pub fn should_announce_fetching(&self) -> bool {
+        let school = self.session.runtime().school();
+        let current_url = self.session.runtime().current_url();
+        let decision = sleepy_jw::jw_capture_router::route(
+            school.ty.as_deref(),
+            current_url,
+            school.enable_fetch,
+            &school.url,
+        );
+        decision.route != sleepy_jw::jw_capture_router::CaptureRoute::ChaoxingShare
+    }
+
     /// 断点 E: 取走终态结果, 宿主随之整体丢弃(登录 `WebView` 随 Drop 关闭,
     /// 对位安卓解析成功/失败/超时后关掉 `JwWebViewLoginScreen`)。调用方应先
     /// 用 `result()` 判定非 `Pending` 再调用本方法, 本方法不做该判定。
@@ -465,6 +495,51 @@ mod tests {
             !host.is_capturing(),
             "桥回传过门后预算应终结, 按钮应恢复可点"
         );
+    }
+
+    /// jw-capture-behavior 批: `capture_nav_hint_key` 三支选择与
+    /// `jw_import_capture_bar::capture_nav_hint_key` 单源, 这里只核验接
+    /// 线正确(读到 `school.ty`), 具体三支判据已在该模块自身测过。
+    #[test]
+    fn capture_nav_hint_key_reads_declared_school_type() {
+        let mut thu_school = fake_school();
+        thu_school.ty = Some("thu".to_string());
+        let thu_host = LoginHost::new_without_window(thu_school, || 0);
+        assert_eq!(thu_host.capture_nav_hint_key(), "jw_nav_hint_thu");
+
+        let mut kingo_school = fake_school();
+        kingo_school.ty = Some("kingo_new".to_string());
+        let kingo_host = LoginHost::new_without_window(kingo_school, || 0);
+        assert_eq!(kingo_host.capture_nav_hint_key(), "jw_nav_hint_kingo_new");
+
+        let other_host = LoginHost::new_without_window(fake_school(), || 0);
+        assert_eq!(other_host.capture_nav_hint_key(), "jw_nav_hint");
+    }
+
+    /// jw-capture-behavior 批: 分享链接分支不应弹"正在抓取"提示
+    /// (对位 :601-620, `ChaoxingShare` 在拿到 fetchingMsg 之前已 return),
+    /// 其余分支应弹。
+    #[test]
+    fn should_announce_fetching_is_false_only_for_chaoxing_share() {
+        let mut share_school = fake_school();
+        share_school.ty = Some("chaoxing_share".to_string());
+        let share_host = LoginHost::new_without_window(share_school, || 0);
+        assert!(!share_host.should_announce_fetching());
+
+        let mut neu_school = fake_school();
+        neu_school.ty = Some("neu".to_string());
+        let neu_host = LoginHost::new_without_window(neu_school, || 0);
+        assert!(neu_host.should_announce_fetching());
+
+        // 按当前地址命中分享链接正则时同样不弹(路由判定不看选校 type)。
+        let mut url_school = fake_school();
+        url_school.ty = Some("neu".to_string());
+        let mut url_host = LoginHost::new_without_window(url_school, || 0);
+        url_host
+            .session
+            .runtime_mut()
+            .set_current_url("https://kb.chaoxing.com/curriculum/share.html?a=1");
+        assert!(!url_host.should_announce_fetching());
     }
 
     #[test]
