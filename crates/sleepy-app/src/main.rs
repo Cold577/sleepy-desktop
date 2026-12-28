@@ -10082,6 +10082,18 @@ mod host_import_preview_wiring {
         app.import_from_jw_activity = true;
         app.import_text = NEW_TABLE_JSON.to_owned();
         app.run_import_parse(&NoNet);
+        let school = app
+            .catalog
+            .iter()
+            .find(|s| s.name == "安徽第二医学院")
+            .expect("目录含 wisedu 校")
+            .clone();
+        app.import_preview
+            .as_mut()
+            .expect("教务解析须已装配预览")
+            .parse_result
+            .jw_school_source_json =
+            sleepy_jw::draft::JwImportDraftCodec::to_school_source_json(&school);
         app.confirmed_start_date = "2026-09-21".to_owned();
         app.confirmed_table_name = "教务表".to_owned();
         app.handle_new_table_confirm();
@@ -10089,6 +10101,37 @@ mod host_import_preview_wiring {
         let tables = app.repo.get_all_tables();
         assert_eq!(1, tables.len());
         assert!(tables[0].jw_school_source_verified, "教务确认须标记已验证");
+    }
+
+    /// ImportSheet.kt:2165 对位: fromConfirmedJwImport 为真但
+    /// jwSchoolSourceJson 为空(ParseResult 默认值, preview.rs:702-703 判定)
+    /// 时不标记已验证, 不满足"来源非空"这一半条件。
+    #[test]
+    fn new_table_confirm_from_jw_activity_with_blank_school_source_leaves_unverified() {
+        let mut app = import_app();
+        app.push_import_entry(false);
+        app.import_from_jw_activity = true;
+        app.import_text = NEW_TABLE_JSON.to_owned();
+        app.run_import_parse(&NoNet);
+        assert!(
+            app.import_preview
+                .as_ref()
+                .unwrap()
+                .parse_result
+                .jw_school_source_json
+                .is_empty(),
+            "文件文本解析出的预览本就无学校来源"
+        );
+        app.confirmed_start_date = "2026-09-21".to_owned();
+        app.confirmed_table_name = "教务表".to_owned();
+        app.handle_new_table_confirm();
+        assert_eq!(None, app.confirm_error);
+        let tables = app.repo.get_all_tables();
+        assert_eq!(1, tables.len());
+        assert!(
+            !tables[0].jw_school_source_verified,
+            "来源为空时即使教务来源标志为真也不得标记已验证"
+        );
     }
 
     /// 文件导入路径(import_from_jw_activity = false 默认): 落库不得标
