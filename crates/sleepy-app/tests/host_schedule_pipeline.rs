@@ -16,6 +16,8 @@
 //!   MineScreen.kt:149-151 课程数 distinctBy 键映射(screens-4 模型消费)。
 
 use chrono::{NaiveDate, NaiveDateTime};
+use sleepy_app::host::holiday_fetch_pipeline::{FetchSpawner, HolidayFetchPipeline};
+use sleepy_app::host::holiday_network::{HolidayHttp, HolidayHttpError};
 use sleepy_app::host::repo::Repo;
 use sleepy_app::host::schedule_pipeline::{
     mine_input_courses, schedule_card_style, SchedulePipeline,
@@ -24,6 +26,44 @@ use sleepy_core::db::open_memory;
 use sleepy_core::model::TimeTable;
 use sleepy_core::prefs::holiday::HolidayTransferEntry;
 use sleepy_core::prefs::store::{AppPrefs, JsonFilePrefs};
+
+/// 批次D: `week_grey_days` 签名新增节假日取数管线参数后, 本文件既有用例
+/// 改用零网络假管线——假 HTTP 层恒失败(不发真实请求), 假执行器同步内联
+/// 调用回调(不新开线程), 保证单测确定性与原断言(灰显只测周末/全关两条
+/// 短路分支, 均在触发网络前返回, 假管线是否失败不影响这两条断言)。
+#[derive(Clone)]
+struct NeverHttp;
+
+impl HolidayHttp for NeverHttp {
+    fn get(&self, _url: &str) -> Result<(u16, String), HolidayHttpError> {
+        Err(HolidayHttpError)
+    }
+}
+
+struct SyncSpawner;
+
+impl FetchSpawner<NeverHttp> for SyncSpawner {
+    fn spawn(
+        &self,
+        http: NeverHttp,
+        year: i32,
+        on_done: Box<
+            dyn FnOnce(
+                    Result<
+                        Vec<sleepy_core::prefs::holiday::HolidayEntry>,
+                        sleepy_app::host::holiday_network::FetchFailed,
+                    >,
+                ) + Send,
+        >,
+    ) {
+        let _ = (http, year);
+        on_done(Err(sleepy_app::host::holiday_network::FetchFailed));
+    }
+}
+
+fn fake_holiday_pipeline() -> HolidayFetchPipeline<NeverHttp, SyncSpawner> {
+    HolidayFetchPipeline::new(NeverHttp, SyncSpawner)
+}
 
 fn repo() -> Repo<JsonFilePrefs, impl Fn() -> i64 + Clone> {
     Repo::new(
@@ -296,7 +336,8 @@ fn week_grey_days_marks_weekend_when_enabled() {
     let mut p = SchedulePipeline::new();
     p.load_tables(&mut r);
     p.load_courses(&mut r, now());
-    let grey = p.week_grey_days(&mut r, 1);
+    let mut hp = fake_holiday_pipeline();
+    let grey = p.week_grey_days(&mut r, &mut hp, 1);
     assert!(grey.contains(&6) && grey.contains(&7), "周六周日灰");
     assert!(!grey.contains(&1));
 }
@@ -311,15 +352,20 @@ fn week_grey_days_empty_when_both_switches_off_or_no_start_date() {
     let mut p = SchedulePipeline::new();
     p.load_tables(&mut r);
     p.load_courses(&mut r, now());
-    assert!(p.week_grey_days(&mut r, 1).is_empty(), "双灰开关全关空集");
+    let mut hp = fake_holiday_pipeline();
+    assert!(
+        p.week_grey_days(&mut r, &mut hp, 1).is_empty(),
+        "双灰开关全关空集"
+    );
     let mut r2 = repo();
     r2.prefs_mut().set_holiday_grey_weekend(true);
     r2.insert_table(table("无日期", "", 20, 100)).unwrap();
     let mut p2 = SchedulePipeline::new();
     p2.load_tables(&mut r2);
     p2.load_courses(&mut r2, now());
+    let mut hp2 = fake_holiday_pipeline();
     assert!(
-        p2.week_grey_days(&mut r2, 1).is_empty(),
+        p2.week_grey_days(&mut r2, &mut hp2, 1).is_empty(),
         "startDate blank 空集"
     );
 }

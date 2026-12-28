@@ -8,30 +8,31 @@
 //! 但分属 G10-060 起的后续条目, 本批不实现, 留白不画(不做比安卓多的
 //! 行为), 待后续批次按台账顺序补齐。
 //!
-//! 真实网络拉取(`HolidayManager.getYearEntries`/`refreshYearEntries`)
-//! 尚无桌面宿主通道(`host/repo.rs`/`host/prefs_bridge.rs` 均无节假日
-//! 覆盖持久化或网络客户端), 故 `DataSourceUiState` 当前只能在
-//! 本地瞬时态间切换(刷新点击 → 一帧 Loading → 回落 Loaded), 不接真实
-//! 请求; 接入时整段替换本文件内的 `holiday_data_state` 即可, 不涉及
-//! `main.rs`。
+//! parity100 批次 D(plan_HOLIDAY_DATA.md): 数据源卡与年份翻页卡改接
+//! `ShellApp::holiday_pipeline`(`host::holiday_fetch_pipeline::
+//! HolidayFetchPipeline`)真实数据——`get_year_entries` 对位
+//! `HolidayManager.getYearEntries`(内存→磁盘→后台网络); 刷新按钮调
+//! `refresh_year_entries` 对位 `refreshYearEntries`; 加载中/失败/已加载
+//! 三态落点见 `screens::mine::settings::holiday::holiday_data_source_ui_state`
+//! (对位 `HolidaySettingsScreen.load`:218-226)。桌面无协程挂起点, 后台
+//! 线程结果经 `drain_results` 逐帧回收(由 `ShellApp::update` 每帧调用
+//! 一次, 本文件不重复调用), 数据可见性因此滞后一帧, 不改变落槽语义
+//! (见 `holiday_fetch_pipeline.rs` 文件头说明)。
 use chrono::Datelike;
 
 use crate::ShellApp;
 use sleepy_app::render::strings::resolve_string_locale;
 use sleepy_app::screens::mine::settings::holiday::active_table_name;
 use sleepy_app::screens::mine::settings::holiday::{
-    data_source_action, data_source_line, year_next_enabled, year_prev_enabled, DataSourceLine,
-    DataSourceUiState, MAX_YEAR, MIN_YEAR, SOURCE_ACTION_TOUCH_TARGET_DP,
+    data_source_action, data_source_line, holiday_data_source_ui_state, year_next_enabled,
+    year_prev_enabled, DataSourceLine, DataSourceUiState, MAX_YEAR, MIN_YEAR,
+    SOURCE_ACTION_TOUCH_TARGET_DP,
 };
 use sleepy_app::screens::mine::settings::layout::{group_corner_dp, SettingsStyle, CARD_GAP_DP};
 use sleepy_app::theme::palette::WakeUpColorScheme;
 
 fn year_id(ui: &egui::Ui) -> egui::Id {
     ui.scope_id().with("holiday_settings_year")
-}
-
-fn loading_id(ui: &egui::Ui) -> egui::Id {
-    ui.scope_id().with("holiday_settings_data_source_loading")
 }
 
 /// 卡片外框 (SettingsLayout.groupShape)。
@@ -150,23 +151,6 @@ fn paint_data_source_card(
     refresh_clicked
 }
 
-/// 数据源瞬时态机(无宿主网络通道前的占位): Loading 恒在下一帧回落 Loaded;
-/// 点刷新重新进入一帧 Loading(:524-555 行为形态, 非真实请求)。
-fn holiday_data_state(ui: &egui::Ui, refresh_requested: bool) -> DataSourceUiState {
-    let id = loading_id(ui);
-    let mut loading = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
-    if refresh_requested {
-        loading = true;
-    }
-    let state = if loading {
-        DataSourceUiState::Loading
-    } else {
-        DataSourceUiState::Loaded
-    };
-    ui.ctx().data_mut(|d| d.insert_temp(id, false));
-    state
-}
-
 /// 调休说明卡 (:352-391): 标题 + 副标题(按是否有活跃课表二选一) + 正文 +
 /// 课表切换下拉(仅 activeTableId!=null && tables.size>1 时出现, :379)。
 fn paint_makeup_info_card(
@@ -243,15 +227,27 @@ pub(crate) fn paint(
         .unwrap_or(default_year)
         .clamp(MIN_YEAR, MAX_YEAR);
 
+    // 批次D: 年份翻页改变 `year` 后, 本函数每帧都会再调一次
+    // `get_year_entries(year)`——命中内存直接回, 否则按需发起一次后台
+    // 取数(对位 Android `LaunchedEffect(year)` 换年触发 `load(year)`,
+    // 桌面无协程挂起点改用"每帧按当前 year 请求, 管线内部去重"等价形状)。
+    let entries = app
+        .holiday_pipeline
+        .get_year_entries(app.repo.prefs_mut(), year);
+    let is_loading = app.holiday_pipeline.is_year_loading(year);
+    let fetch_failed = app.holiday_pipeline.is_year_fetch_failed(year);
+    let state = holiday_data_source_ui_state(is_loading, entries.is_empty(), fetch_failed);
+
     let mut refresh_clicked = false;
     ui.vertical(|ui| {
         paint_year_pager(ui, scheme, settings_style, &string, &mut year);
         ui.add_space(CARD_GAP_DP);
-        let state = holiday_data_state(ui, false);
         refresh_clicked = paint_data_source_card(ui, scheme, settings_style, &string, state);
     });
     if refresh_clicked {
-        ui.ctx().data_mut(|d| d.insert_temp(loading_id(ui), true));
+        // refreshYearEntries(:249-262) 对位: 强制旁路缓存重新拉取。
+        app.holiday_pipeline
+            .refresh_year_entries(app.repo.prefs_mut(), year);
     }
 
     ui.add_space(CARD_GAP_DP);
