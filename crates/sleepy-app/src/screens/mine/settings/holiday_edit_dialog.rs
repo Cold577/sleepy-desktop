@@ -109,11 +109,11 @@ impl Default for DatePopup {
 }
 
 fn buffers_id() -> egui::Id {
-    egui::Id::new("holiday_edit_dialog_buffers")
+    egui::Id::unique("holiday_edit_dialog_buffers")
 }
 
 fn popup_id() -> egui::Id {
-    egui::Id::new("holiday_edit_dialog_date_popup")
+    egui::Id::unique("holiday_edit_dialog_date_popup")
 }
 
 /// 编辑/新增弹窗(:932-1013)。调用方每帧传入当前编辑目标调用本函数;
@@ -141,7 +141,7 @@ pub fn paint_holiday_edit_dialog(
     };
 
     egui::Window::new(string(title_key))
-        .id(egui::Id::new("holiday_edit_dialog_window"))
+        .id(egui::Id::unique("holiday_edit_dialog_window"))
         .resizable(false)
         .collapsible(false)
         .show(ctx, |ui| {
