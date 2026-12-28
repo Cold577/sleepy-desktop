@@ -16,9 +16,9 @@ use sleepy_core::model::Course;
 use sleepy_core::time_table::{time_to_fractional_rows, TimeSlot};
 
 use crate::screens::schedule::conflict::{
-    assign_lanes, cluster_y_offset_dp, conflict_show_badge, fold_eligible, fold_switch_hit_area,
-    hidden_layer_count, layout_for_with_session, member_to_layer_rep, overlay_mark_order,
-    CourseDrawItem, LaidOutCourse,
+    assign_lanes, cluster_form, cluster_y_offset_dp, conflict_show_badge, fold_eligible,
+    fold_switch_hit_area, hidden_layer_count, layout_for_with_session, member_to_layer_rep,
+    overlay_mark_order, CourseDrawItem, LaidOutCourse,
 };
 use crate::screens::schedule::grid::GridGeometry;
 use crate::screens::schedule::ScheduleOverrideSession;
@@ -312,11 +312,6 @@ fn paint_cluster(
     let cluster_top_y =
         ctx.body_y0 + ctx.geometry.y_of_rows(min_start_row, ctx.row_h, meal) - y_offset;
 
-    let top_inset = if cfg.style == "rail" {
-        cfg.rail_inset
-    } else {
-        cfg.stack_inset
-    };
     let outer = 2.0 * ctx.env.scale;
 
     // memberToLayerRep(卡 :664): 两层簇点击置顶的目标 id 直带进命中矩形,
@@ -383,15 +378,38 @@ fn paint_cluster(
         return lane_hits;
     }
 
+    // clusterForm(卡 :208-217): hidden variant 优先; 其余按样式+fold_eligible
+    // 判定; 本簇单一形态真源, 下文一律查 form, 不再直接看 cfg.style。
+    let first_hidden_variant = laid.iter().find(|l| l.hidden).map(|l| l.variant);
+    let fold_eligible_now = fold_eligible(laid, &cluster_courses);
+    let form = cluster_form(&cfg.style, first_hidden_variant, fold_eligible_now);
+    let top_inset = if form == ConflictVariant::Rail {
+        cfg.rail_inset
+    } else {
+        cfg.stack_inset
+    };
+
     let draw_items = overlay_mark_order(laid);
     let mut hits = Vec::new();
 
-    // 第 2 轮(折角裁角+拼条多折角): fold_on 只判一次(链组首层 >=2 或
-    // drawList 非空); has_chain_front 判拼条态(基线 chain_front 字段,
-    // screens::schedule::conflict::LaidOutCourse 单一真源) — 拼条态下
-    // 每个可见拼条成员各带一次折角, 否则仅顶卡一次(卡 :900-926)。
-    let fold_on = cfg.style == "fold" && fold_eligible(laid, &cluster_courses);
-    let has_chain_front = laid.iter().any(|l| l.chain_front && !l.hidden);
+    // 顶课代表 id(义务 13: Mark/Badge 命中共用同一份选课弹窗数据)。
+    let top_rep_id = laid
+        .iter()
+        .find(|l| l.z_rank == 0)
+        .map(|l| layer_rep_id_of(l.course.id))
+        .unwrap_or(0);
+    let make_badge_data = || ConflictBadgeData {
+        cluster_key: key.to_string(),
+        courses: cluster_courses.clone(),
+        layer_rep_of: layer_rep_of.clone(),
+        top_rep_id,
+        layer_count,
+    };
+
+    // 第 2 轮(折角裁角+拼条多折角): fold_on 已由 form 一次性判定(等价于
+    // 「样式 fold 且 fold_eligible」), 拼条态与否都用 is_front 统一判断
+    // 哪张卡带折角(卡 :900-926)。
+    let fold_on = form == ConflictVariant::Fold;
     let mut fold_targets: Vec<(Rect, Course)> = Vec::new();
 
     // foldSwitchHitArea 锚点(卡 :839 cardYOf(topCourse)): fold 命中区贴顶卡
@@ -410,12 +428,12 @@ fn paint_cluster(
         match item {
             CourseDrawItem::Card(l) => {
                 let (start_row, own_rows, _) = geom_of(l.course.id);
-                let is_top = l.z_rank == 0;
+                let is_front = l.chain_front || l.z_rank == 0;
                 let frac = conflict_card_rect_frac(
                     start_row,
                     own_rows,
-                    is_top,
-                    l.variant,
+                    is_front,
+                    form,
                     ctx.col_w,
                     ctx.row_h,
                     ctx.gap_h,
@@ -437,15 +455,9 @@ fn paint_cluster(
                 // fold 端态沉底(hidden=true)不渲染真卡(卡 :763-764「裸真卡尾巴
                 // 就是用户报的重叠错位」) — 视觉收敛为下方虚线轮廓, 命中区不变
                 // (仍是 Card 命中, 切换/浮起语义与可见后层卡一致)。
-                // 折角目标: 拼条态下每个可见拼条成员都算, 否则只顶卡算。
-                let is_fold_target = fold_on
-                    && !l.hidden
-                    && if has_chain_front {
-                        l.chain_front
-                    } else {
-                        is_top
-                    };
-                if cfg.style == "fold" && l.hidden {
+                // 折角目标: 顶卡或拼条前卡(is_front)都算, 且该课本身未被盖。
+                let is_fold_target = fold_on && !l.hidden && is_front;
+                if form == ConflictVariant::Fold && l.hidden {
                     paint_dash_outline(ctx, card_rect, color_of(&l.course));
                 } else {
                     let fold_cut = if is_fold_target {
@@ -462,7 +474,7 @@ fn paint_cluster(
                     cluster_key: key.to_string(),
                     course_id: l.course.id,
                     course: l.course.clone(),
-                    kind: if is_top {
+                    kind: if is_front {
                         ConflictHitKind::FrontCard
                     } else {
                         ConflictHitKind::BackCard
@@ -499,10 +511,17 @@ fn paint_cluster(
                         ))
                     }
                 } else {
+                    // RAIL 标记命中矩形复用 STACK 公式(卡 noRippleCombinedClickable
+                    // 同口径: RAIL 没有独立的命中几何, 与 STACK 共用)。
+                    let mark_variant = if *variant == ConflictVariant::Rail {
+                        ConflictVariant::Stack
+                    } else {
+                        *variant
+                    };
                     let mark_frac = conflict_mark_rect_frac(
                         start_row,
                         own_rows,
-                        *variant,
+                        mark_variant,
                         ctx.col_w,
                         ctx.row_h,
                         ctx.gap_h,
@@ -526,10 +545,9 @@ fn paint_cluster(
                 let Some(mark_rect) = mark_rect else {
                     continue;
                 };
-                // fold 样式下隐藏的卡不画(折角翻片视觉留第 3 步), 但命中区本步保留。
-                if *variant != ConflictVariant::Fold {
-                    paint_hidden_mark(ctx, mark_rect, color_of(&l.course));
-                }
+                // 隐藏层标记(卡 :827-957 STACK/RAIL noRippleCombinedClickable):
+                // 只是一块透明点击区, 不画任何东西; FOLD 走上面的 foldSwitchHitArea
+                // 锚点, 同样不画。
                 hits.push(ConflictHit {
                     cluster_key: key.to_string(),
                     course_id: *hidden_course_id,
@@ -539,18 +557,61 @@ fn paint_cluster(
                     layer_count,
                     layer_index: layer_index_of_id(*hidden_course_id),
                     layer_rep_id: layer_rep_id_of(*hidden_course_id),
-                    badge: None,
+                    badge: Some(make_badge_data()),
                 });
             }
         }
     }
 
     // ---- FOLD 翻面折角(卡 :900-926): 右上角裁掉一角, 颜色=课色压暗
-    // 0.28; fold_eligible 判是否可折(链组首层 >=2 或 drawList 非空)。
-    // 拼条态(has_chain_front)每个可见拼条成员各画一次(各取自身课色),
-    // 非拼条态仅顶卡一次(fold_targets 此时恰好只含顶卡, 同一份收集口径)。
+    // 0.28; fold_targets 由上面的 is_front 判据收集, 拼条态下每个可见
+    // 拼条前卡各画一次(各取自身课色), 非拼条态仅顶卡一次。
     for (rect, course) in &fold_targets {
         paint_fold_flap(ctx, *rect, color_of(course), cfg.fold_size);
+    }
+
+    // ---- 折角命中区补登(ConflictCard.kt :827-840 foldSwitchHitArea 在
+    // 「簇里没有隐藏课」情形下的另一路径): 这种簇里 CourseDrawItem 不产出
+    // Mark 项(没有被完全盖住的课), 但折角仍要能点开选课弹窗 — 每张带折角
+    // 的卡右上角单独补一个 Mark 命中, 大小按卡自身尺寸走 fold_switch_hit_area,
+    // layer_rep_id/course 取第二图层(chain_groups 下标 1)的代表课(与轮换
+    // 入口同语义)。有隐藏课时上面的 Mark 分支已经登记过命中, 这里不重复加。
+    let no_hidden = laid.iter().all(|l| !l.hidden);
+    if form == ConflictVariant::Fold && no_hidden && layer_count >= 2 {
+        if let Some(rep_id) = layers
+            .get(1)
+            .and_then(|g| g.first())
+            .map(|c| layer_rep_id_of(c.id))
+        {
+            if let Some(rep_course) = cluster_courses.iter().find(|c| c.id == rep_id) {
+                for (rect, _course) in &fold_targets {
+                    let (hit_w, hit_h) = fold_switch_hit_area(
+                        ConflictVariant::Fold,
+                        rect.width(),
+                        rect.height(),
+                        cfg.fold_size,
+                    );
+                    if hit_w <= 0.0 || hit_h <= 0.0 {
+                        continue;
+                    }
+                    let x0 = rect.right() - hit_w;
+                    let y0 = rect.top();
+                    let mark_rect =
+                        Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x0 + hit_w, y0 + hit_h));
+                    hits.push(ConflictHit {
+                        cluster_key: key.to_string(),
+                        course_id: rep_course.id,
+                        course: rep_course.clone(),
+                        kind: ConflictHitKind::Mark,
+                        rect: mark_rect,
+                        layer_count,
+                        layer_index: layer_index_of_id(rep_course.id),
+                        layer_rep_id: rep_id,
+                        badge: Some(make_badge_data()),
+                    });
+                }
+            }
+        }
     }
 
     // ---- N 徽标(卡 :981-1010): 层数>=3 且存在被盖层才显示, 命中优先于
@@ -559,10 +620,14 @@ fn paint_cluster(
     if conflict_show_badge(layer_count, hidden_count) {
         if let Some(top) = laid.iter().find(|l| l.z_rank == 0) {
             let n = hidden_layer_count(layer_count);
-            let badge_rect =
-                compute_badge_rect(ctx, cluster_top_y, cfg.style == "fold", cfg.fold_size, n);
+            let badge_rect = compute_badge_rect(
+                ctx,
+                cluster_top_y,
+                form == ConflictVariant::Fold,
+                cfg.fold_size,
+                n,
+            );
             paint_badge(ctx, badge_rect, n);
-            let top_rep_id = layer_rep_id_of(top.course.id);
             hits.push(ConflictHit {
                 cluster_key: key.to_string(),
                 course_id: top.course.id,
@@ -572,13 +637,7 @@ fn paint_cluster(
                 layer_count,
                 layer_index: layer_index_of_id(top.course.id),
                 layer_rep_id: top_rep_id,
-                badge: Some(ConflictBadgeData {
-                    cluster_key: key.to_string(),
-                    courses: cluster_courses.clone(),
-                    layer_rep_of: layer_rep_of.clone(),
-                    top_rep_id,
-                    layer_count,
-                }),
+                badge: Some(make_badge_data()),
             });
         }
     }
@@ -632,27 +691,6 @@ fn paint_conflict_card(
             );
         }
     }
-}
-
-/// 隐藏层边条标记(STACK/RAIL 露出的边条, ConflictCard.kt:957 同色口径:
-/// 课色填充 + conflictBorderColor 描边)。FOLD/NONE 在本步上游已被
-/// conflict_mark_rect_frac 过滤为零矩形, 不会到这里(第 1 步不画折角)。
-fn paint_hidden_mark(ctx: &ConflictColumnCtx, rect: Rect, base_argb: u32) {
-    if rect.width() <= 0.0 || rect.height() <= 0.0 {
-        return;
-    }
-    let base = argb_to_color32(base_argb);
-    let corner =
-        crate::screens::schedule::grid::course_card_corner_dp(ctx.env.scale, ctx.env.corner_ratio)
-            * 0.5;
-    ctx.painter.rect_filled(rect, corner, base);
-    let border = conflict_border_color(base);
-    ctx.painter.rect_stroke(
-        rect,
-        corner,
-        Stroke::new(1.0 * ctx.env.scale, border),
-        egui::StrokeKind::Inside,
-    );
 }
 
 /// FOLD 隐藏课虚线轮廓(卡 DashOutline, :1024-1043): 圆角矩形虚线框,

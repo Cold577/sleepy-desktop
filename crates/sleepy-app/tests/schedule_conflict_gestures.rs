@@ -8,6 +8,9 @@ use sleepy_app::render::conflict_paint::{ConflictHitKind, ConflictPaintConfig};
 use sleepy_app::render::pages::{show_schedule_page_dated, ScheduleCardStyle, SchedulePageEnv};
 use sleepy_app::screens::schedule::conflict::{default_layer_id_order, layout_for_with_session};
 use sleepy_app::screens::schedule::ScheduleOverrideSession;
+use sleepy_app::screens::schedule::{
+    ConflictMarkPressTracker, ConflictPressOutcome, ConflictTapTarget,
+};
 use sleepy_app::theme::fonts::install_fonts;
 use sleepy_app::theme::palette::light_scheme;
 use sleepy_core::model::Course;
@@ -178,4 +181,76 @@ fn session_reset_restores_default_top() {
         Some(7),
         "重置会话后应恢复持久化默认置顶"
     );
+}
+
+/// 下两条测试覆盖 ConflictMarkPressTracker 的轻点/长按判型(main.rs
+/// apply_conflict_mark_outcome 据此分流: Tap 走原切换逻辑, LongPress 现在
+/// 改为先开选课弹窗, 由用户在弹窗里选中具体课次, 都不直接改图层会话态)。
+/// ShellApp 是 main.rs 的私有状态机, 集成测试拿不到, 这里只验证它依赖的
+/// 判型产物与命中数据(Mark 命中现在必须带 badge 才能开弹窗)本身是对的。
+fn mark_target(course_id: i64, layer_count: i32) -> ConflictTapTarget {
+    ConflictTapTarget {
+        cluster_key: "1:1:1".to_string(),
+        course_id,
+        course: course(course_id, 1, 1, 1),
+        layer_count,
+        layer_rep_id: course_id,
+    }
+}
+
+#[test]
+fn long_press_on_mark_yields_long_press_outcome_and_keeps_layer_hit_badged() {
+    // 长按标记(静止按满 400ms): 判型产物应是 LongPress, 不是 Tap — main.rs
+    // 只在 Tap 时调用 apply_conflict_tap 改图层会话态, LongPress 分支现在
+    // 改走选课弹窗, 本身不触碰 schedule_override_session。
+    let courses = vec![course(1, 1, 1, 1), course(2, 1, 1, 1)];
+    let cfg = conflict_cfg(ScheduleOverrideSession::default());
+    let snapshot = paint_and_snapshot(&courses, &cfg);
+    let mark = snapshot
+        .conflict_hits
+        .iter()
+        .find(|h| matches!(h.kind, ConflictHitKind::Mark))
+        .expect("两层簇应有隐藏标记命中");
+    assert!(
+        mark.badge.is_some(),
+        "标记命中要带 badge 数据, 长按才能打开同一份选课弹窗"
+    );
+
+    let mut tracker = ConflictMarkPressTracker::default();
+    let target = mark_target(mark.course_id, mark.layer_count);
+    assert!(tracker
+        .on_sample((0.0, 0.0), 0.0, true, Some(target.clone()))
+        .is_none());
+    let outcome = tracker.on_sample((0.0, 0.0), 450.0, true, None);
+    let (outcome, got_target) = outcome.expect("静止按满 400ms 应产出判型结果");
+    assert_eq!(outcome, ConflictPressOutcome::LongPress, "应判为长按");
+    assert_eq!(got_target, target, "长按目标应是按下时命中的那门课");
+
+    // 选中弹窗里的一门课(badge.courses 覆盖该簇全部课程), 只是数据校验:
+    // main.rs 按选中 id 在这份列表里查课, 不走轮换/置顶那条会话态通道。
+    let badge = mark.badge.as_ref().unwrap();
+    assert!(
+        badge.courses.iter().any(|c| c.id == mark.course_id),
+        "弹窗列表应能查到长按命中的那门课"
+    );
+}
+
+#[test]
+fn quick_tap_on_mark_yields_tap_outcome_not_long_press() {
+    // 轻点标记(早松): 判型产物仍是 Tap, main.rs 走原 switchTap/onPickTop
+    // 逻辑切换图层, 不弹窗 — 本提交不改这条路径, 这里确认没有被长按分支
+    // 误吞。
+    let mut tracker = ConflictMarkPressTracker::default();
+    let target = mark_target(2, 2);
+    assert!(tracker
+        .on_sample((0.0, 0.0), 0.0, true, Some(target.clone()))
+        .is_none());
+    let outcome = tracker.on_sample((0.0, 0.0), 120.0, false, None);
+    let (outcome, got_target) = outcome.expect("松开应产出判型结果");
+    assert_eq!(
+        outcome,
+        ConflictPressOutcome::Tap,
+        "早松应判为轻点, 不是长按"
+    );
+    assert_eq!(got_target, target);
 }

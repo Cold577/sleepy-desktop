@@ -3,7 +3,7 @@
 //! ScheduleGridSnapshot::conflict_hits, 不解析 Shape::Rect 填色(叠层卡多了
 //! 1px 描边, 按填色匹配会漏卡)。本步只验证绘制几何, 不接点击。
 
-use egui::{Context, RawInput, Rect};
+use egui::{Context, RawInput, Rect, Shape};
 use sleepy_app::render::conflict_paint::{ConflictHitKind, ConflictPaintConfig};
 use sleepy_app::render::pages::{show_schedule_page_dated, ScheduleCardStyle, SchedulePageEnv};
 use sleepy_app::screens::schedule::ScheduleOverrideSession;
@@ -84,6 +84,58 @@ fn paint_and_snapshot(
 
 fn rects_overlap(a: Rect, b: Rect) -> bool {
     a.intersects(b)
+}
+
+/// 同 paint_and_snapshot, 额外带回全部画出的图元(FullOutput::shapes),
+/// 供「标记区域不画任何东西」一类断言直接查图元几何, 不解析内部函数。
+fn paint_and_snapshot_with_shapes(
+    courses: &[Course],
+    visible_days: &[i32],
+    cfg: &ConflictPaintConfig,
+) -> (sleepy_app::render::pages::ScheduleGridSnapshot, Vec<Shape>) {
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let scheme = light_scheme();
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 1400.0),
+        )),
+        ..Default::default()
+    };
+    let courses = courses.to_vec();
+    let visible_days = visible_days.to_vec();
+    let mut snapshot = None;
+    for _ in 0..2 {
+        let mut warm = ctx.run_ui(RawInput::default(), |_ui| {});
+        warm.textures_delta.clear();
+    }
+    let mut output = ctx.run_ui(input, |ui| {
+        snapshot = show_schedule_page_dated(
+            ui,
+            &scheme,
+            &courses,
+            Some(TJ),
+            &visible_days,
+            &SchedulePageEnv::default(),
+            &ScheduleCardStyle::default(),
+            &[],
+            false,
+            None,
+            Some(cfg),
+            |_| COURSE_ARGB,
+        );
+    });
+    output.textures_delta.clear();
+    (
+        snapshot.expect("第 1 步配置非空时课表页快照必须非空(可见天非空)"),
+        output.shapes.into_iter().map(|c| c.shape).collect(),
+    )
+}
+
+/// 两矩形是否近似相等(角点误差容在 0.5dp 内, 覆盖浮点折算)。
+fn approx_eq_rect(a: Rect, b: Rect, eps: f32) -> bool {
+    (a.min - b.min).length() < eps && (a.max - b.max).length() < eps
 }
 
 #[test]
@@ -292,5 +344,62 @@ fn custom_time_lane_cards_are_equal_width_front_cards_only() {
         "分道模式两张卡宽度应相等, 实得 {} vs {}",
         r0.width(),
         r1.width()
+    );
+}
+
+#[test]
+fn stack_mark_hit_exists_but_draws_no_extra_primitives() {
+    // 隐藏层标记(STACK/RAIL)改为只是一块透明点击区: 命中矩形仍登记,
+    // 但不应有任何图元恰好画在这块矩形上(此前 paint_hidden_mark 会在
+    // 这里补一块课色边条 rect_filled+rect_stroke, 现在应该完全消失)。
+    let courses = vec![course(1, 1, 1, 1), course(2, 1, 1, 1)];
+    let cfg = conflict_cfg("stack", 7.0, 7.0);
+    let (snapshot, shapes) = paint_and_snapshot_with_shapes(&courses, &[1], &cfg);
+    let mark = snapshot
+        .conflict_hits
+        .iter()
+        .find(|h| matches!(h.kind, ConflictHitKind::Mark))
+        .expect("两层簇应有一个隐藏标记命中");
+    assert!(
+        mark.badge.is_some(),
+        "标记命中应带上选课弹窗数据(长按才能打开弹窗)"
+    );
+    let drawn_exactly_at_mark = shapes.iter().any(|s| {
+        let bbox = s.visual_bounding_rect();
+        bbox.width() > 0.0 && bbox.height() > 0.0 && approx_eq_rect(bbox, mark.rect, 0.5)
+    });
+    assert!(
+        !drawn_exactly_at_mark,
+        "STACK 标记区域不应有任何图元恰好落在命中矩形上, 实得 {:?}",
+        mark.rect
+    );
+}
+
+#[test]
+fn rail_hidden_mark_rect_uses_stack_formula() {
+    // RAIL 标记的命中矩形改为复用 STACK 公式计算(不再走 RAIL 自己的公式):
+    // 同一组课分别用 rail/stack 样式跑, 两边隐藏标记的命中矩形应完全相等
+    // (conflict_mark_rect_frac 的 cluster_h/top_inset 两个参数本就未使用,
+    // 两种样式差的只是传入的 variant, 这里验证 variant 已被统一改传 Stack)。
+    let courses = vec![course(1, 1, 1, 1), course(2, 1, 1, 1)];
+    let rail_cfg = conflict_cfg("rail", 7.0, 7.0);
+    let stack_cfg = conflict_cfg("stack", 7.0, 7.0);
+    let rail_snapshot = paint_and_snapshot(&courses, &[1], &rail_cfg);
+    let stack_snapshot = paint_and_snapshot(&courses, &[1], &stack_cfg);
+    let rail_mark = rail_snapshot
+        .conflict_hits
+        .iter()
+        .find(|h| matches!(h.kind, ConflictHitKind::Mark))
+        .expect("rail 两层簇应有隐藏标记");
+    let stack_mark = stack_snapshot
+        .conflict_hits
+        .iter()
+        .find(|h| matches!(h.kind, ConflictHitKind::Mark))
+        .expect("stack 两层簇应有隐藏标记");
+    assert!(
+        approx_eq_rect(rail_mark.rect, stack_mark.rect, 0.01),
+        "rail 标记命中矩形应与 stack 公式算出的矩形相等, 实得 {:?} vs {:?}",
+        rail_mark.rect,
+        stack_mark.rect
     );
 }

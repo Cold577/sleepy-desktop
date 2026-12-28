@@ -1060,6 +1060,11 @@ struct ShellApp {
     /// 第 3 步: 选课弹窗开合态(卡 showPicker, 点徽标开, 点遮罩/Esc/选中
     /// 一行关; 纯会话态不落盘, 与 schedule_override_session 同生命周期)。
     conflict_picker: Option<sleepy_app::render::conflict_paint::ConflictBadgeData>,
+    /// 本次选课弹窗是不是「选课次」入口(长按标记/折角/徽标打开): 真则
+    /// 选中一行后走 chooseOccurrence(resolve_long_press_occurrence + 打开
+    /// 单次课编辑), 不切图层; 假(普通点徽标)仍是切换图层那条老路径。
+    /// 弹窗关闭(含取消)时清回假。
+    conflict_picker_for_occurrence: bool,
     /// 胶囊矩形逐帧登记(窗口逻辑坐标; outside_press 消费判定用,
     /// QuickAddCourse.kt:86 capsuleBounds 对位)。
     quick_add_capsule: Option<egui::Rect>,
@@ -1369,6 +1374,7 @@ impl ShellApp {
             conflict_mark_press: Default::default(),
             pending_conflict_tap: None,
             conflict_picker: None,
+            conflict_picker_for_occurrence: false,
             quick_add_capsule: None,
             schedule_session_active: true,
             edit_error: None,
@@ -4304,6 +4310,7 @@ impl ShellApp {
         for (pos, pressed, target, badge) in samples {
             if let Some(badge) = badge {
                 self.conflict_picker = Some(badge);
+                self.conflict_picker_for_occurrence = false;
                 ui.ctx().request_repaint();
                 continue;
             }
@@ -4330,9 +4337,11 @@ impl ShellApp {
         }
     }
 
-    /// 轻点 = switchTap/onPickTop(复用 apply_conflict_tap), 长按 =
-    /// chooseOccurrence(resolve_long_press_occurrence + 打开单次课编辑,
-    /// 与周视图长按入口 route_seam::week 装配同口径)。
+    /// 轻点 = switchTap/onPickTop(复用 apply_conflict_tap), 长按不再直接
+    /// resolve_long_press_occurrence — 改成先开同一个选课弹窗(带
+    /// conflict_picker_for_occurrence=true 标记「这次是选课次」), 用户在
+    /// 弹窗里选中某门课后才走 chooseOccurrence(resolve_long_press_occurrence
+    /// + 打开单次课编辑), 对象是选中那门课, 不切换图层; 取消就什么都不做。
     fn apply_conflict_mark_outcome(
         &mut self,
         outcome: sleepy_app::screens::schedule::ConflictPressOutcome,
@@ -4346,21 +4355,22 @@ impl ShellApp {
                 ui.ctx().request_repaint();
             }
             ConflictPressOutcome::LongPress => {
-                let week = self.schedule_week;
-                let Some(table) = self.pipeline.effective_current_table().cloned() else {
+                // Mark 命中(标记/折角/长按入口)现在都带 badge(与徽标用同
+                // 一份选课弹窗数据), 从当前快照里按簇键+课程号反查出来。
+                let Some(snapshot) = self.schedule_snapshot.clone() else {
                     return;
                 };
-                if let Some(occ) = route_seam::schedule_page::resolve_long_press_occurrence(
-                    self,
-                    week,
-                    &table,
-                    &target.course,
-                ) {
-                    self.occurrence_editor = Some(
-                        sleepy_app::screens::edit::occurrence_editor::OccurrenceEditor::new(
-                            occ, table, false,
-                        ),
-                    );
+                let badge = snapshot.conflict_hits.iter().find(|h| {
+                    matches!(
+                        h.kind,
+                        sleepy_app::render::conflict_paint::ConflictHitKind::Mark
+                    ) && h.cluster_key == target.cluster_key
+                        && h.course_id == target.course_id
+                });
+                if let Some(badge) = badge.and_then(|h| h.badge.clone()) {
+                    self.conflict_picker = Some(badge);
+                    self.conflict_picker_for_occurrence = true;
+                    ui.ctx().request_repaint();
                 }
             }
         }
@@ -4458,8 +4468,11 @@ impl ShellApp {
     }
 
     /// 第 3 步: 冲突徽标选课弹窗(卡 ConflictCoursePickerDialog :1197-1256)。
-    /// 选中: 层数>=3 走轮换(步数=该层在基准序中的位置, 0=还原基准,
-    /// 卡 :1012-1014 同口径), 否则置顶该层代表; 两者都关弹窗。
+    /// 选中: conflict_picker_for_occurrence 为真(长按标记/折角入口, 本次是
+    /// 「选课次」)时走 chooseOccurrence(resolve_long_press_occurrence + 打开
+    /// 单次课编辑), 不切图层; 为假(普通点徽标)时按老逻辑切图层 — 层数>=3
+    /// 走轮换(步数=该层在基准序中的位置, 0=还原基准, 卡 :1012-1014 同口径),
+    /// 否则置顶该层代表。两条路径选中后都关弹窗, 取消也关弹窗但什么都不做。
     fn paint_conflict_picker(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
         let Some(badge) = self.conflict_picker.clone() else {
             return;
@@ -4479,26 +4492,52 @@ impl ShellApp {
             sleepy_app::render::conflict_picker::ConflictPickerAction::None => {}
             sleepy_app::render::conflict_picker::ConflictPickerAction::Dismissed => {
                 self.conflict_picker = None;
+                self.conflict_picker_for_occurrence = false;
             }
             sleepy_app::render::conflict_picker::ConflictPickerAction::Picked(course_id) => {
-                let rep_id = badge
-                    .layer_rep_of
-                    .get(&course_id)
-                    .copied()
-                    .unwrap_or(course_id);
-                if badge.layer_count >= 3 {
-                    let baseline = sleepy_app::screens::schedule::conflict::default_layer_id_order(
-                        &badge.courses,
-                    );
-                    if let Some(target) = baseline.iter().position(|&id| id == rep_id) {
-                        self.schedule_override_session
-                            .on_rotation_step(&badge.cluster_key, target as i32);
+                if self.conflict_picker_for_occurrence {
+                    // 长按标记/折角打开的弹窗: 选中的就是具体课次, 走
+                    // chooseOccurrence, 不碰图层会话态。
+                    let Some(picked) = badge.courses.iter().find(|c| c.id == course_id).cloned()
+                    else {
+                        self.conflict_picker = None;
+                        self.conflict_picker_for_occurrence = false;
+                        return;
+                    };
+                    let week = self.schedule_week;
+                    if let Some(table) = self.pipeline.effective_current_table().cloned() {
+                        if let Some(occ) = route_seam::schedule_page::resolve_long_press_occurrence(
+                            self, week, &table, &picked,
+                        ) {
+                            self.occurrence_editor = Some(
+                                sleepy_app::screens::edit::occurrence_editor::OccurrenceEditor::new(
+                                    occ, table, false,
+                                ),
+                            );
+                        }
                     }
                 } else {
-                    self.schedule_override_session
-                        .set_top_override(&badge.cluster_key, Some(rep_id));
+                    let rep_id = badge
+                        .layer_rep_of
+                        .get(&course_id)
+                        .copied()
+                        .unwrap_or(course_id);
+                    if badge.layer_count >= 3 {
+                        let baseline =
+                            sleepy_app::screens::schedule::conflict::default_layer_id_order(
+                                &badge.courses,
+                            );
+                        if let Some(target) = baseline.iter().position(|&id| id == rep_id) {
+                            self.schedule_override_session
+                                .on_rotation_step(&badge.cluster_key, target as i32);
+                        }
+                    } else {
+                        self.schedule_override_session
+                            .set_top_override(&badge.cluster_key, Some(rep_id));
+                    }
                 }
                 self.conflict_picker = None;
+                self.conflict_picker_for_occurrence = false;
                 ui.ctx().request_repaint();
             }
         }
