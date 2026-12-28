@@ -25,7 +25,10 @@
 
 use egui::Color32;
 
-use crate::render::icons::{material_icons, paint_icon, Icon, KEYBOARD_ARROW_RIGHT_ROUNDED};
+use crate::render::icons::{
+    material_icons, paint_icon, Icon, KEYBOARD_ARROW_RIGHT_ROUNDED, REFRESH_OUTLINED,
+    REFRESH_ROUNDED,
+};
 use crate::screens::mine::model::{MineIcon, MineRoute, MineStat, MineViewModel};
 use crate::screens::mine::settings::layout::{
     disabled_alpha, group_corner_dp, preference_row_height, preference_row_vertical_padding,
@@ -1163,9 +1166,11 @@ fn settings_widget_group_card(
 /// 全局外观折叠卡(WidgetSettingsScreen.kt:156-184 SettingsCard): 标题行整行可点
 /// (复用 GlobalCardState/toggle_global_card), 折叠不画内容、不留命中区。卡形与内
 /// 边距几何复用 render/expandable_card.rs 的 CardStyle 单点(该文件 B03 批已落地
-/// 全部常量但未接页面, 本函数是它的首个接入点); 折叠指示复用 expanded_group_header
-/// 先例(screens/widgets/ui.rs, paint_icon 不支持旋转, 用 EXPAND_MORE_OUTLINED/
-/// KEYBOARD_ARROW_UP_ROUNDED 二态换符号表达 AccordionChevron 旋转 0↔180° 的落点)。
+/// 全部常量但未接页面, 本函数是它的首个接入点); 折叠指示即 AccordionChevron
+/// (WidgetSettingsScreen.kt:405-413): 同一个 EXPAND_MORE_OUTLINED 图标按
+/// ui.ctx().animate_bool 取得的展开进度从 0 旋转到 180°, 取网格旋转画法参考
+/// render/date_time_pickers.rs 的 paint_rotated_icon(该处只有 0/180 两态,
+/// 这里改成按进度连续旋转, 中间角度直接绕图标矩形中心转顶点)。
 fn settings_widget_appearance_card(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -1183,7 +1188,7 @@ fn settings_widget_appearance_card(
         card_content_padding_dp, card_corner_dp, header_horizontal_padding_dp,
         header_min_height_dp, header_vertical_padding_dp, CardStyle,
     };
-    use crate::render::icons::{EXPAND_MORE_OUTLINED, KEYBOARD_ARROW_UP_ROUNDED};
+    use crate::render::icons::{self, EXPAND_MORE_OUTLINED};
     use crate::screens::mine::settings::widget::toggle_global_card;
 
     const CHEVRON_DP: f32 = 24.0;
@@ -1218,6 +1223,12 @@ fn settings_widget_appearance_card(
             if resp.clicked() {
                 toggle_global_card(card_state);
             }
+            // AccordionChevron 旋转进度: 同一张 id 跨帧取展开态的动画值
+            // (collapsed=0, expanded=1), 用标题文案区分不同卡片实例的 id。
+            let chevron_progress = ui.ctx().animate_bool(
+                ui.make_persistent_id(("widget_appearance_chevron", title)),
+                card_state.expanded,
+            );
             if ui.is_rect_visible(header_rect) {
                 let text_pos = egui::pos2(
                     header_rect.min.x + pad_x,
@@ -1231,12 +1242,23 @@ fn settings_widget_appearance_card(
                     ),
                     egui::vec2(CHEVRON_DP, CHEVRON_DP),
                 );
-                let icon = if card_state.expanded {
-                    &KEYBOARD_ARROW_UP_ROUNDED
-                } else {
-                    &EXPAND_MORE_OUTLINED
-                };
-                paint_icon(ui.painter(), icon, chevron_rect, scheme.on_surface_variant);
+                let rotation = chevron_progress * std::f32::consts::PI;
+                let mut mesh = icons::icon_mesh(
+                    &EXPAND_MORE_OUTLINED,
+                    chevron_rect,
+                    scheme.on_surface_variant,
+                );
+                if rotation != 0.0 {
+                    let center = chevron_rect.center();
+                    let cos = rotation.cos();
+                    let sin = rotation.sin();
+                    for vertex in &mut mesh.vertices {
+                        let v = vertex.pos - center;
+                        vertex.pos =
+                            center + egui::vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
+                    }
+                }
+                ui.painter().add(egui::Shape::mesh(mesh));
             }
             if card_state.expanded {
                 egui::Frame::new()
@@ -1407,7 +1429,12 @@ pub fn show_widget_page(
             // 已经被上面两个分支的 peek 循环消费; 独立出现时忽略, 不重复画。
             WidgetRowKind::Toggle(_) => {}
             WidgetRowKind::RefreshButton => {
-                if tonal_action_button(ui, scheme, row.key) {
+                let icon = if style.is_glasmio() {
+                    &REFRESH_ROUNDED
+                } else {
+                    &REFRESH_OUTLINED
+                };
+                if tonal_action_button_with_icon(ui, scheme, row.key, icon) {
                     clicked_key = Some(row.key);
                 }
             }
@@ -1482,6 +1509,49 @@ fn tonal_action_button(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, key: &str)
     let pos = rect.center() - galley.size() / 2.0;
     ui.painter()
         .galley(pos, galley, scheme.on_secondary_container);
+    response.clicked()
+}
+
+/// `tonal_action_button` 的带图标变体: 刷新按钮专用(WidgetSettingsScreen.kt
+/// :212-231 Icon + Spacer(8dp) + Text, glasmioChromeEnabled() 取 Rounded,
+/// 否则 Outlined, 24dp 方形), 图标+间距+文字整体在按钮内居中。不改
+/// `tonal_action_button` 签名, 它还有旁的调用方不带图标。
+fn tonal_action_button_with_icon(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    key: &str,
+    icon: &Icon,
+) -> bool {
+    const BUTTON_MIN_HEIGHT: f32 = 40.0;
+    const BUTTON_RADIUS: u8 = 16;
+    const ICON_DP: f32 = 24.0;
+    const ICON_TEXT_GAP_DP: f32 = 8.0;
+    let size = egui::vec2(ui.available_width(), BUTTON_MIN_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    ui.painter().rect_filled(
+        rect,
+        egui::CornerRadius::same(BUTTON_RADIUS),
+        scheme.secondary_container,
+    );
+    let mut format = text_format(TypeToken::LabelLarge);
+    format.color = scheme.on_secondary_container;
+    let text = crate::render::strings::resolve_string(key);
+    let galley = ui
+        .painter()
+        .layout_job(egui::text::LayoutJob::single_section(text, format));
+    let content_w = ICON_DP + ICON_TEXT_GAP_DP + galley.size().x;
+    let start_x = rect.center().x - content_w * 0.5;
+    let icon_rect = egui::Rect::from_min_size(
+        egui::pos2(start_x, rect.center().y - ICON_DP * 0.5),
+        egui::vec2(ICON_DP, ICON_DP),
+    );
+    paint_icon(ui.painter(), icon, icon_rect, scheme.on_secondary_container);
+    let text_pos = egui::pos2(
+        icon_rect.max.x + ICON_TEXT_GAP_DP,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter()
+        .galley(text_pos, galley, scheme.on_secondary_container);
     response.clicked()
 }
 

@@ -132,6 +132,17 @@ fn click_events(pos: egui::Pos2) -> Vec<Event> {
     ]
 }
 
+/// 戊块刷新按钮背景矩形(secondaryContainer 底, 整宽 40dp 高)。
+fn refresh_button_rect(shapes: &[ClippedShape], scheme: &WakeUpColorScheme) -> Rect {
+    shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            Shape::Rect(r) if r.fill == scheme.secondary_container => Some(r.rect),
+            _ => None,
+        })
+        .expect("应画出刷新按钮背景")
+}
+
 #[test]
 fn appearance_card_header_toggles_expanded_content() {
     let scheme = light_scheme();
@@ -209,4 +220,72 @@ fn classic_toggle_row_text_click_does_not_flip_switch() {
     let track_pos = track_rects(&shapes)[0].center();
     let _ = frame(&ctx, &scheme, &mut state, click_events(track_pos));
     assert!(state.colorless, "点开关本体仍应能切换开关值");
+}
+
+#[test]
+fn refresh_button_icon_area_click_returns_key() {
+    let scheme = light_scheme();
+    let ctx = new_ctx();
+    let mut state = State::new();
+    for _ in 0..2 {
+        let _ = frame(&ctx, &scheme, &mut state, vec![]);
+    }
+    let (shapes, _) = frame(&ctx, &scheme, &mut state, vec![]);
+    let button_rect = refresh_button_rect(&shapes, &scheme);
+    // 图标画在按钮左侧(图标+8dp间距+文字整体居中), 按钮左内侧必落在图标区域内。
+    let icon_pos = egui::pos2(button_rect.min.x + 12.0, button_rect.center().y);
+    let (_, clicked) = frame(&ctx, &scheme, &mut state, click_events(icon_pos));
+    assert_eq!(
+        clicked,
+        Some("mine_refresh_widgets"),
+        "点刷新按钮图标区域应回传刷新键"
+    );
+}
+
+#[test]
+fn refresh_button_text_area_click_returns_key() {
+    let scheme = light_scheme();
+    let ctx = new_ctx();
+    let mut state = State::new();
+    for _ in 0..2 {
+        let _ = frame(&ctx, &scheme, &mut state, vec![]);
+    }
+    let (shapes, _) = frame(&ctx, &scheme, &mut state, vec![]);
+    let title = resolve_string("mine_refresh_widgets");
+    let text_pos = text_rect(&shapes, &title)
+        .expect("刷新按钮文字应画出")
+        .center();
+    let (_, clicked) = frame(&ctx, &scheme, &mut state, click_events(text_pos));
+    assert_eq!(
+        clicked,
+        Some("mine_refresh_widgets"),
+        "点刷新按钮文字区域应回传刷新键"
+    );
+}
+
+#[test]
+fn appearance_card_chevron_rotation_still_allows_collapse_and_expand() {
+    // 折叠指示改为同一图标按进度旋转(非二态换图标)之后, 折叠卡整行仍要能展开/收起;
+    // 行为口径同 appearance_card_header_toggles_expanded_content, 这里只断言
+    // 旋转改造没有破坏点击命中区。
+    let scheme = light_scheme();
+    let ctx = new_ctx();
+    let mut state = State::new();
+    for _ in 0..2 {
+        let _ = frame(&ctx, &scheme, &mut state, vec![]);
+    }
+    let (shapes, _) = frame(&ctx, &scheme, &mut state, vec![]);
+    let cards = card_rects(&shapes, &scheme);
+    let header_rect = cards[1];
+    let blank = pos2(header_rect.center().x, header_rect.min.y + 24.0);
+
+    for _ in 0..2 {
+        let _ = frame(&ctx, &scheme, &mut state, click_events(blank));
+    }
+    let (shapes, _) = frame(&ctx, &scheme, &mut state, vec![]);
+    assert_eq!(
+        track_rects(&shapes).len(),
+        3,
+        "两次点击(折叠再展开)后应恢复展开态的三个开关"
+    );
 }
