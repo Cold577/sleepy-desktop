@@ -817,6 +817,26 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
         self.editing_url = editing;
     }
 
+    /// 审查条目 10: 对位安卓系统返回 BackHandler(:504-513)的网页历史
+    /// 回退一步——`wv.canGoBack()` 为真时 `wv.goBack()` 并留在登录页
+    /// (返回 `true`), 否则交调用方走"退出登录回选校页"这一级(返回
+    /// `false`)。工具条返回键没有这一步(对位 :508-511 一行只有
+    /// `editingUrl`/`onBack` 两级, 不检查 `canGoBack`——见
+    /// `JwLoginToolbarAction::Back` 对位同一行), 因此本方法只供
+    /// Esc/系统返回路径调用, 不接在工具条返回按钮上。没有真实
+    /// `WebView` 的测试/未打开场景恒为 `false`, 不 panic。
+    pub fn go_back_in_web_history(&mut self) -> bool {
+        let Some(webview) = &self.webview else {
+            return false;
+        };
+        if webview.can_go_back().unwrap_or(false) {
+            let _ = webview.go_back();
+            true
+        } else {
+            false
+        }
+    }
+
     /// 一次性取走重新加载提示文案(对位 :665 `snackbar.showSnackbar(...)`),
     /// 取走后清空, 调用方应经既有提示条通道(`show_import_message`)
     /// 回灌——在"正在获取"提示之后设置/取用, 确保最终可见的是这条,
@@ -3672,5 +3692,15 @@ mod tests {
             "按跳转后的新地址应命中新版正方脚本分支(走 Script 路由),\
              若仍用学校入口地址会落回无特征的 Frame 分支"
         );
+    }
+
+    /// 审查条目 10: 没有真实 `WebView`(测试/未打开场景)时网页历史回退
+    /// 恒为 `false`, 不 panic——调用方据此落到"退出登录回选校页"
+    /// 这一级。真实窗口下 `can_go_back`/`go_back` 的平台行为(wry 三端
+    /// 实现)线上验证, 本机无法建真实窗口核验。
+    #[test]
+    fn go_back_in_web_history_is_false_without_real_window() {
+        let mut host = LoginHost::new_without_window(fake_school(), || 0);
+        assert!(!host.go_back_in_web_history());
     }
 }

@@ -3666,6 +3666,15 @@ impl eframe::App for ShellApp {
                 self.detail_sheet = None;
             } else if self.dismiss_jw_error_dialog_on_back() {
                 // P2-4 (a): 错误弹窗 onDismissRequest(:1490) 先于子页返回。
+            } else if self.dismiss_jw_login_open_error_on_back() {
+                // 审查条目 10: 登录页自己的弹窗同样先于子页返回/网页
+                // 历史, 与上面 ImportEntry 的弹窗各自独立判定。
+            } else if self.exit_jw_login_url_edit_on_back() {
+                // 审查条目 10: 退出网址编辑态, 不弹子页、不碰网页历史
+                // (对位安卓系统返回与工具条返回共用的同一行为)。
+            } else if self.go_back_in_jw_login_web_history_on_esc() {
+                // 审查条目 10: 系统返回优先网页历史(对位安卓 :508-511),
+                // 工具条返回没有这一步, 见 `JwLoginToolbarAction::Back`。
             } else if !self.handle_subpage_esc() {
                 // P1-2: 子页层已在 handle_subpage_esc 内消费(EditTable 走
                 // handle_edit_table_back 同链); 主页层交 back 状态机。
@@ -4820,9 +4829,19 @@ impl ShellApp {
             // 对位 :511/:455-458: 编辑态只退出编辑, 非编辑态才取消抓取
             // 并关闭登录页(复用既有的"离开登录页"收口路径, 与用户点
             // 子页返回键同一处理, 不在这里重复 `host.close()`)。
+            // 审查条目 10: 对位安卓 :1489-1497 弹窗 onDismissRequest
+            // (只关弹窗不退出页面)先于 :511 工具条返回键自身的两级
+            // (`editingUrl`/`onBack`)——桌面的登录错误弹窗
+            // (`jw_login_open_error`)画在普通 `egui::Area` 里, 不像
+            // 安卓原生 Dialog 那样自动吞掉背后工具条的点击, 必须显式
+            // 判一次, 否则会直接弹栈退出登录、把弹窗甩在半空(审查条目
+            // 10 原始缺陷)。
             JwLoginToolbarAction::Back => {
-                if self.jw_login_editing_url {
+                if self.jw_login_open_error.is_some() {
+                    self.jw_login_open_error = None;
+                } else if self.jw_login_editing_url {
                     self.jw_login_editing_url = false;
+                    host.set_editing_url(false);
                 } else {
                     host.cancel_capture();
                     self.close_subpage();
@@ -4832,6 +4851,7 @@ impl ShellApp {
             JwLoginToolbarAction::StartEditingUrl => {
                 self.jw_login_url_draft = current_url;
                 self.jw_login_editing_url = true;
+                host.set_editing_url(true);
             }
             // 对位 :434-451 `submitUrl`: 校验走既有纯函数
             // `config::normalize_submitted_url`, 失败按安卓同款提示
@@ -4851,6 +4871,7 @@ impl ShellApp {
                     }
                     UrlSubmission::Navigate(normalized) => {
                         self.jw_login_editing_url = false;
+                        host.set_editing_url(false);
                         host.submit_url(&normalized);
                     }
                 }
@@ -4993,6 +5014,58 @@ impl ShellApp {
             state.clear_error();
         }
         true
+    }
+
+    /// 审查条目 10: 登录页自己的 `jw_login_open_error` 弹窗 Esc 优先级
+    /// (对位安卓 :1489-1497 同款 onDismissRequest 语义, 但服务另一个
+    /// 弹窗——教务 Activity 内还有一条独立的 ImportEntry 入口错误弹窗,
+    /// 由上面的 `dismiss_jw_error_dialog_on_back` 另行处理, 两条弹窗
+    /// 互不干扰)。登录错误在场时只清空消息, 不弹子页; 返回 `false`
+    /// 交下一优先级(退出网址编辑)。
+    fn dismiss_jw_login_open_error_on_back(&mut self) -> bool {
+        if self.subpages.last() != Some(&Subpage::JwWebViewLogin)
+            || self.jw_login_open_error.is_none()
+        {
+            return false;
+        }
+        self.jw_login_open_error = None;
+        true
+    }
+
+    /// 审查条目 10: 登录页"退出网址编辑"的 Esc 优先级(对位安卓系统
+    /// 返回 BackHandler :454-457 与工具条返回键 :511 共用的同一行为:
+    /// `editingUrl = false` 后立即停住, 不再往下走取消抓取/网页历史/
+    /// 退出登录任何一步)。在场时只退出编辑态, 不弹子页; 返回 `false`
+    /// 交下一优先级。
+    fn exit_jw_login_url_edit_on_back(&mut self) -> bool {
+        if self.subpages.last() != Some(&Subpage::JwWebViewLogin) || !self.jw_login_editing_url {
+            return false;
+        }
+        self.jw_login_editing_url = false;
+        if let Some(host) = self.jw_login_host.as_mut() {
+            host.set_editing_url(false);
+        }
+        true
+    }
+
+    /// 审查条目 10: 登录页系统返回键专属的网页历史回退一级(对位安卓
+    /// :504-513 `BackHandler` 在不编辑、没有弹窗时的分支: `cancelCapture()`
+    /// 之后 `webViewRef?.let { wv -> if (wv.canGoBack()) wv.goBack() else
+    /// onBack() } ?: onBack()`)。工具条返回键没有这一级(对位 :511 一行
+    /// 只有 `editingUrl`/`onBack` 两级, 见 `JwLoginToolbarAction::Back`
+    /// 的处理, 不调用本方法), 因此只在 Esc 优先级链里调用。退回成功
+    /// (页面仍停在登录页)返回 `true`; 没有历史可退或宿主不存在时返回
+    /// `false`, 交最后一级(`handle_subpage_esc` 弹栈退出登录回选校页,
+    /// `cancelCapture()` 已经在本方法里做过, 不会漏掉)。
+    fn go_back_in_jw_login_web_history_on_esc(&mut self) -> bool {
+        if self.subpages.last() != Some(&Subpage::JwWebViewLogin) {
+            return false;
+        }
+        let Some(host) = self.jw_login_host.as_mut() else {
+            return false;
+        };
+        host.cancel_capture();
+        host.go_back_in_web_history()
     }
 
     /// u11r 弹窗分发(:598-764): 纯作息命名框 → 新建确认框 → 加课冲突框;
@@ -13746,6 +13819,96 @@ mod app_closeout_a11y {
             });
             clear_textures(&mut out);
         }
+    }
+
+    /// 审查条目 10 测试夹具: 登录子页顶 + 无窗口宿主(复用既有
+    /// `LoginHost::new_without_window`), 供下面三条返回优先级测试共用,
+    /// 不需要真实网页窗口。
+    fn jw_login_app_with_host() -> ShellApp {
+        let mut app = a11y_app();
+        app.push_subpage(Subpage::JwWebViewLogin);
+        let school = sleepy_jw::catalog::School {
+            url: "https://jw.example.edu.cn/".to_string(),
+            ty: Some("neu".to_string()),
+            ..sleepy_jw::catalog::School::default()
+        };
+        let host = sleepy_app::jw_login::host_wiring::LoginHost::new_without_window(
+            school,
+            sleepy_app::jw_login::host_wiring::system_now_millis as fn() -> i64,
+        );
+        app.jw_login_host = Some(host);
+        app
+    }
+
+    /// 审查条目 10: 登录页自己的弹窗(`jw_login_open_error`)在场时,
+    /// Esc 优先级应先关弹窗、不弹子页, 不影响另一条 ImportEntry 弹窗的
+    /// 判定(对位安卓 :1489-1497 同款 onDismissRequest, 两条弹窗各自
+    /// 独立)。
+    #[test]
+    fn jw_login_open_error_takes_priority_on_back() {
+        let mut app = jw_login_app_with_host();
+        app.jw_login_open_error = Some("打开失败".to_string());
+        assert!(
+            app.dismiss_jw_login_open_error_on_back(),
+            "登录错误弹窗在场时 Esc 应先关弹窗"
+        );
+        assert_eq!(app.jw_login_open_error, None);
+        assert_eq!(
+            app.subpages.last(),
+            Some(&Subpage::JwWebViewLogin),
+            "关弹窗不应弹子页, 登录页仍保留"
+        );
+        assert!(
+            !app.dismiss_jw_login_open_error_on_back(),
+            "没有弹窗时应交下一优先级, 不重复消费"
+        );
+    }
+
+    /// 审查条目 10: 正在编辑网址草稿时, Esc 优先级应先退出编辑态,
+    /// 不往下走取消抓取/网页历史/退出登录任何一步(对位安卓系统返回
+    /// BackHandler :454-457 与工具条返回键 :511 共用的同一行为)。
+    #[test]
+    fn jw_login_editing_url_exits_edit_on_back_without_leaving_page() {
+        let mut app = jw_login_app_with_host();
+        app.jw_login_editing_url = true;
+        assert!(
+            app.exit_jw_login_url_edit_on_back(),
+            "编辑态在场时 Esc 应先退出编辑"
+        );
+        assert!(!app.jw_login_editing_url);
+        assert_eq!(
+            app.subpages.last(),
+            Some(&Subpage::JwWebViewLogin),
+            "退出编辑不应弹子页, 登录页仍保留"
+        );
+        assert!(
+            !app.exit_jw_login_url_edit_on_back(),
+            "已经退出编辑后应交下一优先级, 不重复消费"
+        );
+    }
+
+    /// 审查条目 10: 不在编辑态、没有弹窗时, Esc 应先 `cancelCapture()`
+    /// 再尝试网页历史回退(对位安卓 :508-511)——无真实窗口场景下
+    /// `go_back_in_web_history` 恒为 `false`(没有历史可退), 本方法因此
+    /// 返回 `false` 交最后一级(弹栈退出登录), 但取消抓取这一步必须已经
+    /// 发生, 不能被这条"没有历史可退"的分支漏掉。
+    #[test]
+    fn jw_login_web_history_back_cancels_capture_even_when_no_history() {
+        let mut app = jw_login_app_with_host();
+        app.jw_login_host
+            .as_mut()
+            .unwrap()
+            .request_capture("cap-1", "zh-CN")
+            .expect("no real webview involved");
+        assert!(app.jw_login_host.as_ref().unwrap().is_capturing());
+        assert!(
+            !app.go_back_in_jw_login_web_history_on_esc(),
+            "无真实窗口场景没有网页历史可退, 应交最后一级"
+        );
+        assert!(
+            !app.jw_login_host.as_ref().unwrap().is_capturing(),
+            "即使没有网页历史可退, cancelCapture 也必须已经执行"
+        );
     }
 
     #[test]
