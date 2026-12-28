@@ -18,6 +18,7 @@ pub(crate) fn paint(
     settings_style: SettingsStyle,
 ) {
     let language_code = app.repo.prefs().get_language();
+    let high_refresh_before = app.general_high_refresh;
     let outcome = show_general_page(
         ui,
         scheme,
@@ -29,6 +30,14 @@ pub(crate) fn paint(
     );
     if let Some(selected) = outcome.selected_language {
         app.repo.prefs_mut().set_language(selected);
+    }
+    // GeneralSettingsScreen.kt:101-103 SettingToggleRow.onCheckedChange 双写:
+    // AppPrefs.setHighRefresh + HighRefreshRate.apply(桌面无 Activity 刷新率
+    // 接口, 窗口实际刷新率由系统/合成器决定, 本层只落盘偏好, 记档于 PR 说明)。
+    if app.general_high_refresh != high_refresh_before {
+        app.repo
+            .prefs_mut()
+            .set_high_refresh(app.general_high_refresh);
     }
     // GeneralSettingsScreen.kt:51-55 setUndoDepth 双写: AppPrefs.setUndoDepth +
     // UndoManager.applyMaxDepth, 接缝消费方(本文件)落地写穿偏好并同步正在使用

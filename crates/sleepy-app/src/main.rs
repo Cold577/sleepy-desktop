@@ -1200,9 +1200,11 @@ impl ShellApp {
         let schedule_view_mode =
             sleepy_app::render::pages::view_mode_from_start_view(&snapshot.start_view);
         let appearance_mode = snapshot.theme_mode.clone();
-        // C11a(撤回接线): 初值取已落盘的撤回深度(GeneralSettingsScreen.kt:49
-        // `remember { AppPrefs.getUndoDepth(context) }`); 桌面无 Activity
-        // recreate, 等效安卓每次进入该 Composable 都重新取值。
+        // P2-General(撤回卡片接线): 高刷新开关与撤回深度的初值都来自已落盘偏好
+        // (GeneralSettingsScreen.kt:46/:49 `remember { AppPrefs.get... }`); 桌面
+        // 无 Activity recreate, 本值在应用生命周期内随开关/输入即时同步偏好,
+        // 等效安卓每次进入该 Composable 都重新取值。
+        let general_high_refresh = repo.prefs().is_high_refresh();
         let general_undo_state = sleepy_app::screens::mine::settings::general::UndoState::initial(
             repo.prefs().get_undo_depth(),
         );
@@ -1238,7 +1240,7 @@ impl ShellApp {
             display_toggles: HashMap::new(),
             display_sliders: HashMap::new(),
             display_segments: HashMap::new(),
-            general_high_refresh: false,
+            general_high_refresh,
             general_undo_state,
             general_language_menu: ChoiceSession::idle(),
             widget_colorless: false,
@@ -16505,5 +16507,91 @@ mod holiday_route_wiring {
             !dropdown_texts.iter().any(|t| t.starts_with("1/4")),
             "下拉候选不得混入真实联网才会拉到的 1/4 等日期(说明测试构建仍在联网); 实得 {dropdown_texts:?}"
         );
+    }
+
+    fn app_with_high_refresh(initial: bool) -> ShellApp {
+        let conn = sleepy_core::db::open_memory().unwrap();
+        let mut prefs = AppPrefs::new(JsonFilePrefs::in_memory());
+        prefs.set_high_refresh(initial);
+        ShellApp::with_repo(Repo::new(conn, prefs, || 1_700_000_000_000), None)
+    }
+
+    /// GeneralSettingsScreen.kt:95 `remember { AppPrefs.isHighRefresh(context) }`:
+    /// 初值须读已落盘偏好, 不是硬编码常量(改前 `general_high_refresh` 恒 false)。
+    #[test]
+    fn general_high_refresh_initial_value_is_read_from_prefs() {
+        let app_off = app_with_high_refresh(false);
+        assert!(!app_off.general_high_refresh);
+        let app_on = app_with_high_refresh(true);
+        assert!(app_on.general_high_refresh);
+    }
+
+    /// GeneralSettingsScreen.kt:101-103 SettingToggleRow.onCheckedChange 双写
+    /// (AppPrefs.setHighRefresh; 桌面无 Activity 刷新率接口, 只落盘偏好)。
+    #[test]
+    fn toggling_high_refresh_switch_persists_to_prefs() {
+        let mut app = app_with_high_refresh(true);
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let base_input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(600.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let paint = |app: &mut ShellApp, input: egui::RawInput| {
+            let mut out = ctx.run_ui(input, |ui| {
+                app.paint_mine_route(ui, MineRoute::General, &scheme, style);
+            });
+            out.textures_delta.clear();
+            out
+        };
+        // 两帧占位: egui 的命中测试与开关动画吃上一帧的部件位置。
+        paint(&mut app, base_input());
+        let settled = paint(&mut app, base_input());
+        let track = settled
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Rect(r)
+                    if r.fill == scheme.primary
+                        && (r.rect.width() - sleepy_app::render::settings::SWITCH_TRACK_W_DP)
+                            .abs()
+                            < 2.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("高刷新开关轨道(选中态 primary 底色)");
+        let pos = track.center();
+        let press = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            ..base_input()
+        };
+        paint(&mut app, press);
+        let release = egui::RawInput {
+            events: vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            ..base_input()
+        };
+        paint(&mut app, release);
+        assert!(!app.general_high_refresh, "点击后内存态应翻转为关闭");
+        assert!(!app.repo.prefs().is_high_refresh(), "点击后须写穿偏好");
     }
 }
