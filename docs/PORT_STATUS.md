@@ -399,3 +399,20 @@ PR 75（`feat/parity-widget-wg10`）与 PR 76（`feat/jw-prefill`）的线程此
 PR 79（`test/golden-nodate`）在 `tests/golden/scenes.json`、`tests/golden/targets.rs` 新增 `shell/schedule_header/no_date` 场景，单栏/双栏（`single_pane`/`dual_pane`）各四主题（`classic_light`/`classic_dark`/`glass_light`/`glass_dark`）共 8 张，这些场景在并入时尚无基线图，故该 PR 自身与汇总分支并入后 golden 作业均判红，属预期，不是实现问题。
 
 合入上述四个 PR 后推送并开出指向 `feat/desktop-port` 的草稿 PR 81，`golden` 作业在运行 [52217954060](https://github.com/lingion/sleepy-desktop/actions/runs/52217954060) 中报告：`total` 208、`failures` 为空、`missing_actual` 为空、`missing_baseline` 恰为上述 8 张（`shell/schedule_header/no_date/dual_pane/classic_dark.png`、`shell/schedule_header/no_date/dual_pane/classic_light.png`、`shell/schedule_header/no_date/dual_pane/glass_dark.png`、`shell/schedule_header/no_date/dual_pane/glass_light.png`、`shell/schedule_header/no_date/single_pane/classic_dark.png`、`shell/schedule_header/no_date/single_pane/classic_light.png`、`shell/schedule_header/no_date/single_pane/glass_dark.png`、`shell/schedule_header/no_date/single_pane/glass_light.png`），与预期数目和范围完全一致，既有 200 张基线未发现任何一张变化。已用该次运行 `golden-report` 产物里的 `actual/` 对应 8 张新场景图加入 `tests/golden/baselines`（提交 `38568da`），`git status` 核实本次改动仅为新增文件，既有 200 张未被触碰；入库后本地基线总数由 200 张增至 208 张。
+
+### 2026 年 12 月 28 日本轮并入（int/wave15：PR 83、PR 84、PR 85、PR 86）
+
+本轮在新建的汇总分支 `int/wave15`（从 `origin/feat/desktop-port` 的 `5fa5371` 切出）上，先用 `gh pr checks` 逐一核实四个草稿 PR 当前的线上结论（PR 86 核对时还有两项 `fmt-clippy-test` 在跑，等其跑完确认八项全绿后再并入），再按顺序合并，均为普通合并提交（`--no-ff`），保留原提交；全部为自动合并，无冲突需要人工取舍。
+
+| 批次 | 来源 PR | 合并提交 | 该 PR 线上运行（核对时点） | 结果 |
+| --- | --- | --- | --- | --- |
+| 教务玻璃抓取条核心绘制 | PR 83（`feat/jw-glassbar-core`） | `3489bf2` | [52219217962](https://github.com/lingion/sleepy-desktop/actions/runs/52219217962) | 八项通过 |
+| 教务抓取路由接线 | PR 84（`feat/jw-router-wire`） | `a3d4ff2` | [52220086840](https://github.com/lingion/sleepy-desktop/actions/runs/52220086840) | 八项通过 |
+| 提醒运行时课前数据源 | PR 85（`feat/reminder-runtime-12`） | `2483698` | [52221127204](https://github.com/lingion/sleepy-desktop/actions/runs/52221127204) | 八项通过 |
+| 教务玻璃抓取条弹簧状态机（HEAD `254302d`） | PR 86（`feat/jw-glassbar-statemachine`） | `213526c` | [52224235868](https://github.com/lingion/sleepy-desktop/actions/runs/52224235868) | 八项通过 |
+
+本轮未并入及原因：无，四个草稿 PR 全部并入。
+
+这四个 PR 均不含绘制内容变化（PR 83/86 新增的玻璃抓取条/状态机组件当前均无渲染入口可达，PR 84 只接线 `dispatch_capture` 判定路由，PR 85 只新增课前数据源实现），预期现有 208 张基线零变化；并入后推送并开出指向 `feat/desktop-port` 的草稿 PR，golden 作业核对结果与预期一致，208 张基线逐一比对均为 `failures` 为空、`missing_actual` 为空、`missing_baseline` 为空，没有任何一张变化，故不涉及基线入库、总数仍为 208 张。
+
+教务导入链路现状更正：核对 `crates/sleepy-app/src/jw_login/host_wiring.rs` 与 `render/strings_locales.rs` 等渲染侧代码，确认 `request_capture`（经 `jw_capture_dispatch::dispatch_capture` 判定路由）目前只在 `host_wiring.rs` 自身的单元测试里被调用（`cap-1` 两处），渲染侧「导入此页」按钮只有文案常量，没有任何生产代码路径真正触发 `request_capture`。也就是说，教务抓取触发入口尚无生产调用点，目前桌面端没有任何学校能通过这条链路真正完成一次教务课表导入。此前台账或本文档中若有写成「教务直连登录链路已接通/可用」一类表述，均应以此为准改读为：解析器、路由判定、状态机、登录窗口等各段台账点名条目已逐条对齐安卓并通过验收，但各段之间尚未被一个生产调用点串联起来，端到端导入能力目前不存在。本轮未新增该调用点接线，因台账未点名此项，留待后续批次点名后再处理。
