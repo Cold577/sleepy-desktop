@@ -444,8 +444,13 @@ fn gallery_card(
         let title_top = rect.min.y + box_size.y + GALLERY_TITLE_GAP_DP;
         let block_width = text_size.x + if show_chevron { chevron_reserve } else { 0.0 };
         let block_left = rect.min.x + (box_size.x - block_width).max(0.0) * 0.5;
+        // job.halign = Center 时 epaint 每行的横向范围是 pos.x 的 -宽/2..宽/2
+        // (galley 以锚点为行中心排版, 不是行左), 绘制锚点必须给文字块中心,
+        // 不能直接给 block_left(那是整块左边界, 会让标题整体左偏半个文字宽)。
+        // 箭头位置不受影响, 仍按 block_left + 文字宽 + 间距 算(块布局几何本身
+        // 没变, 只是 galley 的绘制锚点语义不同)。
         let text_pos = egui::pos2(
-            block_left,
+            block_left + text_size.x * 0.5,
             title_top + (title_row_height - text_size.y) * 0.5,
         );
         ui.painter().galley(text_pos, galley, text_color);
@@ -595,6 +600,11 @@ pub fn show_gallery(
                             .corner_radius(group_corner_dp(style))
                             .inner_margin(egui::Margin::same(GALLERY_GROUP_CARD_INSET_DP))
                             .show(ui, |ui| {
+                                // 外层 show_gallery 把 item_spacing.y 设成了 12(行间距),
+                                // Frame 内层子区会继承这个值, 叠加在下面手写的
+                                // add_space(10/12) 上面, 必须先清零, 竖向间距完全交给
+                                // 手写的 add_space 控制。
+                                ui.spacing_mut().item_spacing.y = 0.0;
                                 // AccordionHeader(expanded=true, onToggle=onCollapse): 整行可点,
                                 // 点击回传组 key; 外层 route_seam/widget_gallery.rs 对「再收到
                                 // 同一 key」已有收起语义(:19-22), 这里复用同一回传通道。
