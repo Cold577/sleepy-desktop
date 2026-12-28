@@ -26,7 +26,13 @@
 //! 系统按 `INTERVAL_DAY` 自动续下一轮的行为同构): `recalc_due_targets` 负责
 //! "按当前 Clock/AppPrefs 重新武装三条循环闹钟的下一触发 epoch", 只在三个
 //! 时机被调用——构造后首次 `tick` (懒初始化, 对位安卓冷启动"注册但不立即
-//! 排程", 真正首次排程留给批次 8 在应用启动处显式调用一次)、调用方显式请求
+//! 排程"这一步"武装下一轮"动作; 但 `tick` 在这同一次懒初始化里还会额外
+//! 无条件跑一次 `resync_before_class` (对位 `CourseNotificationScheduler.
+//! kt` :117-145 `scheduleAll` 紧跟 `scheduleBeforeClassDaily` 之后、不看
+//! 任何 due 比较就调一次 `resyncBeforeClassLocked` 这一独立动作), 否则
+//! 应用在 00:05 之后的任意时刻启动, 当天剩余课程会因为"下一次武装的 due
+//! 已经顺延到明天"而完全排不上课前闹钟, 比安卓少一层能力。真正的"设置页
+//! 保存后显式重算"仍然留给批次 8 调 `recalc_due_targets`/`force_resync`)、调用方显式请求
 //! 重算 (对位 `ReminderRescheduler.request()`, 批次 8 在课表/设置保存路径挂)、
 //! 以及 `tick` 内部某条循环闹钟触发之后用于重新武装该循环的下一轮。`tick`
 //! 本身的每次调用只读取缓存的 due 值跟 `now` 比较, 不会在中间平白重算。
@@ -544,6 +550,14 @@ mod tests {
     fn harness_prefs() -> AppPrefs<JsonFilePrefs> {
         let mut p = AppPrefs::new(JsonFilePrefs::in_memory());
         p.set_reminder_enabled(true);
+        // 每日/明日摘要开关默认值 (AppPrefs::is_daily_reminder_enabled) 是
+        // `true`, 本文件绝大多数用例只关心课前提醒这一条路径, 为避免默认
+        // 开启的每日摘要在用例推进到 07:00 (默认每日提醒时刻) 之后的任何
+        // 一次 tick 里意外多弹出一条摘要、干扰 `sink.shown.len()` 之类的
+        // 计数断言, 这里统一关掉, 需要测每日/明日路径的用例自己显式
+        // `set_daily_reminder_enabled(true)` 打开 (已有
+        // `settings_change_takes_effect_after_explicit_recalc` 这么做)。
+        p.set_daily_reminder_enabled(false);
         p
     }
 
@@ -565,7 +579,14 @@ mod tests {
         let mut sink = NoopSink::default();
         let mut loop_ = SchedulerLoop::new();
 
-        let clock = TestClock::new(epoch(today(), 23, 59));
+        // 先在远早于 00:05 的时刻跑一次热身 tick, 把"从未武装过"时 scheduleAll
+        // 式的那次无条件立即重同步 (见 `tick` 文档) 消耗掉, 不让它和下面要
+        // 单独测的"跨 00:05 边界周期性重同步"这条路径混在一起判断同一个
+        // `resynced` 字段 (两者是模块文档里明确写的两条独立触发路径)。
+        let clock = TestClock::new(epoch(today(), 20, 0));
+        loop_.tick(&clock, &mut env, &src, &mut sink, None, false);
+
+        clock.set(epoch(today(), 23, 59));
         let r1 = loop_.tick(&clock, &mut env, &src, &mut sink, None, false);
         assert!(!r1.resynced, "23:59 还没到次日 00:05, 不该重同步");
 
