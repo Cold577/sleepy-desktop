@@ -165,9 +165,11 @@ fn rc(course_id: i64) -> i32 {
     RC_BEFORE_CLASS_BASE.wrapping_add(course_id as i32)
 }
 
-/// 任务点名场景 1/2: 第一个实例在 09:50 (课 1 的课前提醒已经触发并消费过,
-/// 课 2 还没到点) 做一次 resync; "重启"后第二个实例在 09:55 (还没到课 2) 再
-/// resync, 断言: 已经发过的课 1 不会被重新排 (对位 collect_table_slots :321-328
+/// 任务点名场景 1/2: 第一个实例在 07:00 (两节课都还没到点) 先 resync 排好两
+/// 节课, 用移除 `FakeAlarmPort` 里课 1 的记录模拟"课 1 的课前提醒已经触发
+/// 并消费过"; "重启"后第二个实例在 09:55 (课 1 的窗口 07:50 已过, 课 2 的
+/// 窗口 13:50 还没到) 再 resync, 断言: 已经发过的课 1 不会被重新排 (对位
+/// collect_table_slots :321-328
 /// `if (epoch <= nowEpoch) return@forEach` 已过触发点整段跳过, reminder.rs
 /// 同一判断在 :321-328), 没到点的课 2 必须被重新排上 (桌面 `PollingAlarmPort`
 /// 进程内存清零后, 只能靠重启即重同步这条路径补回来)。
@@ -177,13 +179,14 @@ fn restart_rearms_future_due_reminder_but_never_the_already_fired_one() {
     let ledger_path = dir.join("sleepy_alarm_ledger.json");
     let src = two_course_source();
 
-    // 第一个实例: 09:00 (两节课都还没到点) 先排一次, 课 1 的闹钟进了第一个
-    // 实例自己的 FakeAlarmPort (对位 PollingAlarmPort 进程内存)。
+    // 第一个实例: 07:00 (两节课的课前窗口 07:50/13:50 都还没到) 先排一次,
+    // 两节课的闹钟都进了第一个实例自己的 FakeAlarmPort (对位 PollingAlarmPort
+    // 进程内存)。
     let mut first = env_at(&ledger_path);
     let mut first_port = FakeAlarmPort::default();
     resync_before_class(
         &FixedClock {
-            now: epoch(today(), 9, 0),
+            now: epoch(today(), 7, 0),
             today: today(),
         },
         &mut first,
