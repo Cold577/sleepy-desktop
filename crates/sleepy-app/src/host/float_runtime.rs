@@ -189,6 +189,7 @@ pub fn paint_widget_form(
                 0.0,
                 WidgetScrollPolicy::Fixed,
                 true,
+                today,
                 &measure,
             );
         }

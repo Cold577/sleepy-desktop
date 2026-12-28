@@ -1898,6 +1898,7 @@ fn paint_widget_frame(
                 0.0,
                 WidgetScrollPolicy::Fixed,
                 true,
+                today,
                 &measure,
             );
         }

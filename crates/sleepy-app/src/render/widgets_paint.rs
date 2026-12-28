@@ -1076,6 +1076,12 @@ fn paint_week_list_face(
 /// 而保留。灰日课程色不透明度与删除线按 KEY_HOLIDAY_STYLE 偏好; 课程色按 KEY_WIDGET_COLORLESS
 /// 偏好决定是否取中性色, 持久 hue 快照留待后续接线批次传入(本批次 WeekData 未携带 hue, 按组内
 /// stable_hue 回退)。
+/// today 由调用方注入(WidgetBitmapRenderers.kt:869 LocalDate.now(AppClock) 同义, 零
+/// chrono::Local::now, 生产入口传当前日期, 测试/截图夹具传固定日期, 行为不变)。
+/// SMALL 变体 + 容器宽度 <150dp → 走紧凑档(renderWeekListCompact :863-872): 用
+/// compact_shown_days(单一口径) 换日列、keepDateOrder=true 保真实日期序(规避周日窗口
+/// 跨 dayOfWeek 边界重排), 复用本函数其余几何与绘制逐字节不变; REGULAR 或 SMALL 被拖
+/// 大 ≥150dp(renderWeekList :881-891) 仍走星序全量排版。
 #[allow(clippy::too_many_arguments)]
 pub fn show_week_list_widget(
     ui: &mut egui::Ui,
@@ -1087,10 +1093,18 @@ pub fn show_week_list_widget(
     status_h: f32,
     policy: WidgetScrollPolicy,
     use_alias: bool,
+    today: NaiveDate,
     measure: &dyn Fn(&str) -> f32,
 ) {
     let _ = measure;
-    let shown: Vec<DayData> = {
+    let rect = ui.available_rect_before_wrap();
+    // renderWeekList(:881-891): SMALL + wDp<150 → compact(今天邻域 ≤3 列, 真实日期序);
+    // REGULAR 或 SMALL 被拖大 ≥150dp → 仍走全量排版星序。
+    let is_compact = matches!(family, WidgetFamily::WeekListSmall) && rect.width() < 150.0;
+    let shown: Vec<DayData> = if is_compact {
+        let today_dow = today.weekday().number_from_monday() as i32;
+        compact_shown_days(data, &data.visible_days, today_dow)
+    } else {
         let mut d = data
             .days
             .iter()
@@ -1100,9 +1114,6 @@ pub fn show_week_list_widget(
         d.sort_by_key(|d| d.day_of_week);
         d
     };
-    // 本函数签名不接受外部注入的 today(改签名需同时改 host/float_runtime.rs 调用点,
-    // 超出本批文件范围); 高亮今天列改用本机时钟, 列宽/课程/固定窗等像素与数据逻辑不受影响。
-    let today = chrono::Local::now().date_naive();
     let windows = compute_week_list_windows(&shown, height_dp, status_h);
     let content_h = week_list_content_height_dp(data, &data.visible_days);
     let fits = windows.iter().all(window_fits);
@@ -1115,7 +1126,6 @@ pub fn show_week_list_widget(
     );
     let colorless = prefs.get_bool(sleepy_core::prefs::keys::KEY_WIDGET_COLORLESS, false);
     let holiday_style = prefs.get_string(KEY_HOLIDAY_STYLE, "grey");
-    let rect = ui.available_rect_before_wrap();
     match mode {
         BodyMode::Clipped => {
             paint_week_list_face(
