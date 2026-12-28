@@ -32,7 +32,7 @@ use crate::screens::mine::settings::layout::{
     section_top_pad, SettingsStyle, SECTION_GAP_DP,
 };
 use crate::screens::mine::settings::reminder::{
-    DailyReminderChoices, DateRuleChoices, ReminderGatesSnapshot,
+    DailyReminderChoices, DateRuleChoices, ReliabilitySnapshot, ReminderGatesSnapshot,
 };
 use crate::theme::mode::alpha;
 use crate::theme::palette::WakeUpColorScheme;
@@ -1512,6 +1512,78 @@ fn reminder_daily_card(
 mod before_class;
 pub use before_class::BeforeClassState;
 
+/// 上课免打扰卡(ReminderScreen.kt:1192-1217): 单层 ReminderCard 包一行
+/// ReminderToggleRow, 无前导图标盒。桌面没有系统勿扰授权页(:1199-1215 安卓需
+/// NotificationManager 策略访问才能开), 开关直接写真实设置, 只影响本应用
+/// 通知静音(desktop::reminder_runtime::dnd_runtime::should_suppress_now 消费
+/// 同一个 class_dnd_enabled key)。
+fn reminder_class_dnd_card(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    enabled: &mut bool,
+) {
+    let outer_w = ui.available_width();
+    egui::Frame::new()
+        .fill(scheme.surface_container)
+        .corner_radius(egui::CornerRadius::same(REMINDER_CARD_RADIUS_DP))
+        .inner_margin(egui::Margin::same(REMINDER_CARD_PADDING_DP))
+        .show(ui, |ui| {
+            ui.set_width(outer_w - 2.0 * f32::from(REMINDER_CARD_PADDING_DP));
+            settings_toggle_row(
+                ui,
+                scheme,
+                style,
+                "reminder_class_dnd_title",
+                Some("reminder_class_dnd_sub"),
+                enabled,
+            );
+        });
+}
+
+/// 权限与后台运行卡(ReminderReliabilityCard :1509-1562)。标题 + 四项状态行;
+/// 桌面没有可跳转的系统设置页(NotificationManager/exact alarm/电池优化/
+/// 小组件均无对等入口), 不复刻安卓"未满足可点跳设置"的高亮/点击态, 全部
+/// onSurfaceVariant 纯文本——四项里哪些真能探测、哪些结构性不适用,
+/// 由 desktop_reliability_snapshot 如实给出, 本函数只负责照着画。
+fn reminder_permissions_card(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    snapshot: &ReliabilitySnapshot,
+) {
+    use crate::render::strings::resolve_string;
+    let outer_w = ui.available_width();
+    // :1521-1559 逐项模板带 %1$s(状态词), 与 school_select/manage 同一套
+    // replacen 单点, 不另写格式化; 数据面纯文本透传给 styled_label(未知键原样返回)。
+    let status_line =
+        |template_key: &str,
+         status: crate::screens::mine::settings::reminder::ReliabilityStatus| {
+            resolve_string(template_key).replacen("%1$s", &resolve_string(status.string_key()), 1)
+        };
+    egui::Frame::new()
+        .fill(scheme.surface_container)
+        .corner_radius(egui::CornerRadius::same(REMINDER_CARD_RADIUS_DP))
+        .inner_margin(egui::Margin::same(REMINDER_CARD_PADDING_DP))
+        .show(ui, |ui| {
+            ui.set_width(outer_w - 2.0 * f32::from(REMINDER_CARD_PADDING_DP));
+            ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
+            styled_bold_label(
+                ui,
+                "settings_reminder_permissions",
+                TypeToken::TitleSmall,
+                scheme.on_surface,
+            );
+            for line in [
+                status_line("reminder_reliability_notification", snapshot.notification),
+                status_line("reminder_reliability_exact_alarm", snapshot.exact_alarm),
+                status_line("reminder_reliability_battery", snapshot.battery),
+                status_line("reminder_reliability_widget", snapshot.widget),
+            ] {
+                styled_label(ui, &line, TypeToken::BodySmall, scheme.on_surface_variant);
+            }
+        });
+}
+
 /// 提醒页行序消费(reminder_page_rows 单点): 卡片标题按 key 画, 开关状态回传宿主。
 pub fn show_reminder_page(
     ui: &mut egui::Ui,
@@ -1524,6 +1596,7 @@ pub fn show_reminder_page(
     daily_choices: &mut DailyReminderChoices,
     today_preview: &str,
     tomorrow_preview: &str,
+    reliability: &ReliabilitySnapshot,
 ) -> Option<&'static str> {
     use crate::screens::mine::settings::reminder::{reminder_page_rows, ReminderPageRowKind};
     let mut clicked_key = None;
@@ -1583,7 +1656,15 @@ pub fn show_reminder_page(
                 );
                 ui.add_space(REMINDER_CARD_GAP_DP);
             }
-            ReminderPageRowKind::Card | ReminderPageRowKind::Navigate => {
+            ReminderPageRowKind::ClassDndCard => {
+                reminder_class_dnd_card(ui, scheme, style, &mut gates.class_dnd_enabled);
+                ui.add_space(REMINDER_CARD_GAP_DP);
+            }
+            ReminderPageRowKind::PermissionsCard => {
+                reminder_permissions_card(ui, scheme, reliability);
+                ui.add_space(REMINDER_CARD_GAP_DP);
+            }
+            ReminderPageRowKind::Navigate => {
                 if show_settings_row(ui, scheme, style, row.key, None, true, false, false, false) {
                     clicked_key = Some(row.key);
                 }

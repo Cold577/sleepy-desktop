@@ -8,8 +8,9 @@ use sleepy_app::render::strings::resolve_string;
 use sleepy_app::screens::mine::model::MineRoute;
 use sleepy_app::screens::mine::settings::layout::SettingsStyle;
 use sleepy_app::screens::mine::settings::reminder::{
-    build_before_class_preview_text, find_next_class, DateRuleChoices, ReminderCourseInput,
-    ReminderDayPreview, ReminderGatesSnapshot, ReminderSchedulePreview,
+    attention_visible, build_before_class_preview_text, class_dnd_toggle,
+    desktop_reliability_snapshot, find_next_class, ClassDndOutcome, DateRuleChoices,
+    ReminderCourseInput, ReminderDayPreview, ReminderGatesSnapshot, ReminderSchedulePreview,
 };
 use sleepy_app::screens::mine::settings::reminder::{
     build_daily_preview_text, DailyReminderChoices,
@@ -163,18 +164,26 @@ fn paint_with_sink(
         fluid_enabled: fluid,
         daily_enabled: original.daily_group_enabled,
         date_rules_enabled: enabled,
+        class_dnd_enabled: prefs.is_class_dnd_enabled(),
     };
+    let class_dnd_before = gates.class_dnd_enabled;
+    let reliability = desktop_reliability_snapshot();
+    // :620 attention = snapshot 存在且(!notif || !exactAlarm); 桌面没有真实探测
+    // 出的 (bool, bool) 快照(reliability 两项分别是 Unknown/NotApplicable, 不是
+    // 已知的真或假), 按 :620 语义等价于安卓"探测未完成"传 None, 而不是写死 false。
+    let attention = attention_visible(None);
     let clicked = show_reminder_page(
         ui,
         scheme,
         settings_style,
         &mut gates,
-        false,
+        attention,
         &mut choices,
         &mut before,
         &mut daily_choices,
         &today_preview,
         &tomorrow_preview,
+        &reliability,
     );
     let prefs = app.repo.prefs_mut();
     if gates.master_enabled != original.master_enabled {
@@ -185,6 +194,13 @@ fn paint_with_sink(
     }
     if gates.daily_enabled != original.daily_group_enabled {
         prefs.set_daily_reminder_enabled(gates.daily_enabled);
+    }
+    if gates.class_dnd_enabled != class_dnd_before {
+        // 桌面没有系统勿扰授权页(:1199-1215 对位), 恒以 granted=true 调用,
+        // 开关直接写真实设置, 只影响本应用通知静音。
+        if let ClassDndOutcome::Persist(on) = class_dnd_toggle(gates.class_dnd_enabled, true) {
+            prefs.set_class_dnd_enabled(on);
+        }
     }
     if daily_choices.today_enabled != daily_defaults.today_enabled {
         prefs.set_today_reminder_enabled(daily_choices.today_enabled);
@@ -786,5 +802,73 @@ mod tests {
         draw(&mut app, click_at(ok_pos));
         assert_eq!(app.repo.prefs().get_daily_reminder_time(), "10:00");
         assert_eq!(app.repo.prefs().get_tomorrow_reminder_time(), "22:00");
+    }
+
+    // 上课免打扰: 总开关开时出现, 点击直接写真实设置(桌面无系统勿扰授权页,
+    // 不经过弹窗中转)。
+    #[test]
+    fn class_dnd_toggle_persists_real_setting() {
+        let mut app = reminder_app();
+        app.repo.prefs_mut().set_reminder_enabled(true);
+        assert!(!app.repo.prefs().is_class_dnd_enabled());
+        let ctx = new_ctx();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let mut draw = |input| paint_reminder_page(&mut app, &ctx, &scheme, style, input);
+
+        let frame = draw(base_input());
+        let label = text_pos(&frame.shapes, &resolve_string("reminder_class_dnd_title"));
+        let track = switches(&frame.shapes)
+            .into_iter()
+            .find(|pos| (pos.y - label.y).abs() < 2.0)
+            .expect("上课免打扰开关应与标题同行");
+
+        draw(click_at(track));
+        assert!(app.repo.prefs().is_class_dnd_enabled());
+        draw(click_at(track));
+        assert!(!app.repo.prefs().is_class_dnd_enabled());
+    }
+
+    // 权限与后台运行卡: 通知权限未接探测代码标"未知", exact alarm/电池优化/小组件
+    // 是安卓专有概念标"系统不适用"; 两者都不是"已满足", 不允许编造已验证的结论。
+    #[test]
+    fn permissions_card_reports_honest_reliability_status_only() {
+        let mut app = reminder_app();
+        let ctx = new_ctx();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let frame = paint_reminder_page(&mut app, &ctx, &scheme, style, base_input());
+
+        let unknown = resolve_string("reminder_reliability_unknown");
+        let not_applicable = resolve_string("reminder_reliability_not_applicable");
+        let ready = resolve_string("reminder_reliability_ready");
+        assert!(has_text(
+            &frame,
+            &resolve_string("reminder_reliability_notification").replacen("%1$s", &unknown, 1)
+        ));
+        for key in [
+            "reminder_reliability_exact_alarm",
+            "reminder_reliability_battery",
+            "reminder_reliability_widget",
+        ] {
+            assert!(
+                has_text(
+                    &frame,
+                    &resolve_string(key).replacen("%1$s", &not_applicable, 1)
+                ),
+                "{key} 应标记系统不适用"
+            );
+        }
+        for key in [
+            "reminder_reliability_notification",
+            "reminder_reliability_exact_alarm",
+            "reminder_reliability_battery",
+            "reminder_reliability_widget",
+        ] {
+            assert!(
+                !has_text(&frame, &resolve_string(key).replacen("%1$s", &ready, 1)),
+                "{key} 不应编造已满足"
+            );
+        }
     }
 }

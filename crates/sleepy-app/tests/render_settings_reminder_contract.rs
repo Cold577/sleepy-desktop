@@ -26,6 +26,7 @@ fn gates() -> ReminderGatesSnapshot {
         fluid_enabled: false,
         daily_enabled: false,
         date_rules_enabled: false,
+        class_dnd_enabled: false,
     }
 }
 
@@ -53,6 +54,13 @@ fn frame_with_date_rules(
         makeup_workday: true,
         ordinary_weekend: true,
     };
+    let mut daily_choices = sleepy_app::screens::mine::settings::reminder::DailyReminderChoices {
+        today_enabled: false,
+        tomorrow_enabled: false,
+        today_time: "07:00".into(),
+        tomorrow_time: "22:00".into(),
+    };
+    let reliability = sleepy_app::screens::mine::settings::reminder::desktop_reliability_snapshot();
     let mut output = ctx.run_ui(input, |ui| {
         ui.scope_builder(egui::UiBuilder::new().max_rect(pane), |ui| {
             ui.set_clip_rect(pane);
@@ -64,6 +72,10 @@ fn frame_with_date_rules(
                 attention,
                 &mut choices,
                 &mut before,
+                &mut daily_choices,
+                "reminder_daily_today_preview",
+                "reminder_tomorrow_preview",
+                &reliability,
             );
         });
     });

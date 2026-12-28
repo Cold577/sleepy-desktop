@@ -41,11 +41,14 @@ pub enum ReminderPageRowKind {
     TableReminderCard {
         master_enabled: bool,
     },
-    Card,
     Navigate,
     BeforeClassCard,
     DateRulesCard,
     DailyCard,
+    /// 上课免打扰卡(:1192-1217, 仅 master 开时出现)。
+    ClassDndCard,
+    /// 权限与后台运行卡(ReminderReliabilityCard :1509-1562, 恒在)。
+    PermissionsCard,
 }
 
 /// 页行 (顶层 LazyColumn item 序)。
@@ -63,6 +66,7 @@ pub struct ReminderGatesSnapshot {
     pub fluid_enabled: bool,
     pub daily_enabled: bool,
     pub date_rules_enabled: bool,
+    pub class_dnd_enabled: bool,
 }
 
 /// 日期规则关闭时也保留四项选择。
@@ -120,12 +124,12 @@ pub fn reminder_page_rows(gates: &ReminderGatesSnapshot, attention: bool) -> Vec
     if gates.master_enabled {
         rows.push(ReminderPageRow {
             key: "reminder_class_dnd",
-            kind: ReminderPageRowKind::Card,
+            kind: ReminderPageRowKind::ClassDndCard,
         });
     }
     rows.push(ReminderPageRow {
         key: "reminder_permissions",
-        kind: ReminderPageRowKind::Card,
+        kind: ReminderPageRowKind::PermissionsCard,
     });
     rows
 }
@@ -381,7 +385,9 @@ pub fn date_rules_card_rows(date_rules_enabled: bool) -> Vec<ReminderSubRow> {
     rows
 }
 
-/// classDnd 开关迁移 (:1199-1215)。
+/// classDnd 开关迁移 (:1199-1215)。桌面没有系统勿扰授权页, 调用方恒传
+/// policy_access_granted=true, 直接写真实设置(desktop::reminder_runtime::dnd_runtime::
+/// should_suppress_now 消费同一个 class_dnd_enabled 值), 只影响本应用通知静音。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClassDndOutcome {
     LaunchPolicySettings,
@@ -399,6 +405,51 @@ pub fn class_dnd_toggle(on: bool, policy_access_granted: bool) -> ClassDndOutcom
 /// 系统页回跳按实际授权落定 (:356-363)。
 pub fn policy_access_result(granted: bool) -> ClassDndOutcome {
     ClassDndOutcome::Persist(granted)
+}
+
+/// 权限与后台运行卡逐项状态(ReminderReliabilityCard :1509-1562 只消费
+/// notification/exactAlarm/battery/widget 四项; vendor/promoted 两项属于另一处
+/// 厂商实时卡片 UI, :895-930, 不在本卡)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReliabilityStatus {
+    Ready,
+    Missing,
+    /// 桌面没有对应探测代码, 真实状态未知, 不假装已验证。
+    Unknown,
+    /// 安卓专有概念(系统精确闹钟/电池优化/主屏小组件), 桌面结构性不适用。
+    NotApplicable,
+}
+
+impl ReliabilityStatus {
+    pub fn string_key(self) -> &'static str {
+        match self {
+            ReliabilityStatus::Ready => "reminder_reliability_ready",
+            ReliabilityStatus::Missing => "reminder_reliability_missing",
+            ReliabilityStatus::Unknown => "reminder_reliability_unknown",
+            ReliabilityStatus::NotApplicable => "reminder_reliability_not_applicable",
+        }
+    }
+}
+
+/// 权限与后台运行卡快照(:1509-1562 四行)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReliabilitySnapshot {
+    pub notification: ReliabilityStatus,
+    pub exact_alarm: ReliabilityStatus,
+    pub battery: ReliabilityStatus,
+    pub widget: ReliabilityStatus,
+}
+
+/// 桌面权限卡快照: 当前没有任何平台探测实现(通知权限查询、系统精确闹钟/电池优化/
+/// 小组件在桌面均不存在或未接线), 如实回报而不是编造一个已验证的结论——
+/// 通知权限标记未知; 其余三项是安卓专有概念, 桌面结构性不适用。
+pub fn desktop_reliability_snapshot() -> ReliabilitySnapshot {
+    ReliabilitySnapshot {
+        notification: ReliabilityStatus::Unknown,
+        exact_alarm: ReliabilityStatus::NotApplicable,
+        battery: ReliabilityStatus::NotApplicable,
+        widget: ReliabilityStatus::NotApplicable,
+    }
 }
 
 /// 时间选择器目标 (:107)。

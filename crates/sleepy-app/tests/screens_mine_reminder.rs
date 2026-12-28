@@ -32,6 +32,7 @@ fn gates_all_on() -> ReminderGatesSnapshot {
         fluid_enabled: true,
         daily_enabled: true,
         date_rules_enabled: true,
+        class_dnd_enabled: true,
     }
 }
 
