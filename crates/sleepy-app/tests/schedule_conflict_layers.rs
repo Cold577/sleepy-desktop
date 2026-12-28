@@ -1,0 +1,191 @@
+//! 冲突叠层绘制第 1 步取形测试(基线 CourseTableView.kt:1150-1260 聚簇 +
+//! ConflictCard.kt:433-760 叠层量测): 用真实 run_ui 跑网格并查
+//! ScheduleGridSnapshot::conflict_hits, 不解析 Shape::Rect 填色(叠层卡多了
+//! 1px 描边, 按填色匹配会漏卡)。本步只验证绘制几何, 不接点击。
+
+use egui::{Context, RawInput, Rect};
+use sleepy_app::render::conflict_paint::{ConflictHitKind, ConflictPaintConfig};
+use sleepy_app::render::pages::{show_schedule_page_dated, ScheduleCardStyle, SchedulePageEnv};
+use sleepy_app::screens::schedule::ScheduleOverrideSession;
+use sleepy_app::theme::fonts::install_fonts;
+use sleepy_app::theme::palette::light_scheme;
+use sleepy_core::model::Course;
+
+const TJ: &str = sleepy_core::time_table::DEFAULT_TIME_JSON;
+const COURSE_ARGB: u32 = 0xFFE57373;
+
+fn course(id: i64, day: i32, start_node: i32, step: i32) -> Course {
+    Course {
+        id,
+        day,
+        start_node,
+        step,
+        start_week: 1,
+        end_week: 20,
+        course_name: format!("课程{id}"),
+        ..Course::default()
+    }
+}
+
+fn conflict_cfg(style: &str, stack_inset: f32, rail_inset: f32) -> ConflictPaintConfig {
+    ConflictPaintConfig {
+        style: style.to_string(),
+        stack_inset,
+        rail_inset,
+        fold_size: 16.0,
+        session: ScheduleOverrideSession::default(),
+        default_top: std::collections::HashMap::new(),
+    }
+}
+
+/// 无头跑一帧课表页(叠层配置版), 返回手势快照(第 1 步恒 Some, 课程非空)。
+fn paint_and_snapshot(
+    courses: &[Course],
+    visible_days: &[i32],
+    cfg: &ConflictPaintConfig,
+) -> sleepy_app::render::pages::ScheduleGridSnapshot {
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let scheme = light_scheme();
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 1400.0),
+        )),
+        ..Default::default()
+    };
+    let courses = courses.to_vec();
+    let visible_days = visible_days.to_vec();
+    let mut snapshot = None;
+    // 首帧前先空画两帧暖身(字形纹理装载/布局稳定, 与现存测试同口径的保守做法)。
+    for _ in 0..2 {
+        let mut warm = ctx.run_ui(RawInput::default(), |_ui| {});
+        warm.textures_delta.clear();
+    }
+    let mut output = ctx.run_ui(input, |ui| {
+        snapshot = show_schedule_page_dated(
+            ui,
+            &scheme,
+            &courses,
+            Some(TJ),
+            &visible_days,
+            &SchedulePageEnv::default(),
+            &ScheduleCardStyle::default(),
+            &[],
+            false,
+            None,
+            Some(cfg),
+            |_| COURSE_ARGB,
+        );
+    });
+    output.textures_delta.clear();
+    snapshot.expect("第 1 步配置非空时课表页快照必须非空(可见天非空)")
+}
+
+fn rects_overlap(a: Rect, b: Rect) -> bool {
+    a.intersects(b)
+}
+
+#[test]
+fn same_slot_courses_overlap_instead_of_side_by_side() {
+    // 两门同日同节次课: 走叠层, 两张卡矩形重叠而不是分栏左右各半。
+    let courses = vec![course(1, 1, 1, 1), course(2, 1, 1, 1)];
+    let cfg = conflict_cfg("rail", 7.0, 7.0);
+    let snapshot = paint_and_snapshot(&courses, &[1], &cfg);
+    let hits: Vec<_> = snapshot
+        .conflict_hits
+        .iter()
+        .filter(|h| {
+            matches!(
+                h.kind,
+                ConflictHitKind::FrontCard | ConflictHitKind::BackCard
+            )
+        })
+        .collect();
+    assert_eq!(hits.len(), 2, "两门冲突课都应产出卡矩形命中");
+    let r0 = hits[0].rect;
+    let r1 = hits[1].rect;
+    assert!(
+        rects_overlap(r0, r1),
+        "冲突课叠层应重叠, 实得 {r0:?} vs {r1:?}"
+    );
+}
+
+#[test]
+fn rail_and_stack_offsets_match_configured_inset() {
+    // 顶卡右缘收窄量应等于配置的 topInset(rail/stack 各自一套),
+    // 验证偏好收窄量真被叠层几何消费, 不是写死常量。
+    let courses = vec![course(1, 1, 1, 1), course(2, 1, 1, 1)];
+    for (style, inset) in [("rail", 12.0_f32), ("stack", 9.0_f32)] {
+        let cfg = conflict_cfg(style, inset, inset);
+        let snapshot = paint_and_snapshot(&courses, &[1], &cfg);
+        let front = snapshot
+            .conflict_hits
+            .iter()
+            .find(|h| matches!(h.kind, ConflictHitKind::FrontCard))
+            .expect("必有一张顶卡");
+        // 顶卡右缘 = 列右缘(outer 内缩) - top_inset(outer 对两种样式一致,
+        // 故差值即 top_inset, 容差 1dp 覆盖浮点折算)。
+        // conflict_hits 矩形已按 pages.rs 同口径转换成局部域(减去
+        // rect.left_top()), cols_left 在同一局部域内恰为 time_w+gap_w
+        // (两者都已减去同一 origin), 故右缘公式不再叠加 origin。
+        let full_width_right = snapshot.time_w + snapshot.gap_w + snapshot.col_w - 2.0; // outer
+        let gap = full_width_right - front.rect.right();
+        assert!(
+            (gap - inset).abs() < 1.5,
+            "{style} 顶卡右缘收窄量应约等于配置 inset={inset}, 实得 {gap}"
+        );
+    }
+}
+
+#[test]
+fn custom_time_cluster_uses_lanes_and_does_not_overlap() {
+    // 簇内含自定时间课(own_time=true): 走分道模式, 矩形不重叠。
+    let mut lane_course = course(2, 1, 1, 1);
+    lane_course.own_time = true;
+    lane_course.start_time = "08:10".to_string();
+    lane_course.end_time = "08:55".to_string();
+    let courses = vec![course(1, 1, 1, 1), lane_course];
+    let cfg = conflict_cfg("rail", 7.0, 7.0);
+    let snapshot = paint_and_snapshot(&courses, &[1], &cfg);
+    let hits: Vec<_> = snapshot
+        .conflict_hits
+        .iter()
+        .filter(|h| {
+            matches!(
+                h.kind,
+                ConflictHitKind::FrontCard | ConflictHitKind::BackCard
+            )
+        })
+        .collect();
+    assert_eq!(hits.len(), 2, "分道簇两张卡都应产出矩形命中");
+    assert!(
+        !rects_overlap(hits[0].rect, hits[1].rect),
+        "分道模式矩形不应重叠, 实得 {:?} vs {:?}",
+        hits[0].rect,
+        hits[1].rect
+    );
+}
+
+#[test]
+fn non_conflicting_course_still_occupies_full_column_width() {
+    // 不冲突课仍走普通单卡, 占满列宽(第 1 步未改这条路径)。
+    let courses = vec![course(1, 1, 1, 1)];
+    let cfg = conflict_cfg("rail", 7.0, 7.0);
+    let snapshot = paint_and_snapshot(&courses, &[1], &cfg);
+    assert!(
+        snapshot.conflict_hits.is_empty(),
+        "不冲突课不产出冲突命中矩形"
+    );
+    let (course_out, rect) = snapshot
+        .cards
+        .first()
+        .expect("不冲突课仍应产出命中矩形供宿主长按浮起");
+    assert_eq!(course_out.id, 1);
+    let outer = 2.0;
+    assert!(
+        (rect.width() - (snapshot.col_w - 2.0 * outer)).abs() < 1.0,
+        "不冲突课应占满列宽, 实得 {}",
+        rect.width()
+    );
+}

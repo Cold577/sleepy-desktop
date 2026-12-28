@@ -607,6 +607,9 @@ pub struct ScheduleGridSnapshot {
     /// 快照携带灰日集合供浮起 lift 逐卡判灰。
     pub grey_days: Vec<i32>,
     pub cards: Vec<(Course, Rect)>,
+    /// 冲突叠层命中矩形(义务 13 接缝预留, 第 1 步只落数据不接手势; 旧入口
+    /// (conflict=None)恒空, 不改变旧快照消费方行为)。
+    pub conflict_hits: Vec<crate::render::conflict_paint::ConflictHit>,
 }
 
 /// 时间列宽(基线 CourseTableView.kt:343-374 timeW): three_line 走 threeLineWidthDp(全部行,
@@ -710,6 +713,7 @@ pub fn show_schedule_page(
         grey_days,
         dark,
         None,
+        None,
         color_of,
     )
 }
@@ -738,6 +742,7 @@ pub fn show_schedule_page_dated(
     grey_days: &[i32],
     dark: bool,
     date_ctx: Option<&ScheduleDateContext>,
+    conflict: Option<&crate::render::conflict_paint::ConflictPaintConfig>,
     color_of: impl Fn(&Course) -> u32,
 ) -> Option<ScheduleGridSnapshot> {
     if visible_days.is_empty() {
@@ -1133,12 +1138,53 @@ pub fn show_schedule_page_dated(
 
     // 义务 13 接缝: 逐卡命中矩形(本地域, 供宿主长按浮起入口)。
     let mut card_hits: Vec<(Course, Rect)> = Vec::new();
+    let mut conflict_hits: Vec<crate::render::conflict_paint::ConflictHit> = Vec::new();
     for (index, dow) in visible_days.iter().enumerate() {
         let col_x = cols_left + (day_w + gap_w) * index as f32;
         // 修复轮 P1-1: grid_day_lanes 是单日语义(merge_overlapping 不看 day),
         // 每列必须先过滤当日课程再调, 否则跨天同节次课被并簇错成半宽
         // (基线 CourseTableView.kt:2365-2394 按列冲突簇消费)。
         let day_courses: Vec<Course> = courses.iter().filter(|c| c.day == *dow).cloned().collect();
+        if let Some(cfg) = conflict {
+            // 第 1 步: 冲突课改叠层绘制, 不冲突课仍走普通单卡(占满列宽)。
+            let ctx = crate::render::conflict_paint::ConflictColumnCtx {
+                painter,
+                scheme,
+                env,
+                card_style,
+                geometry: &geometry,
+                body_y0,
+                row_h,
+                gap_h,
+                meal_gap_extra: band,
+                col_x,
+                col_w: day_w,
+                palette_dark,
+                is_grey: grey_set.contains(dow),
+            };
+            let hits = crate::render::conflict_paint::paint_day_conflicts(
+                &ctx,
+                &day_courses,
+                json,
+                cfg,
+                &color_of,
+            );
+            for hit in &hits {
+                card_hits.push((
+                    courses
+                        .iter()
+                        .find(|c| c.id == hit.course_id)
+                        .cloned()
+                        .unwrap_or_else(|| day_courses[0].clone()),
+                    hit.rect.translate(-rect.left_top().to_vec2()),
+                ));
+            }
+            conflict_hits.extend(hits.into_iter().map(|mut h| {
+                h.rect = h.rect.translate(-rect.left_top().to_vec2());
+                h
+            }));
+            continue;
+        }
         let lanes = crate::screens::schedule::conflict::grid_day_lanes(&day_courses, Some(json));
         for lane in lanes {
             let start_idx = (lane.course.start_node - 1).max(0) as f32;
@@ -1197,6 +1243,7 @@ pub fn show_schedule_page_dated(
         gap_h,
         grey_days: grey_days.to_vec(),
         cards: card_hits,
+        conflict_hits,
     })
 }
 
@@ -1207,7 +1254,8 @@ pub fn show_schedule_page_dated(
 /// 有副信息: 课名上半区居中 + 副信息贴底 9×scale maxLines2 fg@highContent;
 /// 灰日 holidayStyle=="strikethrough" → 删除线。
 #[allow(clippy::too_many_arguments)]
-fn paint_course_card(
+/// conflict_paint(簇内课卡复用底色/置灰/拖拽置灰决议)可见性放宽为 crate 内公开。
+pub(crate) fn paint_course_card(
     painter: &egui::Painter,
     scheme: &crate::theme::palette::WakeUpColorScheme,
     card_rect: Rect,

@@ -886,6 +886,7 @@ fn leak_id(id: String) -> &'static str {
 
 use sleepy_app::glass_host::pipeline::GlassHostState;
 use sleepy_app::host::wiring::{decide_shell_frame, ShellFrameDecision};
+use sleepy_app::render::conflict_paint::ConflictPaintConfig;
 use sleepy_app::render::nav::{show_bottom_nav, show_rail, NavStyle};
 use sleepy_app::render::pages::{
     render_schedule_topbar, show_manage_tab_styled, show_schedule_page_dated, show_today_page,
@@ -896,6 +897,7 @@ use sleepy_app::render::widgets_paint::{
     show_today_widget, show_two_day_widget, show_week_grid_compact_widget, show_week_list_widget,
     show_week_view_widget, week_grid_max_node,
 };
+use sleepy_app::screens::schedule::ScheduleOverrideSession;
 use sleepy_app::screens::today::model::{build_today_view_model, TodayInput};
 use sleepy_app::shell::layout::{
     split_geometry, CARD_CORNER_RADIUS, DOCK_BOTTOM_FLOAT, DOCK_CAPSULE_HEIGHT, GUTTER_WIDTH,
@@ -2067,6 +2069,17 @@ fn paint_schedule_pane(
             current_week: week,
             today: golden_date(),
         };
+        // 固定默认配置(不走偏好/会话, 基线截图目标恒定): rail 样式 + core 出厂
+        // 收窄量(sleepy_core::prefs::keys::CONFLICT_TOP_INSET_DEFAULT), 会话态与
+        // 默认置顶表均空。
+        let conflict_cfg = ConflictPaintConfig {
+            style: "rail".to_string(),
+            stack_inset: sleepy_core::prefs::keys::CONFLICT_TOP_INSET_DEFAULT,
+            rail_inset: sleepy_core::prefs::keys::CONFLICT_TOP_INSET_DEFAULT,
+            fold_size: sleepy_core::prefs::keys::CONFLICT_FOLD_SIZE_DEFAULT,
+            session: ScheduleOverrideSession::default(),
+            default_top: std::collections::HashMap::new(),
+        };
         show_schedule_page_dated(
             ui,
             scheme,
@@ -2078,6 +2091,7 @@ fn paint_schedule_pane(
             &[],
             dark,
             Some(&date_ctx),
+            Some(&conflict_cfg),
             |c| colors.get(&c.id).copied().unwrap_or(neutral),
         );
     });
