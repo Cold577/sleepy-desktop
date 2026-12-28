@@ -298,9 +298,8 @@ enum Subpage {
     WidgetSettings,
     /// 单表节假日子页 (安卓 `SleepyNavHost.kt:436-443`
     /// `TableHoliday(tableId)`): 携带课表编号, 类型与
-    /// `ShellApp::pipeline::selected_table_id()` 一致。入口按钮留给
-    /// 后续批次接线, 当前仍无入口可达。
-    #[allow(dead_code)]
+    /// `ShellApp::pipeline::selected_table_id()` 一致。入口: 编辑课表页
+    /// 调休入口行(`EditTableScreen.kt:360-366`)。
     TableHoliday(i64),
     /// B00 预埋位: 新建作息表整页, 真实实现与接线归 G01, 当前无入口可达。
     #[allow(dead_code)]

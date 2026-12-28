@@ -38,6 +38,7 @@ use sleepy_jw::pipeline::smart_config::{
 };
 
 use crate::render::measure::TextMeasurer as _;
+use crate::render::icons::{paint_icon, KEYBOARD_ARROW_RIGHT_ROUNDED};
 use crate::screens::manage::courses::CourseGroup;
 use crate::screens::manage::edit_table::{
     assignment_cards_per_row, auto_derive_sync, break_display_label, duration_display_label,
@@ -741,6 +742,10 @@ pub enum EditTableAction {
     /// 作息表 Tab 选择(TimeSlotEditor.kt:232-236 onSelectPeriodTable):
     /// None = 未绑定; 选中态由调用方持有(pendingBind), 组件内零写库。
     SelectPeriodBind(Option<i64>),
+    /// 调休入口行点击(EditTableScreen.kt:360-366 `AppearanceNavigationRow`
+    /// `onClick = { onOpenHoliday(table.id) }`): 携带课表编号归调用方持有
+    /// (本函数已知 table.id 来自调用方, 不在组件内重复传参), 组件内零写库。
+    OpenHoliday,
 }
 
 /// resolve_string 简写(编辑器消费面内高频)。
@@ -1514,6 +1519,51 @@ pub fn show_edit_table_form(
     )
 }
 
+/// 调休入口行(`AppearanceNavigationRow` 经典分支, `AppearanceNavigationRow.kt:38-59`):
+/// 整行圆角卡(bg surfaceContainer, shape medium=12), 横向内边距 16、纵向内边距 16,
+/// 标题左对齐占满剩余宽, 行尾箭头 KEYBOARD_ARROW_RIGHT_ROUNDED(:52-57, tint
+/// onSurfaceVariant, 不乘 inactive alpha, 行不带 disabled 态)。glasmio 分支
+/// (`SettingsGroupedList`/`SettingsListRow`)桌面未落地的 isGlasmioSettings 判据不在本函数
+/// 消费(与本文件其余管理页族同口径, 只画经典分支), 真实实现与接线归本批(I)。
+fn paint_holiday_entry_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme) -> bool {
+    let title = crate::render::strings::resolve_string("settings_holiday_title_rules");
+    let frame = egui::Frame::new()
+        .fill(scheme.surface_container)
+        .corner_radius(egui::CornerRadius::same(corner_radius(ShapeToken::Medium) as u8))
+        .inner_margin(egui::Margin::symmetric(16, 16));
+    let mut clicked = false;
+    let inner = frame.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new(
+                egui::RichText::new(&title)
+                    .color(scheme.on_surface)
+                    .size(text_format(TypeToken::BodyLarge).size),
+            ));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+                paint_icon(
+                    ui.painter(),
+                    &KEYBOARD_ARROW_RIGHT_ROUNDED,
+                    rect,
+                    scheme.on_surface_variant,
+                );
+            });
+        });
+    });
+    if ui
+        .interact(
+            inner.response.rect,
+            ui.scope_id().with("edit_table_holiday"),
+            egui::Sense::click(),
+        )
+        .clicked()
+    {
+        clicked = true;
+    }
+    clicked
+}
+
 /// 带 TimeSlotEditor 会话态的编辑表单(main.rs 消费入口): 节次段整体走
 /// show_time_slot_editor(TimeSlotEditor.kt:186-247 三 Tab), 其余段不变。
 #[allow(clippy::too_many_arguments)]
@@ -1550,6 +1600,11 @@ pub fn show_edit_table_form_with_editor(
                 action = Some(editor_action);
             }
             ui.separator();
+            // 调休入口行(EditTableScreen.kt:360-366 `AppearanceNavigationRow`,
+            // tag=edit_table_holiday): 紧跟节次行、早于策略组/保存, 始终可见, 无显示条件。
+            if paint_holiday_entry_row(ui, scheme) {
+                action = Some(EditTableAction::OpenHoliday);
+            }
             // 三选项策略组(ScheduleEditPolicyState): 决策只登记, 保存时由模型落库。
             for (policy, label) in [
                 (SchedulePolicy::None, "edit_policy_none"),
