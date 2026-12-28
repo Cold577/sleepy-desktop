@@ -2,12 +2,44 @@
 use crate::{styled_label, ShellApp};
 use sleepy_app::render::pages::{show_schedule_page_dated, ScheduleDateContext};
 use sleepy_app::render::strings::resolve_string;
+use sleepy_app::screens::schedule::float_drag::CourseFloatState;
 use sleepy_app::theme::course_color::pick_course_color_int;
 use sleepy_app::theme::metrics::CTA_BUTTON_HEIGHT_DP;
 use sleepy_app::theme::palette::WakeUpColorScheme;
 use sleepy_app::theme::type_scale::{text_format, TypeToken};
 use sleepy_core::prefs::store::UiStyle;
 use std::collections::HashMap;
+
+/// 浮卡会话态以课表 id 为 key(ScheduleScreen.kt:185
+/// remember(selectedTableId))登记等价: 首帧(key=None)不算改变,
+/// 之后课表 id 变化即收层。换课表入口不止一处(顶栏切换、全部课表页、
+/// main.rs 教务更新流程等), 故在 paint_schedule 绘制入口统一判断,
+/// 不逐个入口补收层调用; 空课表页与 Full 周视图同样要登记本次课表 id。
+pub(crate) fn sync_float_table_session(
+    float_state: &mut CourseFloatState,
+    key: &mut Option<Option<i64>>,
+    table_id: Option<i64>,
+) {
+    if let Some(prev) = *key {
+        if prev != table_id {
+            float_state.dismiss();
+        }
+    }
+    *key = Some(table_id);
+}
+
+/// ScheduleScreen.kt:180/186 LaunchedEffect(viewMode): 两方向切换
+/// (卡片↔周视图)都收掉快加选区与浮卡; 点当前已选中的模式值不变不收。
+pub(crate) fn apply_view_mode_change(
+    app: &mut ShellApp,
+    mode: sleepy_app::screens::schedule::topbar::ViewMode,
+) {
+    if mode != app.schedule_view_mode {
+        app.schedule_view_mode = mode;
+        app.quick_add_state.dismiss();
+        app.float_state.dismiss();
+    }
+}
 
 pub(crate) fn paint_schedule(
     app: &mut ShellApp,
@@ -16,6 +48,13 @@ pub(crate) fn paint_schedule(
     dark: bool,
     neutral: u32,
 ) {
+    // ScheduleScreen.kt:185-186 floatState remember(selectedTableId) +
+    // LaunchedEffect(viewMode) 等价之一: 换课表收浮卡, 覆盖空态/两种视图。
+    sync_float_table_session(
+        &mut app.float_state,
+        &mut app.schedule_float_table_key,
+        app.pipeline.selected_table_id(),
+    );
     // ScheduleScreen.kt:218–266 按整表课程分流，选中周为空仍保留正常视图。
     if app.pipeline.tables().is_empty() || app.pipeline.courses().is_empty() {
         app.schedule_snapshot = None;
@@ -155,7 +194,7 @@ fn paint_populated_schedule(
             app.schedule_view_mode,
             optical,
         ) {
-            app.schedule_view_mode = mode;
+            apply_view_mode_change(app, mode);
         }
     }
     if app.schedule_view_mode == sleepy_app::screens::schedule::topbar::ViewMode::Full {
@@ -1253,5 +1292,105 @@ mod empty_schedule_golden {
                 .expect(scene);
             assert_eq!(primary_button.height(), CTA_BUTTON_HEIGHT_DP, "{scene}");
         }
+    }
+}
+
+#[cfg(test)]
+mod schedule_session_state_tests {
+    use super::*;
+    use sleepy_app::screens::schedule::topbar::ViewMode;
+    use sleepy_app::screens::schedule::QuickAddRange;
+    use sleepy_core::prefs::store::{AppPrefs, JsonFilePrefs};
+
+    fn minimal_app() -> ShellApp {
+        let repo = sleepy_app::host::repo::Repo::new(
+            sleepy_core::db::open_memory().unwrap(),
+            AppPrefs::new(JsonFilePrefs::in_memory()),
+            (|| 1_700_000_000_000) as fn() -> i64,
+        );
+        ShellApp::with_repo(repo, None)
+    }
+
+    fn sample_course() -> sleepy_core::model::Course {
+        sleepy_core::model::Course::default()
+    }
+
+    // ScheduleScreen.kt:185 remember(selectedTableId): 首帧(key=None)无旧值
+    // 可比, 不算改变, 不应收掉浮卡。
+    #[test]
+    fn float_table_session_first_paint_is_not_a_change() {
+        let mut float_state = CourseFloatState::default();
+        float_state.course = Some(sample_course());
+        let mut key: Option<Option<i64>> = None;
+        sync_float_table_session(&mut float_state, &mut key, Some(1));
+        assert!(float_state.course.is_some());
+        assert_eq!(key, Some(Some(1)));
+    }
+
+    // 同一课表内换周(跨周拖动)不应收掉浮卡 — 浮卡 key 只认课表 id。
+    #[test]
+    fn float_table_session_same_table_across_weeks_keeps_float() {
+        let mut float_state = CourseFloatState::default();
+        float_state.course = Some(sample_course());
+        let mut key = Some(Some(1));
+        sync_float_table_session(&mut float_state, &mut key, Some(1));
+        assert!(float_state.course.is_some());
+    }
+
+    // 换课表(顶栏切换/全部课表页/main.rs 教务更新流程等任一入口殊途同归到
+    // paint_schedule 绘制入口)应收掉浮卡。
+    #[test]
+    fn float_table_session_table_switch_dismisses_float() {
+        let mut float_state = CourseFloatState::default();
+        float_state.course = Some(sample_course());
+        let mut key = Some(Some(1));
+        sync_float_table_session(&mut float_state, &mut key, Some(2));
+        assert!(float_state.course.is_none());
+        assert_eq!(key, Some(Some(2)));
+    }
+
+    // ScheduleScreen.kt:180/186 LaunchedEffect(viewMode): 卡片→周视图、
+    // 周视图→卡片两个方向都要收掉快加选区与浮卡。
+    #[test]
+    fn view_mode_change_dismisses_both_in_either_direction() {
+        for (from, to) in [
+            (ViewMode::Cards, ViewMode::Full),
+            (ViewMode::Full, ViewMode::Cards),
+        ] {
+            let mut app = minimal_app();
+            app.schedule_view_mode = from;
+            app.quick_add_state.select(QuickAddRange {
+                day: 1,
+                start_node: 0,
+                end_node: 0,
+            });
+            app.float_state.course = Some(sample_course());
+            apply_view_mode_change(&mut app, to);
+            assert_eq!(app.schedule_view_mode, to, "{from:?}->{to:?}");
+            assert!(
+                app.quick_add_state.selection.is_none(),
+                "{from:?}->{to:?} 应收掉快加选区"
+            );
+            assert!(
+                app.float_state.course.is_none(),
+                "{from:?}->{to:?} 应收掉浮卡"
+            );
+        }
+    }
+
+    // 点当前已选中的模式(新值等于旧值)不应清空任何会话态。
+    #[test]
+    fn view_mode_tap_on_current_mode_does_not_dismiss() {
+        let mut app = minimal_app();
+        app.schedule_view_mode = ViewMode::Cards;
+        app.quick_add_state.select(QuickAddRange {
+            day: 1,
+            start_node: 0,
+            end_node: 0,
+        });
+        app.float_state.course = Some(sample_course());
+        apply_view_mode_change(&mut app, ViewMode::Cards);
+        assert!(app.quick_add_state.selection.is_some());
+        assert!(app.float_state.course.is_some());
     }
 }

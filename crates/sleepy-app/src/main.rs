@@ -1035,6 +1035,10 @@ struct ShellApp {
     quick_add_state: sleepy_app::screens::schedule::QuickAddState,
     /// remember 键登记(键变重建选区态)。
     quick_add_key: Option<(Option<i64>, i32)>,
+    /// 浮卡会话态以课表 id 为 key(ScheduleScreen.kt:185
+    /// remember(selectedTableId))登记; None = 尚未绘制过首帧,
+    /// paint_schedule 统一判断, 换课表入口不逐个补。
+    schedule_float_table_key: Option<Option<i64>>,
     /// 空格子长按判型(FloatOccurrence 同判型; 桌面 floatAware 恒真,
     /// B 契约轻点无动作、长按才起选区)。
     quick_add_press: sleepy_app::screens::schedule::QuickAddPressTracker,
@@ -1339,6 +1343,7 @@ impl ShellApp {
             schedule_override_session: Default::default(),
             quick_add_state: Default::default(),
             quick_add_key: None,
+            schedule_float_table_key: None,
             quick_add_press: Default::default(),
             quick_add_capsule: None,
             schedule_session_active: true,
