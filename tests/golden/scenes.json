@@ -293,6 +293,17 @@
       "fixture": "golden"
     },
     {
+      "id": "jw_glass_capture_bar_scenes",
+      "batch": "G06-11",
+      "enabled": true,
+      "kind": "component",
+      "themes": ["glass_light", "glass_dark"],
+      "components": ["jw_glass_capture_bar"],
+      "width": 480,
+      "height": 320,
+      "fixture": "golden"
+    },
+    {
       "id": "schedule_header_variants",
       "batch": "P0",
       "enabled": true,

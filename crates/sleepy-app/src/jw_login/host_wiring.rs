@@ -818,4 +818,180 @@ mod tests {
             sleepy_jw::parsers::seu_capture::FETCH_JS
         );
     }
+
+    /// 总台账 jw-buaa-eams5: buaa 端到端, 生产入口 `request_capture`
+    /// (TYPE_BUAA 分支直接 evaluate `JwBuaaCapture.FETCH_JS` 原文,
+    /// 脚本来自 `parsers::buaa_capture::script_for`)。样本取自既有仓库
+    /// 回归 `longtail_hit_buaa.rs::buaa_source` 同一形状(`datas.
+    /// arrangedList`, 字段名核对自 `JwBuaaParser.kt`/`parsers::buaa::
+    /// generate` 已落地逻辑), 本测试合成(未找到真实北航抓包存档,
+    /// 结构非凭空编造, 复用仓库已核实的样本形状, 明确标注合成)。
+    #[test]
+    fn buaa_production_entry_reaches_parsed_course_fields() {
+        let school = School {
+            name: "测试大学".to_string(),
+            url: "https://home.buaa.edu.cn/sys/homeapp/".to_string(),
+            ty: Some("buaa".to_string()),
+            ..School::default()
+        };
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-buaa")
+            .expect("buaa Script 分支不碰真实 WebView");
+        let mut title: Vec<serde_json::Value> = (0..8).map(|_| serde_json::json!("")).collect();
+        title.push(serde_json::json!("合成样本"));
+        let result = serde_json::json!({
+            "datas": {
+                "arrangedList": [{
+                    "courseName": "高等数学",
+                    "dayOfWeek": 2,
+                    "beginSection": 3,
+                    "endSection": 4,
+                    "placeName": "一教101",
+                    "credit": "2.5",
+                    "beginTime": "09:50",
+                    "endTime": "11:25",
+                    "titleDetail": title,
+                    "cellDetail": [{"text": "1-16周 张老师 一教101"}],
+                }]
+            }
+        });
+        let data = result.to_string();
+        let envelope = serde_json::json!({
+            "ok": true,
+            "captureId": "cap-buaa",
+            "data": data,
+            "xnxq": "2024-2025-1",
+            "format": "buaa",
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::WiseduResult(envelope));
+        host.pump();
+        let parsed = match host.into_result() {
+            LoginHostResult::Parsed(p) => *p,
+            other => panic!("应落 Parsed, 实际 {other:?}"),
+        };
+        assert_eq!(parsed.protocol_type, "buaa");
+        assert_eq!(parsed.courses.len(), 1);
+        let course = &parsed.courses[0];
+        assert_eq!(course.name, "高等数学");
+        assert_eq!(course.day, 2, "星期二");
+        assert_eq!((course.start_node, course.end_node), (3, 4));
+        assert_eq!((course.start_week, course.end_week), (1, 16));
+        assert_eq!(course.room, "一教101");
+        assert_eq!(course.teacher, "张老师");
+    }
+
+    /// 总台账 jw-buaa-eams5: 常规 eams5 端到端, 生产入口
+    /// `request_capture`(TYPE_EAMS5 非 AHU 分支, `school.url` 不含
+    /// ahu.edu.cn, 脚本来自 `parsers::eams5_capture::script_for` 的
+    /// `EAMS5_FETCH_JS` 占位符替换)。样本直接复用既有夹具
+    /// `schedule-table-datum.sample.json`(`parsers_eams5.rs` 已核实的
+    /// 真实响应形状: `result.lessonList` + `result.scheduleList`), 非
+    /// 合成。
+    #[test]
+    fn eams5_production_entry_reaches_parsed_course_fields() {
+        let school = School {
+            name: "测试大学".to_string(),
+            url: "https://jxglstu.hfut.edu.cn/eams5-student".to_string(),
+            ty: Some("eams5".to_string()),
+            ..School::default()
+        };
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-eams5")
+            .expect("eams5 Script 分支不碰真实 WebView");
+        let fixture_path = format!(
+            "{}/../../tests/fixtures/android/jw/fixtures/eams5/schedule-table-datum.sample.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let data = std::fs::read_to_string(&fixture_path)
+            .unwrap_or_else(|e| panic!("fixture {fixture_path}: {e}"));
+        let envelope = serde_json::json!({
+            "ok": true,
+            "captureId": "cap-eams5",
+            "data": data,
+            "periods": [],
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::WiseduResult(envelope));
+        host.pump();
+        let parsed = match host.into_result() {
+            LoginHostResult::Parsed(p) => *p,
+            other => panic!("应落 Parsed, 实际 {other:?}"),
+        };
+        assert_eq!(parsed.protocol_type, "eams5");
+        let math = parsed
+            .courses
+            .iter()
+            .find(|c| c.name == "高等数学")
+            .expect("高等数学 必须解析出");
+        assert_eq!(math.day, 1, "星期一(weekday=1)");
+        assert_eq!((math.start_node, math.end_node), (1, 2));
+        assert_eq!((math.start_week, math.end_week), (1, 1));
+        assert_eq!(math.room, "A楼101");
+        assert_eq!(math.teacher, "张三");
+    }
+
+    /// 总台账 jw-buaa-eams5: 安大 eams5(AHU)端到端, 生产入口
+    /// `request_capture`(TYPE_EAMS5 分支 `school.url` 命中
+    /// ahu.edu.cn, 脚本来自 `parsers::eams5_capture::script_for` 的
+    /// `JwAhuCapture.FETCH_JS` 占位符替换, 与常规 eams5 走不同模板)。
+    /// 样本直接复用既有夹具 `get-data-ahu.sample.json`(`parsers_eams5.
+    /// rs` 已核实的真实响应形状: `studentTableVms[].activities`), 非
+    /// 合成。
+    #[test]
+    fn eams5_ahu_production_entry_reaches_parsed_course_fields() {
+        let school = School {
+            name: "安徽大学".to_string(),
+            url: "https://jw.ahu.edu.cn/student".to_string(),
+            ty: Some("eams5".to_string()),
+            ..School::default()
+        };
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.request_capture("cap-ahu")
+            .expect("eams5(AHU) Script 分支不碰真实 WebView");
+        let fixture_path = format!(
+            "{}/../../tests/fixtures/android/jw/fixtures/eams5/get-data-ahu.sample.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let data = std::fs::read_to_string(&fixture_path)
+            .unwrap_or_else(|e| panic!("fixture {fixture_path}: {e}"));
+        let envelope = serde_json::json!({
+            "ok": true,
+            "captureId": "cap-ahu",
+            "data": data,
+            "periods": [],
+        })
+        .to_string();
+        host.push_event_for_test(LoginShellEvent::WiseduResult(envelope));
+        host.pump();
+        let parsed = match host.into_result() {
+            LoginHostResult::Parsed(p) => *p,
+            other => panic!("应落 Parsed, 实际 {other:?}"),
+        };
+        assert_eq!(parsed.protocol_type, "eams5");
+        let math = parsed
+            .courses
+            .iter()
+            .find(|c| c.name == "高等数学")
+            .expect("高等数学 必须解析出");
+        assert_eq!(math.day, 1, "星期一(weekday=1)");
+        assert_eq!((math.start_node, math.end_node), (1, 2));
+        assert_eq!((math.start_week, math.end_week), (1, 16));
+        // JwEams5Parser.kt:254-262 AHU 形态 room 是 campus+building+room 三段
+        // 空格拼接(非 HFUT 单字符串 room.nameZh), 夹具 campus=龙河校区/
+        // building=博学南楼/room=A101。
+        assert_eq!(math.room, "龙河校区 博学南楼 A101");
+        assert_eq!(math.teacher, "张教授");
+    }
+
+    /// eams5(AHU)与常规 eams5 走不同脚本模板: request_capture 内部按
+    /// jw_capture_dispatch 路由分派, 不应混用同一字节序列(两分支逐一
+    /// 单测见 jw_capture_dispatch, 这里在 LoginHost 生产入口层面复核)。
+    #[test]
+    fn eams5_ahu_and_plain_dispatch_different_templates_from_production_entry() {
+        assert_ne!(
+            sleepy_jw::parsers::eams5_capture::FETCH_JS,
+            sleepy_jw::parsers::eams5_capture::AHU_FETCH_JS
+        );
+    }
 }

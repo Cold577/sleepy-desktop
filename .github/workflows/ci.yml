@@ -186,10 +186,15 @@ jobs:
     # 2026-12-27 两次挂死实证 (run 52133952165 attempt1 job
     # 161207080479 卡 71 分钟人工取消): 日志定格在 "smoke gtk coexist
     # (linux xvfb, G12)" 步, 子进程 stdout 末行为 SpiRegistry 就绪,
-    # 之后父测试 run_scene_subprocess 的 Command::output() 无超时地
-    # 永久等子进程退出, 子进程自身日志因未 flush 到父进程而不可见,
-    # 挂死时子进程在做什么未能判定, 根因未定。本批只加超时兜底,
-    # 不改 run_scene_subprocess 或任何场景体逻辑。
+    # 之后父测试卡住。当时的描述("Command::output() 无超时地永久等")已被
+    # 之后的代码推翻: run_scene_subprocess 早就改成了 try_wait 轮询 +
+    # SCENE_SUBPROCESS_TIMEOUT(见 smoke.rs), 不是无超时的一次性 output()
+    # 等待; 2026-12-27 记录的那两次挂死仍然是在这个有超时的轮询分支里卡住
+    # SCENE_SUBPROCESS_TIMEOUT 之久才被判超时杀掉, 并不是等待本身没有上限。
+    # 子进程自身日志因未 flush 到父进程而不可见, 挂死时子进程在做什么未能
+    # 判定, 根因未定。fix/gtk-exit-hang 批加了 kill 前的 /proc + gdb 线程栈
+    # 诊断(超时分支里才会跑到), 60 次重复复现尝试 0/60 命中, 根因仍未定,
+    # 不改 run_scene_subprocess 的等待逻辑或任何场景体逻辑。
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -213,7 +218,8 @@ jobs:
             libayatana-appindicator3-dev git \
             xvfb mesa-utils libgl1-mesa-dri libegl-mesa0 \
             dbus-x11 at-spi2-core \
-            libxkbcommon-x11-0 libxkbcommon0
+            libxkbcommon-x11-0 libxkbcommon0 \
+            gdb
       - uses: actions/checkout@v4
       - name: drop local mirror config (CI 直连 crates.io)
         shell: bash
