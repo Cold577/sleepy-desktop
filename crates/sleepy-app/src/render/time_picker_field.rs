@@ -135,7 +135,7 @@ mod tests {
     ) -> egui::FullOutput {
         ctx.run_pass(input, |ctx| {
             egui::Window::new("tp_field_test")
-                .id(egui::Id::new("tp_field_test"))
+                .id(egui::Id::unique("tp_field_test"))
                 .fixed_pos(Pos2::ZERO)
                 .title_bar(false)
                 .resizable(false)
@@ -204,7 +204,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.all_styles_mut(|s| s.animation_time = 0.0);
         let scheme = crate::theme::palette::light_scheme();
-        let id = Id::new("tp_field_outside_test");
+        let id = Id::unique("tp_field_outside_test");
         let mut value = "09:00".to_string();
         let width = 120.0;
         // 字段矩形贴在 (0,0)，宽 120、高 56，点字段中心打开弹窗。
@@ -234,7 +234,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.all_styles_mut(|s| s.animation_time = 0.0);
         let scheme = crate::theme::palette::light_scheme();
-        let id = Id::new("tp_field_inside_test");
+        let id = Id::unique("tp_field_inside_test");
         let mut value = "09:00".to_string();
         let width = 120.0;
         click_at(

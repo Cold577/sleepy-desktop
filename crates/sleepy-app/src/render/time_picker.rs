@@ -826,7 +826,7 @@ mod tests {
     ) -> egui::FullOutput {
         ctx.run_pass(input, |ctx| {
             egui::Window::new("tp_header_test")
-                .id(egui::Id::new("tp_header_test"))
+                .id(egui::Id::unique("tp_header_test"))
                 .fixed_pos(Pos2::ZERO)
                 .title_bar(false)
                 .resizable(false)
@@ -951,7 +951,7 @@ mod tests {
     ) -> egui::FullOutput {
         ctx.run_pass(input, |ctx| {
             egui::Window::new("tp_dial_test")
-                .id(egui::Id::new("tp_dial_test"))
+                .id(egui::Id::unique("tp_dial_test"))
                 .fixed_pos(Pos2::ZERO)
                 .title_bar(false)
                 .resizable(false)
