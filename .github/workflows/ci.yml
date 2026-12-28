@@ -203,7 +203,14 @@ jobs:
           - os: windows-latest
             container: ""
           - os: ubuntu-latest
-            container: ubuntu:22.04
+            # fix/smoke-gtk-exit: 仅本作业给容器加 --cap-add=SYS_PTRACE,
+            # 让既有的 kill 前 /proc + gdb 线程栈诊断以后能真正附加抓到
+            # 调用栈(此前作业容器无 ptrace 权限, gdb 报 ptrace:
+            # Inappropriate ioctl for device); 不改 timeout-minutes,
+            # 不加重试, 其余作业的 container 矩阵不动。
+            container:
+              image: ubuntu:22.04
+              options: --cap-add=SYS_PTRACE
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container || '' }}
     steps:
