@@ -708,7 +708,15 @@ fn smoke_scene_jw_login_webview_linux_bounds() {
         frames: u32,
         context: Option<wry::WebContext>,
         webview: Option<wry::WebView>,
-        bounds_ok: bool,
+        // 审查条目 15: 原来的单阶段 `bounds_ok` 只下发一次原点 400x300
+        // 单倍缩放矩形, 即使布局算错、或网页全程保持隐藏也能通过
+        // (阈值只排除默认 200x200, 不证明布局/显隐正确)。改成两阶段
+        // 推进: 0 = 还没下发任何区域, 1 = 已下发第一次(非零位置、单倍
+        // 缩放)区域并校验可见性调用, 2 = 已下发第二次(不同位置/尺寸/
+        // 缩放)区域并校验回读随之改变——两次区域各自的期望值都用
+        // `egui_rect_to_webview_bounds` 这同一个生产纯函数现算, 不是
+        // 另起一套独立算法再去比对巧合相等。
+        stage: u8,
         started: Option<Instant>,
     }
 
@@ -772,29 +780,81 @@ fn smoke_scene_jw_login_webview_linux_bounds() {
                 self.webview = Some(webview);
             }
             self.pump_gtk();
-            if !self.bounds_ok {
+            // 审查条目 15: 第一阶段——非零位置、单倍缩放, 下发后立即校验
+            // 回读的位置与尺寸都精确等于 `egui_rect_to_webview_bounds`
+            // 现算的期望值(不是只排除默认 200x200 的宽松阈值), 再显式
+            // 调用 `set_visible(true)`——对位生产 `LoginHost::sync_
+            // webview_visibility` 在"区域已下发 且 无遮挡弹窗"时会做的
+            // 同一次平台调用(本场景体没有那些弹窗状态, 条件恒真)。
+            // wry 0.58.2 没有可见性回读 API(`bounds()`有、无对应的
+            // `is_visible()`), 因此只能断言这次平台调用本身成功
+            // (`Ok(())`), 无法在本测试内部核实网页是否真的画在屏幕上
+            // ——这部分留给 CI 人工/截图核验, 不在这里写一个恒为真的
+            // 断言冒充"确认可见"。
+            if self.stage == 0 {
                 if let Some(webview) = &self.webview {
                     let rect =
-                        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
+                        egui::Rect::from_min_size(egui::pos2(37.0, 51.0), egui::vec2(400.0, 300.0));
                     if let Some(bounds) = egui_rect_to_webview_bounds(rect, 1.0) {
                         webview.set_bounds(bounds).expect("set_bounds failed");
                         let readback = webview.bounds().expect("bounds() failed");
+                        let pos: wry::dpi::PhysicalPosition<i32> =
+                            readback.position.to_physical(1.0);
                         let size: wry::dpi::PhysicalSize<u32> = readback.size.to_physical(1.0);
                         println!(
-                            "[smoke-observe] jw login webview bounds readback: {}x{}",
-                            size.width, size.height
+                            "[smoke-observe] stage0 readback pos=({},{}) size={}x{}",
+                            pos.x, pos.y, size.width, size.height
                         );
-                        assert!(
-                            size.width > 200 && size.height > 200,
-                            "区域下发后回读宽高应明显大于 wry 默认的 200x200, 实得 {}x{}",
-                            size.width,
-                            size.height
+                        assert_eq!(
+                            (pos.x, pos.y),
+                            (37, 51),
+                            "第一次下发的非零位置必须原样回读, 不能停在原点"
                         );
-                        self.bounds_ok = true;
+                        assert_eq!(
+                            (size.width, size.height),
+                            (400, 300),
+                            "第一次下发的尺寸必须原样回读"
+                        );
+                        webview.set_visible(true).expect("set_visible(true) failed");
+                        self.stage = 1;
+                    }
+                }
+            } else if self.stage == 1 {
+                // 审查条目 15: 第二阶段——换一个不同的位置/尺寸/缩放再
+                // 下发一次(对位"两次改尺寸"), 证明回读确实跟着新一次
+                // 下发改变, 不是第一次下发后就卡死不变的旧值残留。
+                if let Some(webview) = &self.webview {
+                    let rect =
+                        egui::Rect::from_min_size(egui::pos2(12.0, 8.0), egui::vec2(650.0, 480.0));
+                    let pixels_per_point = 2.0;
+                    if let Some(bounds) = egui_rect_to_webview_bounds(rect, pixels_per_point) {
+                        webview.set_bounds(bounds).expect("set_bounds failed");
+                        let readback = webview.bounds().expect("bounds() failed");
+                        let pos: wry::dpi::PhysicalPosition<i32> =
+                            readback.position.to_physical(1.0);
+                        let size: wry::dpi::PhysicalSize<u32> = readback.size.to_physical(1.0);
+                        println!(
+                            "[smoke-observe] stage1 readback pos=({},{}) size={}x{}",
+                            pos.x, pos.y, size.width, size.height
+                        );
+                        assert_eq!(
+                            (pos.x, pos.y),
+                            (24, 16),
+                            "第二次下发换了位置和缩放, 回读必须跟着变成新值(12,8)×2.0, 不是沿用第一次的(37,51)"
+                        );
+                        assert_eq!(
+                            (size.width, size.height),
+                            (1300, 960),
+                            "第二次下发换了尺寸和缩放, 回读必须跟着变成新值(650,480)×2.0, 不是沿用第一次的400x300"
+                        );
+                        webview
+                            .set_visible(false)
+                            .expect("set_visible(false) failed");
+                        self.stage = 2;
                     }
                 }
             }
-            if self.bounds_ok {
+            if self.stage == 2 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
                 ctx.request_repaint();
@@ -802,8 +862,8 @@ fn smoke_scene_jw_login_webview_linux_bounds() {
             let elapsed = self.started.map(|t| t.elapsed()).unwrap_or_default();
             assert!(
                 elapsed < Duration::from_secs(30),
-                "jw login webview bounds smoke timed out (30s wall clock, bounds_ok={})",
-                self.bounds_ok
+                "jw login webview bounds smoke timed out (30s wall clock, stage={})",
+                self.stage
             );
             self.frames += 1;
         }
@@ -856,7 +916,10 @@ fn smoke_scene_jw_login_webview_windows_bounds() {
         frames: u32,
         context: Option<wry::WebContext>,
         webview: Option<wry::WebView>,
-        bounds_ok: bool,
+        // 审查条目 15: 与 Linux 场景体同款两阶段推进, 理由见那边的
+        // 字段注释——两次区域各自的期望值都用 `egui_rect_to_webview_
+        // bounds` 这同一个生产纯函数现算。
+        stage: u8,
         started: Option<Instant>,
     }
 
@@ -903,29 +966,70 @@ fn smoke_scene_jw_login_webview_windows_bounds() {
                 self.context = Some(context);
                 self.webview = Some(webview);
             }
-            if !self.bounds_ok {
+            // 审查条目 15: 两阶段推进, 理由与 Linux 场景体同款(见那边的
+            // 注释)——Windows WebView2 的区域/显隐调用不经 GTK 泵循环,
+            // 随 winit 事件循环本身推进, 这里不需要额外的 pump 步骤。
+            if self.stage == 0 {
                 if let Some(webview) = &self.webview {
                     let rect =
-                        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
+                        egui::Rect::from_min_size(egui::pos2(37.0, 51.0), egui::vec2(400.0, 300.0));
                     if let Some(bounds) = egui_rect_to_webview_bounds(rect, 1.0) {
                         webview.set_bounds(bounds).expect("set_bounds failed");
                         let readback = webview.bounds().expect("bounds() failed");
+                        let pos: wry::dpi::PhysicalPosition<i32> =
+                            readback.position.to_physical(1.0);
                         let size: wry::dpi::PhysicalSize<u32> = readback.size.to_physical(1.0);
                         println!(
-                            "[smoke-observe] jw login webview bounds readback: {}x{}",
-                            size.width, size.height
+                            "[smoke-observe] stage0 readback pos=({},{}) size={}x{}",
+                            pos.x, pos.y, size.width, size.height
                         );
-                        assert!(
-                            size.width > 200 && size.height > 200,
-                            "区域下发后回读宽高应明显大于 wry 默认的 200x200, 实得 {}x{}",
-                            size.width,
-                            size.height
+                        assert_eq!(
+                            (pos.x, pos.y),
+                            (37, 51),
+                            "第一次下发的非零位置必须原样回读, 不能停在原点"
                         );
-                        self.bounds_ok = true;
+                        assert_eq!(
+                            (size.width, size.height),
+                            (400, 300),
+                            "第一次下发的尺寸必须原样回读"
+                        );
+                        webview.set_visible(true).expect("set_visible(true) failed");
+                        self.stage = 1;
+                    }
+                }
+            } else if self.stage == 1 {
+                if let Some(webview) = &self.webview {
+                    let rect =
+                        egui::Rect::from_min_size(egui::pos2(12.0, 8.0), egui::vec2(650.0, 480.0));
+                    let pixels_per_point = 2.0;
+                    if let Some(bounds) = egui_rect_to_webview_bounds(rect, pixels_per_point) {
+                        webview.set_bounds(bounds).expect("set_bounds failed");
+                        let readback = webview.bounds().expect("bounds() failed");
+                        let pos: wry::dpi::PhysicalPosition<i32> =
+                            readback.position.to_physical(1.0);
+                        let size: wry::dpi::PhysicalSize<u32> = readback.size.to_physical(1.0);
+                        println!(
+                            "[smoke-observe] stage1 readback pos=({},{}) size={}x{}",
+                            pos.x, pos.y, size.width, size.height
+                        );
+                        assert_eq!(
+                            (pos.x, pos.y),
+                            (24, 16),
+                            "第二次下发换了位置和缩放, 回读必须跟着变成新值(12,8)×2.0, 不是沿用第一次的(37,51)"
+                        );
+                        assert_eq!(
+                            (size.width, size.height),
+                            (1300, 960),
+                            "第二次下发换了尺寸和缩放, 回读必须跟着变成新值(650,480)×2.0, 不是沿用第一次的400x300"
+                        );
+                        webview
+                            .set_visible(false)
+                            .expect("set_visible(false) failed");
+                        self.stage = 2;
                     }
                 }
             }
-            if self.bounds_ok {
+            if self.stage == 2 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
                 ctx.request_repaint();
@@ -933,8 +1037,8 @@ fn smoke_scene_jw_login_webview_windows_bounds() {
             let elapsed = self.started.map(|t| t.elapsed()).unwrap_or_default();
             assert!(
                 elapsed < Duration::from_secs(30),
-                "jw login webview bounds smoke timed out (30s wall clock, bounds_ok={})",
-                self.bounds_ok
+                "jw login webview bounds smoke timed out (30s wall clock, stage={})",
+                self.stage
             );
             self.frames += 1;
         }
