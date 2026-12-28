@@ -275,3 +275,29 @@ fn date_rules_on_shows_four_toggles_and_advanced_button() {
         "advanced 按钮高度应为 40"
     );
 }
+
+// 权限卡最下面应能找到桌面运行时说明文案(reminder_desktop_runtime_note);
+// 这行是桌面平台特有的, 安卓没有对应文案, 故不进 ANDROID_KEYS 基线清单
+// (render_strings_coverage.rs), 只在这里单独锁存在性与跨语言覆盖。
+#[test]
+fn permissions_card_shows_desktop_runtime_note() {
+    use sleepy_app::render::strings::{resolve_string, resolve_string_locale};
+
+    let scheme = light_scheme();
+    let ctx = new_ctx();
+    let shapes = frame(&ctx, &scheme, false);
+    let all = texts(&shapes);
+    let expected = resolve_string("reminder_desktop_runtime_note");
+    assert!(
+        all.iter().any(|(t, _)| t == &expected),
+        "权限卡应上屏桌面运行时说明文案"
+    );
+
+    for locale in ["zh", "en", "es", "ja", "zh-TW"] {
+        let got = resolve_string_locale("reminder_desktop_runtime_note", locale);
+        assert!(
+            got != "reminder_desktop_runtime_note" && !got.is_empty(),
+            "{locale} 下 reminder_desktop_runtime_note 未命中"
+        );
+    }
+}

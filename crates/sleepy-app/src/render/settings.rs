@@ -1546,9 +1546,23 @@ fn reminder_class_dnd_card(
 /// 小组件均无对等入口), 不复刻安卓"未满足可点跳设置"的高亮/点击态, 全部
 /// onSurfaceVariant 纯文本——四项里哪些真能探测、哪些结构性不适用,
 /// 由 desktop_reliability_snapshot 如实给出, 本函数只负责照着画。
+/// 卡片最下面再加一行桌面平台特有的运行时说明(`reminder_desktop_runtime_note`):
+/// 安卓侧没有这一行, 因为安卓的提醒走系统 AlarmManager/WorkManager, 进程被杀后
+/// 系统仍能在到点时唤起接收者 (`CourseNotificationScheduler`/`BeforeClassNotifyReceiver`
+/// 对位的闹钟是系统持有, 不随应用进程存亡); 桌面没有这类系统级闹钟服务, 提醒完全
+/// 靠应用自己的 `SchedulerLoop::tick` 定时轮询驱动 (desktop/reminder_runtime/
+/// scheduler_loop.rs), 应用进程整个退出后轮询器随之停止、不存在。已核实
+/// `SchedulerLoop::tick` 懒初始化(`recalc_due_targets`, scheduler_loop.rs:285-291)
+/// 在下次启动时只是"按当前时刻重新武装下一次触发", 不读取、也不存在任何跨进程
+/// 持久化的"上次已错过的触发点"状态；课前精确闹钟那条链路同理, `resync_before_class`
+/// 的 `collect_table_slots` 本就把已经过去的课前槽位直接丢弃、不排闹钟
+/// (persistence.rs:13-14/28-29 注释), 重启后也不会倒查过去补发。因此完全退出期间
+/// 到点的提醒(每日/明日摘要、课前提醒)在下次启动后都不会被补发, 用户看不到这个
+/// 限制, 这行文字把它写明。
 fn reminder_permissions_card(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
     snapshot: &ReliabilitySnapshot,
 ) {
     use crate::render::strings::resolve_string;
@@ -1581,6 +1595,13 @@ fn reminder_permissions_card(
             ] {
                 styled_label(ui, &line, TypeToken::BodySmall, scheme.on_surface_variant);
             }
+            reminder_sub_divider(ui, scheme, style);
+            styled_label(
+                ui,
+                &resolve_string("reminder_desktop_runtime_note"),
+                TypeToken::BodySmall,
+                scheme.on_surface_variant,
+            );
         });
 }
 
@@ -1661,7 +1682,7 @@ pub fn show_reminder_page(
                 ui.add_space(REMINDER_CARD_GAP_DP);
             }
             ReminderPageRowKind::PermissionsCard => {
-                reminder_permissions_card(ui, scheme, reliability);
+                reminder_permissions_card(ui, scheme, style, reliability);
                 ui.add_space(REMINDER_CARD_GAP_DP);
             }
             ReminderPageRowKind::Navigate => {
