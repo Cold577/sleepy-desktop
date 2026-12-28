@@ -937,7 +937,7 @@ mod tests {
         assert_eq!(dialog_corner(), 28.0);
     }
 
-    /// 递归从 `ctx.run` 输出的图形树里收集所有文字图元，记录绘制文本与
+    /// 递归从 `ctx.run_ui` 输出的图形树里收集所有文字图元，记录绘制文本与
     /// 其外接矩形（`Shape::Text` 的 `pos` + `galley.rect.size()`）。
     fn collect_text_rects(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
         match shape {
@@ -968,14 +968,22 @@ mod tests {
     fn date_dialog_layout_has_no_overlaps() {
         let ctx = egui::Context::default();
         crate::theme::fonts::install_fonts(&ctx);
+        ctx.style_mut(|style| style.animation_time = 0.0);
         let scheme = crate::theme::palette::light_scheme();
         let mut state = DatePickerState::new(d(2026, 12, 7));
         // 2026-12-01 偏移 1（周二），第 0 行第 1 列为 1 号，第 1 行第 1 列为 8 号，
         // 同列相邻两行用于核对行高 48dp。
-        let mut full_output = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                paint_date_dialog(ui, &scheme, &mut state, UiStyle::Classic, false, &|_| true);
-            });
+        // `run_ui` 直接给一个 `&mut egui::Ui`，不需要再套 `CentralPanel`；
+        // `screen_rect` 要给够大（600x900），否则按钮和日期格会被裁掉。
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(600.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let mut full_output = ctx.run_ui(input, |ui| {
+            paint_date_dialog(ui, &scheme, &mut state, UiStyle::Classic, false, &|_| true);
         });
         full_output.textures_delta.clear();
 
