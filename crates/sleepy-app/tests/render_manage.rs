@@ -593,10 +593,13 @@ fn start_date_calendar_dialog_confirms_selected_day() {
     let icon_center = egui::pos2(600.0 - 16.0 - 16.0 - 24.0, label_rect.top() + 20.0);
 
     let opened = click_release(&ctx, &mut form, &mut editor, icon_center);
-    // 弹窗首帧只量尺寸, 再空画一帧让布局稳定。
+    // 弹窗首帧只量尺寸, 再空画两帧让布局稳定。
+    frame(&ctx, base.clone(), &mut form, &mut editor);
     let settled = frame(&ctx, base.clone(), &mut form, &mut editor);
     let _ = opened;
-    let day_rect = find_text_rect(&settled, "20").expect("日历弹窗应画出 20 号格");
+    // 用 21 号格: 表单 max_week_text 也是 "20", 避免 find_text_rect 命中
+    // 弹窗后面的总周数输入框导致点击落在遮罩上把弹窗关掉。
+    let day_rect = find_text_rect(&settled, "21").expect("日历弹窗应画出 21 号格");
     click_release(&ctx, &mut form, &mut editor, day_rect.center());
 
     let ok_label = sleepy_app::render::strings::resolve_string("ok");
@@ -605,8 +608,8 @@ fn start_date_calendar_dialog_confirms_selected_day() {
     click_release(&ctx, &mut form, &mut editor, confirm_rect.center());
 
     assert_eq!(
-        "2026-09-20", form.start_date,
-        "确认后应写回选中的 2026-09-20"
+        "2026-09-21", form.start_date,
+        "确认后应写回选中的 2026-09-21"
     );
 
     // 取消: 重开弹窗, 点取消不改值。
@@ -618,13 +621,14 @@ fn start_date_calendar_dialog_confirms_selected_day() {
     .expect("开始日期标签应上屏");
     let icon_center2 = egui::pos2(600.0 - 16.0 - 16.0 - 24.0, reopened_label.top() + 20.0);
     click_release(&ctx, &mut form, &mut editor, icon_center2);
+    frame(&ctx, base.clone(), &mut form, &mut editor);
     let settled2 = frame(&ctx, base.clone(), &mut form, &mut editor);
     let _ = settled2;
     let cancel_label = sleepy_app::render::strings::resolve_string("cancel");
     let after_open2 = frame(&ctx, base.clone(), &mut form, &mut editor);
     let cancel_rect = find_text_rect(&after_open2, &cancel_label).expect("弹窗应画出取消按钮");
     click_release(&ctx, &mut form, &mut editor, cancel_rect.center());
-    assert_eq!("2026-09-20", form.start_date, "取消不应改动已确认的值");
+    assert_eq!("2026-09-21", form.start_date, "取消不应改动已确认的值");
 }
 
 /// 错误态分流(EditTableScreen.kt 保存校验分支): 周数错误只高亮周数框,
