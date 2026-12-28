@@ -244,6 +244,16 @@ pub struct LoginHost<F: Fn() -> i64 + Clone> {
     pending_sg_reload: bool,
     /// 重新加载提示的一次性槽位, take_notice 取走后清空。
     notice: Option<String>,
+    /// 审查条目 3: 对位安卓 `editingUrl`(:869-871
+    /// `onNavigationUrlChanged = { url -> if (!editingUrl && !url.
+    /// isNullOrBlank()) currentUrl = url }`)——地址栏正在编辑草稿时,
+    /// 导航回调不得用页面实际跳转地址覆盖 `JwFetchRuntime::current_url`
+    /// (草稿本身由调用方 `main.rs` 的 `jw_login_url_draft` 单独持有,
+    /// 本字段只是编辑态开关的只读镜像, 供 `pump` 内部判定用)。由
+    /// `set_editing_url` 在调用方(工具条"编辑"/"提交"/"返回"三个动作)
+    /// 切换编辑态的同一时刻同步写入, `open`/`new_without_window` 之前
+    /// 恒为 `false`。
+    editing_url: bool,
     /// fix/jw-login-webview: 最近一次成功下发给 `set_bounds` 的物理像素
     /// 矩形, 与下一次换算结果相同时跳过重复调用(wry 后端每次 `set_bounds`
     /// 都触发一次真实平台调用, 同值不重复下发避免无谓抖动)。`None` =
@@ -312,6 +322,7 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             sg_document_used: false,
             pending_sg_reload: false,
             notice: None,
+            editing_url: false,
             web_bounds: None,
             webview_visible: false,
             #[cfg(test)]
@@ -479,6 +490,20 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
             if let LoginShellEvent::UrlChanged(url) | LoginShellEvent::PageFinished(url) = event {
                 if let Ok(mut nav) = self.navigation.lock() {
                     nav.on_page_finished(Some(url.as_str()));
+                }
+                // 审查条目 3: 对位安卓 :869-871 `onNavigationUrlChanged =
+                // { url -> if (!editingUrl && !url.isNullOrBlank())
+                // currentUrl = url }`——`current_url()` 原先只在构造时
+                // 用学校入口初始化一次, 导航事件只更新了上面那份
+                // `navigation`(仅供 `prepare_rebuild_url` 重建时回填
+                // 地址用), 从未跟着实际跳转更新, 导致编辑草稿回填、
+                // 按地址选脚本(`request_capture` 里的
+                // `jw_capture_dispatch::dispatch_capture`)都一直用学校
+                // 入口地址而不是真实当前页。编辑中的草稿不受影响
+                // (`editing_url` 为真时跳过, 草稿本身在 `main.rs` 的
+                // `jw_login_url_draft` 单独持有, 不经这个字段)。
+                if !self.editing_url && !url.is_empty() {
+                    self.session.runtime_mut().set_current_url(url);
                 }
             }
             if let LoginShellEvent::PageStarted(_) = event {
@@ -781,6 +806,15 @@ impl<F: Fn() -> i64 + Clone> LoginHost<F> {
     pub fn submit_url(&mut self, normalized_url: &str) {
         self.cancel_capture();
         self.navigate_to(normalized_url);
+    }
+
+    /// 审查条目 3: 对位安卓 `editingUrl` 状态——调用方(`main.rs` 工具条
+    /// "编辑"/"提交"/"返回"三个动作, 以及 Esc 优先级链的"退出编辑"一级)
+    /// 在切换地址栏编辑态的同一时刻同步调用, 让 `pump` 据此决定导航
+    /// 回调要不要覆盖 `current_url()`。本结构不持有编辑草稿本身(草稿
+    /// 仍在 `main.rs` 的 `jw_login_url_draft`), 只持有这一个开关。
+    pub fn set_editing_url(&mut self, editing: bool) {
+        self.editing_url = editing;
     }
 
     /// 一次性取走重新加载提示文案(对位 :665 `snackbar.showSnackbar(...)`),
@@ -3554,5 +3588,89 @@ mod tests {
              确认切换那一刻才取消"
         );
         assert!(host.sg_adapter_dialog_open, "候选足够两个时应重新弹框");
+    }
+
+    /// 审查条目 3: 页面跳转后 `current_url()` 必须跟着真实导航更新,
+    /// 不能一直停在构造时的学校入口地址(对位安卓 :869-871
+    /// `onNavigationUrlChanged`)。`PageFinished`/`UrlChanged` 两种事件
+    /// 都要生效, 这里用 `PageFinished` 覆盖(`pump` 内部两者同一分支
+    /// 处理, 见 `LoginShellEvent::UrlChanged(url) | LoginShellEvent::
+    /// PageFinished(url)` 的或模式)。
+    #[test]
+    fn page_finished_syncs_runtime_current_url_when_not_editing() {
+        let mut host = LoginHost::new_without_window(fake_school(), || 0);
+        assert_eq!(host.current_url(), "https://jw.example.edu.cn/");
+        host.push_event_for_test(LoginShellEvent::PageFinished(
+            "https://jw.example.edu.cn/xk/LoginToXkLB".to_string(),
+        ));
+        host.pump();
+        assert_eq!(
+            host.current_url(),
+            "https://jw.example.edu.cn/xk/LoginToXkLB",
+            "导航完成后运行时地址必须跟着更新为实际页面, 不能停在学校入口"
+        );
+    }
+
+    /// 审查条目 3: 地址栏正在编辑草稿时, 导航回调不得用页面跳转地址
+    /// 覆盖 `current_url()`(对位安卓 `if (!editingUrl && ...)
+    /// currentUrl = url`)——草稿由调用方单独持有, 这里只断言编辑态
+    /// 开关生效, 不断言草稿本身(草稿不在 `LoginHost` 里)。
+    #[test]
+    fn page_finished_does_not_sync_current_url_while_editing() {
+        let mut host = LoginHost::new_without_window(fake_school(), || 0);
+        host.set_editing_url(true);
+        host.push_event_for_test(LoginShellEvent::PageFinished(
+            "https://jw.example.edu.cn/xk/LoginToXkLB".to_string(),
+        ));
+        host.pump();
+        assert_eq!(
+            host.current_url(),
+            "https://jw.example.edu.cn/",
+            "编辑地址栏草稿期间, 导航回调不应该覆盖运行时地址"
+        );
+        // 编辑态结束后恢复同步, 不是永久失效。
+        host.set_editing_url(false);
+        host.push_event_for_test(LoginShellEvent::PageFinished(
+            "https://jw.example.edu.cn/xk/LoginToXkLB".to_string(),
+        ));
+        host.pump();
+        assert_eq!(
+            host.current_url(),
+            "https://jw.example.edu.cn/xk/LoginToXkLB",
+            "退出编辑态后, 导航回调应恢复同步运行时地址"
+        );
+    }
+
+    /// 审查条目 3: 按地址选脚本的路由(`request_capture` 内
+    /// `jw_capture_dispatch::dispatch_capture`)必须用跳转后的实际地址,
+    /// 不是学校入口——学校不声明类型(`school.ty = None`, 路由完全靠
+    /// 地址特征判定), 入口地址本身不含任何已知特征(落 Frame), 跳转到
+    /// 一个带新版正方特征(`/jwglxt/`)的新地址后, 断言发起的抓取确实
+    /// 命中了新地址对应的 Script 路由, 证明路由判定用的是跳转后的
+    /// 地址而不是学校入口。
+    #[test]
+    fn request_capture_routes_by_navigated_url_not_school_entry() {
+        let mut school = fake_school();
+        school.url = "https://old-entry.example.edu.cn/".to_string();
+        school.ty = None; // 无声明类型, 路由完全靠地址特征判定。
+        let mut host = LoginHost::new_without_window(school, || 0);
+        host.push_event_for_test(LoginShellEvent::PageFinished(
+            "https://new.example.edu.cn/jwglxt/kbcx/xskbcx_cxXsgrkb.html".to_string(),
+        ));
+        host.pump();
+        assert_eq!(
+            host.current_url(),
+            "https://new.example.edu.cn/jwglxt/kbcx/xskbcx_cxXsgrkb.html"
+        );
+        host.request_capture("cap-1", "zh-CN")
+            .expect("no real webview involved");
+        // 新版正方走 WebView 内 fetch(Script 分支), 命中说明路由判定用的
+        // 是跳转后的 `/jwglxt/` 地址, 不是学校入口(入口地址不含这个
+        // 路径特征, 不会走这条分支)。
+        assert!(
+            host.session.runtime().budget().capture_id().is_some(),
+            "按跳转后的新地址应命中新版正方脚本分支(走 Script 路由),\
+             若仍用学校入口地址会落回无特征的 Frame 分支"
+        );
     }
 }
