@@ -825,6 +825,9 @@ struct ShellApp {
     /// onDefaultTopChanged, radio 纯持久化); false = 课表页(:565-572
     /// 回调非空, 会话双写)。开弹点登记, 分发点消费。
     detail_from_today: bool,
+    /// 课表页来源详情弹层的输入快照(ScheduleScreen.kt:534-552 remember
+    /// keys 等价); 每帧比较, 不同才重算, 今日页来源不读它。
+    detail_schedule_inputs: Option<route_seam::schedule_page::ScheduleDetailInputs>,
     color_cache: CourseColorCache,
     display_toggles: HashMap<String, bool>,
     display_sliders: HashMap<String, f32>,
@@ -1232,6 +1235,7 @@ impl ShellApp {
             today_override: false,
             detail_sheet: None,
             detail_from_today: false,
+            detail_schedule_inputs: None,
             color_cache: CourseColorCache::new(),
             display_toggles: HashMap::new(),
             display_sliders: HashMap::new(),
@@ -2556,30 +2560,11 @@ impl ShellApp {
     /// (2026-09-10 报障: 与网格同一时间域); saved = conflictDefaultTop
     /// 快照注入(:184-186 flow collectAsState 对位)。
     fn open_course_detail(&mut self, course: &sleepy_core::model::Course) {
-        let Some(table) = self.pipeline.current_table().cloned() else {
+        let Some(inputs) = route_seam::schedule_page::capture_schedule_detail_inputs(self) else {
             return;
         };
-        let all = self.pipeline.courses().to_vec();
-        let transfers = self.repo.prefs_mut().get_holiday_transfers(table.id);
-        let mut detail_courses: Vec<sleepy_core::model::Course> = Vec::new();
-        for day in 1..=7 {
-            let date =
-                sleepy_core::date_utils::date_of_week(&table.start_date, self.schedule_week, day);
-            for mut c in sleepy_core::prefs::holiday::courses_for_date(
-                date,
-                &table.start_date,
-                table.max_week,
-                &all,
-                &transfers,
-            ) {
-                c.day = day;
-                detail_courses.push(c);
-            }
-        }
-        let time_json = self
-            .pipeline
-            .effective_current_table()
-            .map(|t| t.time_json.clone());
+        let detail_courses = route_seam::schedule_page::schedule_detail_courses(&inputs);
+        let time_json = inputs.time_json.clone();
         let saved: HashMap<String, i64> = self
             .repo
             .prefs()
@@ -2601,6 +2586,9 @@ impl ShellApp {
                 Some(&saved),
             ),
         );
+        // 义务 11 续: 开弹登记输入快照(ScheduleScreen.kt:534-552), 供
+        // 每帧重算比较(refresh_schedule_detail_if_stale)。
+        self.detail_schedule_inputs = Some(inputs);
     }
 
     /// 义务 11: onDefaultTopChanged(ScheduleScreen.kt:565-572):
@@ -2666,6 +2654,7 @@ impl ShellApp {
         if decision.dismiss {
             self.detail_sheet = None;
             self.detail_course = None;
+            self.detail_schedule_inputs = None;
         }
         if let Some(id) = decision.route_course_id {
             // 基线 :563-564 state.courses.firstOrNull { it.id } ?: course。
@@ -3729,6 +3718,7 @@ impl eframe::App for ShellApp {
                 self.quick_add_state.dismiss();
             } else if self.detail_sheet.is_some() {
                 self.detail_sheet = None;
+                self.detail_schedule_inputs = None;
             } else if self.dismiss_jw_error_dialog_on_back() {
                 // P2-4 (a): 错误弹窗 onDismissRequest(:1490) 先于子页返回。
             } else if !self.handle_subpage_esc() {
