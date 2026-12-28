@@ -4578,9 +4578,11 @@ impl ShellApp {
         #[cfg(target_os = "linux")]
         if let Err(err) = gtk::init() {
             let wry_err: wry::Error = err.into();
-            self.jw_login_open_error = Some(
-                sleepy_app::jw_login::open_request::open_failure_message(&wry_err),
-            );
+            self.jw_login_open_error =
+                Some(sleepy_app::jw_login::open_request::open_failure_message(
+                    &wry_err,
+                    &self.repo.prefs().get_language(),
+                ));
             return;
         }
         let context = wry::WebContext::new(None);
@@ -4611,9 +4613,11 @@ impl ShellApp {
                 self.jw_login_pending_toggle_ua = false;
             }
             Err(err) => {
-                self.jw_login_open_error = Some(
-                    sleepy_app::jw_login::open_request::open_failure_message(&err),
-                );
+                self.jw_login_open_error =
+                    Some(sleepy_app::jw_login::open_request::open_failure_message(
+                        &err,
+                        &self.repo.prefs().get_language(),
+                    ));
             }
         }
     }
@@ -4921,9 +4925,11 @@ impl ShellApp {
             return;
         };
         if let Err(err) = host.toggle_desktop_ua(&*frame) {
-            self.jw_login_open_error = Some(
-                sleepy_app::jw_login::open_request::open_failure_message(&err),
-            );
+            self.jw_login_open_error =
+                Some(sleepy_app::jw_login::open_request::open_failure_message(
+                    &err,
+                    &self.repo.prefs().get_language(),
+                ));
         }
     }
 
@@ -6623,7 +6629,14 @@ fn subpage_title(page: Subpage) -> &'static str {
         Subpage::WidgetSettings => "小组件设置",
         Subpage::TableHoliday(_) => "节假日与调休",
         Subpage::CreatePeriodTable => "作息表",
-        Subpage::JwWebViewLogin => "教务登录",
+        // 审查条目 14: 原先直接写死中文字面量, 调用处(约第 4290 行)把
+        // `subpage_title` 的返回值当 key 传给 `resolve_string_locale`,
+        // 但字面量本身不是任何表里的真实 key, 任意语言下都落回
+        // `zh_table` 的未知键原样返回分支, 永远显示中文。换成真实资源
+        // 键 `jw_login_title`(五语已补齐, 见 strings_locales.rs), 对位
+        // `WidgetManagement`/`WidgetEdit` 两个已经这样做的既有条目,
+        // 不是本函数里唯一的特例写法。
+        Subpage::JwWebViewLogin => "jw_login_title",
     }
 }
 
@@ -13903,6 +13916,23 @@ mod app_closeout_a11y {
             "登录页仍是栈顶时不应该收口宿主"
         );
         assert_eq!(app.subpages.last(), Some(&Subpage::JwWebViewLogin));
+    }
+
+    /// 审查条目 14: `subpage_title` 的返回值在唯一调用点(main.rs 里的
+    /// 子页标题行)被当成 `resolve_string_locale` 的 key 用——必须真的
+    /// 是一个资源键, 不能是写死的中文字面量(未知键会在任意语言下
+    /// 落回中文, 显示恒为"教务登录")。
+    #[test]
+    fn jw_login_subpage_title_resolves_through_locale_not_fixed_chinese() {
+        use sleepy_app::render::strings::resolve_string_locale;
+        let key = crate::subpage_title(Subpage::JwWebViewLogin);
+        let zh = resolve_string_locale(key, "zh-CN");
+        let en = resolve_string_locale(key, "en");
+        assert_eq!(zh, "教务登录");
+        assert_ne!(
+            zh, en,
+            "登录页标题必须随语言切换, 不能在英文等语言下仍显示中文"
+        );
     }
 
     /// 审查条目 10: 登录页自己的弹窗(`jw_login_open_error`)在场时,
