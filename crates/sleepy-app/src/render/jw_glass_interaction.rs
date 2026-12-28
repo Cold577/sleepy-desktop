@@ -152,9 +152,7 @@ impl JwGlassInteractionState {
     /// 确保某控件存在 liftScale 弹簧宿主(未拖拽过的控件按需惰性创建,
     /// 初值与 `JwGlassLiftMotion::new()` 一致,对位安卓 `liftScale` 初值 1f)。
     pub fn ensure_lift_motion(&mut self, id: JwGlassControlId) {
-        self.lift_motions
-            .entry(id)
-            .or_insert_with(JwGlassLiftMotion::new);
+        self.lift_motions.entry(id).or_default();
     }
 
     /// 处理一帧指针输入,推进手势状态机,返回本帧是否命中点击。
