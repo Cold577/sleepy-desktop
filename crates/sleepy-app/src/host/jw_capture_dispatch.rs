@@ -14,8 +14,8 @@
 //! (新青果 NTSS, 逐周按页面 `#zc` 下拉动态取周并行请求, 非固定 1..22 周)、
 //! `parsers::seu_capture::FETCH_JS`(东南大学, WISEDU_FETCH_JS 两处替换,
 //! 单独走下方 `CaptureRoute::Seu` 分支, 不在本表里)。
-//! 其余协议分支(nuit/kust/yethan/whut/boya_pp/qz_app/bjtu/
-//! zf_new 等)桌面尚无脚本模板。sg_asset 分支安卓侧另依赖候选适配器/
+//! 其余协议分支(nuit/kust/yethan/whut/boya_pp/qz_app/bjtu
+//! 等)桌面尚无脚本模板。sg_asset 分支安卓侧另依赖候选适配器/
 //! 已选适配器/文档是否已用过三项会话态(jw_capture_router.rs 模块头已记
 //! 的已知缺口, 拾光适配器的
 //! 二次选择与刷新提示不在本批), 同样不得编造脚本。以上分支一律按安卓
@@ -48,6 +48,7 @@ pub fn script_template_for_route(route: CaptureRoute) -> Option<&'static str> {
         CaptureRoute::ClassicEams => Some(sleepy_jw::parsers::classic_eams::FETCH_JS),
         CaptureRoute::Wisedu => Some(sleepy_jw::parsers::wisedu::FETCH_JS),
         CaptureRoute::CfNew => Some(sleepy_jw::parsers::cf_new::FETCH_JS),
+        CaptureRoute::ZfNew => Some(sleepy_jw::parsers::zf_new::FETCH_JS),
         _ => None,
     }
 }
@@ -427,14 +428,46 @@ mod tests {
     }
 
     #[test]
-    fn zf_new_falls_back_to_frame() {
-        // eams5(含 AHU)本批(jw-buaa-eams5)已接上脚本, 不再落回 Frame,
-        // 旧测试把"桌面尚无脚本"的回落当预期锁死, 随脚本接入已失效,
-        // 迁到 eams5_dispatches_prefix_substituted_script /
-        // eams5_ahu_dispatches_ahu_template_not_plain 覆盖; 这里只留
-        // zf_new(桌面仍无脚本模板, 继续按既有行为落回 Frame)。
+    fn zf_new_dispatches_script() {
+        // 总台账 jw-zf-new-script: zf_new(T5 新版正方兜底)本批接上桌面
+        // 脚本模板, 不再落回 Frame。旧测试把"桌面尚无脚本"的回落当预期
+        // 锁死, 随脚本接入已失效, 删除, 改为按类型与按 URL 两条命中各
+        // 验一次 Script 分支, 与 jw_capture_router 的
+        // zf_new_by_type_or_url_patterns 顺序测试呼应。
+        let by_type = dispatch_capture(Some("zf_new"), "https://x.example", false, "");
         assert_eq!(
-            dispatch_capture(Some("zf_new"), "https://x.example", false, ""),
+            by_type,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::zf_new::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+        let by_url = dispatch_capture(
+            None,
+            "https://portal.example/jwglxt/xskbcx/xskbcx_cxxskbcxIndex.html",
+            false,
+            "",
+        );
+        assert_eq!(
+            by_url,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::zf_new::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
+        );
+    }
+
+    #[test]
+    fn qz_ieas_still_falls_back_to_frame_even_with_zf_new_url_pattern() {
+        // shouldUseZfNewFetch 对强智 ieas 短路排除(jw_capture_router 已
+        // 锁顺序), zf_new 脚本接入后复核 dispatch 层同样不得误吞 ieas。
+        assert_eq!(
+            dispatch_capture(
+                Some("qz_ieas"),
+                "https://portal.example/jwglxt/x",
+                false,
+                ""
+            ),
             CaptureDispatch::Frame,
         );
     }
