@@ -256,3 +256,41 @@ fn badge_hit_takes_priority_over_cards_and_marks_underneath() {
         "徽标应是本列冲突命中里最后产出的那个(倒序查找最先命中它)"
     );
 }
+
+#[test]
+fn custom_time_lane_cards_are_equal_width_front_cards_only() {
+    // 分道模式(第 4 步): 两张卡左右并排、宽度相等, 命中都是 FrontCard,
+    // 不登记 Mark/Badge(分道态不画折角/虚线轮廓/标记/徽标)。
+    let mut lane_course = course(2, 1, 1, 1);
+    lane_course.own_time = true;
+    lane_course.start_time = "08:10".to_string();
+    lane_course.end_time = "08:40".to_string();
+    let courses = vec![course(1, 1, 1, 1), lane_course];
+    let cfg = conflict_cfg("rail", 7.0, 7.0);
+    let snapshot = paint_and_snapshot(&courses, &[1], &cfg);
+
+    assert!(
+        snapshot
+            .conflict_hits
+            .iter()
+            .all(|h| matches!(h.kind, ConflictHitKind::FrontCard)),
+        "分道模式所有命中都应是 FrontCard"
+    );
+    assert_eq!(
+        snapshot.conflict_hits.len(),
+        2,
+        "两门课各产出一个 FrontCard 命中, 没有 Mark/Badge"
+    );
+    let r0 = snapshot.conflict_hits[0].rect;
+    let r1 = snapshot.conflict_hits[1].rect;
+    assert!(
+        !rects_overlap(r0, r1),
+        "分道模式矩形不应重叠, 实得 {r0:?} vs {r1:?}"
+    );
+    assert!(
+        (r0.width() - r1.width()).abs() < 0.5,
+        "分道模式两张卡宽度应相等, 实得 {} vs {}",
+        r0.width(),
+        r1.width()
+    );
+}

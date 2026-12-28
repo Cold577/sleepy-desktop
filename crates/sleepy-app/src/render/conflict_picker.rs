@@ -65,8 +65,7 @@ pub fn show_conflict_course_picker(
     // 宽度 = min(窗口宽 - 48, 560) 再与 280 取大(先夹上限再夹下限,
     // 窄屏也不会被挤破 DIALOG_MIN_WIDTH_DP)。
     let dialog_width = (screen.width() - 2.0 * DIALOG_SIDE_MARGIN_DP)
-        .min(DIALOG_MAX_WIDTH_DP)
-        .max(DIALOG_MIN_WIDTH_DP);
+        .clamp(DIALOG_MIN_WIDTH_DP, DIALOG_MAX_WIDTH_DP);
     let content_width = dialog_width - 2.0 * DIALOG_PADDING_DP;
 
     // 全屏遮罩(黑色, 透明度复用 float_host::paint_float_scrim 同款

@@ -13,6 +13,7 @@ use sleepy_core::conflict::{
     chain_groups, conflict_card_rect_frac, conflict_mark_rect_frac, ConflictVariant,
 };
 use sleepy_core::model::Course;
+use sleepy_core::time_table::{time_to_fractional_rows, TimeSlot};
 
 use crate::screens::schedule::conflict::{
     assign_lanes, cluster_y_offset_dp, conflict_show_badge, fold_eligible, fold_switch_hit_area,
@@ -21,6 +22,7 @@ use crate::screens::schedule::conflict::{
 };
 use crate::screens::schedule::grid::GridGeometry;
 use crate::screens::schedule::ScheduleOverrideSession;
+use crate::theme::course_color::kotlin_is_blank;
 use crate::theme::course_color::luminance_color;
 
 use super::pages::{
@@ -119,6 +121,7 @@ pub struct ConflictColumnCtx<'a> {
     pub col_w: f32,
     pub palette_dark: bool,
     pub is_grey: bool,
+    pub slots: &'a [TimeSlot],
 }
 
 /// 冲突描边色(ConflictCard.kt:142-145 conflictBorderColor 直译):
@@ -235,6 +238,29 @@ fn paint_single_card(
 
 /// 一簇叠层绘制: 层序/顶层已由 layout_for_with_session 解出(会话态遮蔽持久化
 /// 默认置顶); 本函数只换算矩形并落画笔, 绘制顺序用 overlay_mark_order。
+/// 单课行坐标换算(自定时间课按真实分钟定位, 不吸整格): 返回
+/// (起始行, 行数, 是否换算出小数坐标/分道模式判据)。
+fn course_row_geom(course: &Course, slots: &[TimeSlot]) -> (f32, f32, bool) {
+    if course.own_time && !kotlin_is_blank(&course.start_time) && !kotlin_is_blank(&course.end_time)
+    {
+        if let Some((s, e)) = time_to_fractional_rows(&course.start_time, &course.end_time, slots) {
+            return (s, e - s, true);
+        }
+    }
+    if !slots.is_empty() {
+        if let Some(i) = slots.iter().position(|s| s.node_start == course.start_node) {
+            let step = course.step.max(1);
+            let remain = (slots.len() - i).max(1) as i32;
+            return (i as f32, step.min(remain) as f32, false);
+        }
+    }
+    (
+        (course.start_node - 1).max(0) as f32,
+        course.step.max(1) as f32,
+        false,
+    )
+}
+
 fn paint_cluster(
     ctx: &ConflictColumnCtx,
     key: &str,
@@ -245,15 +271,31 @@ fn paint_cluster(
     if laid.is_empty() {
         return Vec::new();
     }
+    // 自定时间课按真实分钟换算行坐标(不再吸整格); row_geom 是本簇单一
+    // 真源, 下文所有几何一律查表, 函数体内不应再出现 start_node。
+    let row_geom: HashMap<i64, (f32, f32, bool)> = laid
+        .iter()
+        .map(|l| (l.course.id, course_row_geom(&l.course, ctx.slots)))
+        .collect();
+    let geom_of = |course_id: i64| {
+        row_geom
+            .get(&course_id)
+            .copied()
+            .unwrap_or((0.0, 1.0, false))
+    };
     let min_start_row = laid
         .iter()
-        .map(|l| (l.course.start_node - 1).max(0) as f32)
+        .map(|l| geom_of(l.course.id).0)
         .fold(f32::MAX, f32::min);
     let max_end_row = laid
         .iter()
-        .map(|l| ((l.course.start_node - 1).max(0) + l.course.step.max(1)) as f32)
+        .map(|l| {
+            let (s, span, _) = geom_of(l.course.id);
+            s + span
+        })
         .fold(f32::MIN, f32::max);
-    let cluster_h = (max_end_row - min_start_row).max(1.0);
+    // 不足一节的自定时间课, 簇高就是真实行数, 去掉旧的 1.0 下限。
+    let cluster_h = max_end_row - min_start_row;
 
     let meal = ctx.meal_gap_extra;
     let geometry = ctx.geometry;
@@ -275,33 +317,7 @@ fn paint_cluster(
     } else {
         cfg.stack_inset
     };
-
-    // 簇内任一课有小数行坐标(自定时间)时走分道模式(卡 560-615 行): 道宽 = 列宽/道数。
-    let lane_mode = laid
-        .iter()
-        .any(|l| l.course.own_time || l.course.is_irregular_time());
-    let lanes: HashMap<i64, i32> = if lane_mode {
-        let intervals: Vec<(i64, (f32, f32))> = laid
-            .iter()
-            .map(|l| {
-                let s = (l.course.start_node - 1).max(0) as f32;
-                let span = l.course.step.max(1) as f32;
-                (l.course.id, (s, span))
-            })
-            .collect();
-        assign_lanes(&intervals)
-    } else {
-        HashMap::new()
-    };
-    let lane_count = if lane_mode {
-        lanes.values().copied().max().map(|m| m + 1).unwrap_or(1)
-    } else {
-        1
-    };
-
-    let draw_items = overlay_mark_order(laid);
     let outer = 2.0 * ctx.env.scale;
-    let mut hits = Vec::new();
 
     // memberToLayerRep(卡 :664): 两层簇点击置顶的目标 id 直带进命中矩形,
     // 手势层(main.rs)不必反查聚簇。
@@ -309,14 +325,6 @@ fn paint_cluster(
     let layer_rep_of = member_to_layer_rep(&cluster_courses);
     let layer_rep_id_of =
         |course_id: i64| layer_rep_of.get(&course_id).copied().unwrap_or(course_id);
-
-    // 第 2 轮(折角裁角+拼条多折角): fold_on 只判一次(链组首层 >=2 或
-    // drawList 非空); has_chain_front 判拼条态(基线 chain_front 字段,
-    // screens::schedule::conflict::LaidOutCourse 单一真源) — 拼条态下
-    // 每个可见拼条成员各带一次折角, 否则仅顶卡一次(卡 :900-926)。
-    let fold_on = cfg.style == "fold" && fold_eligible(laid, &cluster_courses);
-    let has_chain_front = laid.iter().any(|l| l.chain_front && !l.hidden);
-    let mut fold_targets: Vec<(Rect, Course)> = Vec::new();
 
     // 第 1 步修正: 层数 = 图层数(首尾相接的一组课算一层, 卡 overrideAwareLayerOrder
     // 的长度, 与 override 无关 —— override 只重排层序不改层数), 不再用 laid.len()
@@ -330,13 +338,69 @@ fn paint_cluster(
         .collect();
     let layer_index_of_id = |course_id: i64| layer_index_of.get(&course_id).copied().unwrap_or(0);
 
+    // 簇内任一课换算出小数行坐标(自定时间)时走分道模式(卡 560-615 行):
+    // 道宽 = 列宽/道数, 不收窄不错位, 只有真卡, 不画折角/虚线轮廓/标记/
+    // 徽标, 命中恒 FrontCard(点击打开详情)。
+    let lane_mode = row_geom.values().any(|&(_, _, is_lane)| is_lane);
+    if lane_mode {
+        let intervals: Vec<(i64, (f32, f32))> = laid
+            .iter()
+            .map(|l| {
+                let (s, span, _) = geom_of(l.course.id);
+                (l.course.id, (s, span))
+            })
+            .collect();
+        let lanes = assign_lanes(&intervals);
+        let lane_count = lanes.values().copied().max().map(|m| m + 1).unwrap_or(1);
+        let lane_w = ctx.col_w / lane_count as f32;
+        let mut lane_hits = Vec::new();
+        for l in laid {
+            let (start_row, own_rows, _) = geom_of(l.course.id);
+            let lane = *lanes.get(&l.course.id).unwrap_or(&0);
+            let y0 = cluster_top_y + pos_span(min_start_row, start_row);
+            let y1 = cluster_top_y + pos_span(min_start_row, start_row + own_rows);
+            let x0 = ctx.col_x + lane_w * lane as f32;
+            let card_rect = Rect::from_min_max(
+                egui::pos2(x0 + outer, y0 + outer),
+                egui::pos2(x0 + lane_w - outer, y1 - outer),
+            );
+            if card_rect.width() <= 0.0 || card_rect.height() <= 0.0 {
+                continue;
+            }
+            paint_conflict_card(ctx, card_rect, &l.course, color_of, None);
+            lane_hits.push(ConflictHit {
+                cluster_key: key.to_string(),
+                course_id: l.course.id,
+                course: l.course.clone(),
+                kind: ConflictHitKind::FrontCard,
+                rect: card_rect,
+                layer_count,
+                layer_index: layer_index_of_id(l.course.id),
+                layer_rep_id: layer_rep_id_of(l.course.id),
+                badge: None,
+            });
+        }
+        return lane_hits;
+    }
+
+    let draw_items = overlay_mark_order(laid);
+    let mut hits = Vec::new();
+
+    // 第 2 轮(折角裁角+拼条多折角): fold_on 只判一次(链组首层 >=2 或
+    // drawList 非空); has_chain_front 判拼条态(基线 chain_front 字段,
+    // screens::schedule::conflict::LaidOutCourse 单一真源) — 拼条态下
+    // 每个可见拼条成员各带一次折角, 否则仅顶卡一次(卡 :900-926)。
+    let fold_on = cfg.style == "fold" && fold_eligible(laid, &cluster_courses);
+    let has_chain_front = laid.iter().any(|l| l.chain_front && !l.hidden);
+    let mut fold_targets: Vec<(Rect, Course)> = Vec::new();
+
     // foldSwitchHitArea 锚点(卡 :839 cardYOf(topCourse)): fold 命中区贴顶卡
     // 右上角, 顶卡 y 与 Card 分支同式(span_dp_of(min_start_row, 自身起行)),
     // 这里只取 y, 不重复走整条 conflict_card_rect_frac。
     let top_card_y = laid
         .iter()
         .find(|l| l.z_rank == 0)
-        .map(|l| pos_span(min_start_row, (l.course.start_node - 1).max(0) as f32))
+        .map(|l| pos_span(min_start_row, geom_of(l.course.id).0))
         .unwrap_or(0.0);
     // 第 8 步修正: 安卓 clusterH = spanDpOf(minStart,maxEnd) - gapH(卡 :604 附近),
     // 折角命中区高度参数用的就是它; 此前漏减了 gap_h, 补齐。
@@ -345,8 +409,7 @@ fn paint_cluster(
     for item in &draw_items {
         match item {
             CourseDrawItem::Card(l) => {
-                let start_row = (l.course.start_node - 1).max(0) as f32;
-                let own_rows = l.course.step.max(1) as f32;
+                let (start_row, own_rows, _) = geom_of(l.course.id);
                 let is_top = l.z_rank == 0;
                 let frac = conflict_card_rect_frac(
                     start_row,
@@ -361,15 +424,8 @@ fn paint_cluster(
                     Some(&pos_span),
                     Some(&content_span),
                 );
-                let (lane_x, lane_w) = if lane_mode {
-                    let lane = *lanes.get(&l.course.id).unwrap_or(&0);
-                    let w = ctx.col_w / lane_count as f32;
-                    (w * lane as f32, w)
-                } else {
-                    (0.0, ctx.col_w)
-                };
-                let width = frac.width.min(lane_w).max(1.0);
-                let x0 = ctx.col_x + lane_x + frac.x.min((lane_w - width).max(0.0));
+                let width = frac.width.min(ctx.col_w).max(1.0);
+                let x0 = ctx.col_x + frac.x.min((ctx.col_w - width).max(0.0));
                 let y0 = cluster_top_y + frac.y;
                 if frac.height <= 0.0 || width <= 0.0 {
                     continue;
@@ -425,8 +481,7 @@ fn paint_cluster(
                 let Some(l) = laid.iter().find(|l| l.course.id == *hidden_course_id) else {
                     continue;
                 };
-                let start_row = (l.course.start_node - 1).max(0) as f32;
-                let own_rows = l.course.step.max(1) as f32;
+                let (start_row, own_rows, _) = geom_of(l.course.id);
                 // FOLD 命中区(卡 :827-840 foldSwitchHitArea): 右上角贴顶卡,
                 // conflict_mark_rect_frac 对 FOLD 恒返回零矩形(第 1 步已确认),
                 // 单独按安卓公式算; STACK/RAIL 仍走该函数(视觉区即命中区)。
@@ -726,4 +781,92 @@ fn paint_badge(ctx: &ConflictColumnCtx, rect: Rect, n: i32) {
         egui::FontId::proportional(8.0 * ctx.env.scale),
         ctx.scheme.on_surface,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::course_row_geom;
+    use chrono::NaiveTime;
+    use sleepy_core::model::Course;
+    use sleepy_core::time_table::TimeSlot;
+
+    fn slot(node: i32, start: &str, end: &str) -> TimeSlot {
+        let parse = |s: &str| NaiveTime::parse_from_str(s, "%H:%M").unwrap();
+        TimeSlot {
+            label: node.to_string(),
+            start: parse(start),
+            end: parse(end),
+            display_start: start.to_string(),
+            display_end: end.to_string(),
+            node_start: node,
+            node_end: node,
+        }
+    }
+
+    fn four_slots() -> Vec<TimeSlot> {
+        vec![
+            slot(1, "08:00", "08:45"),
+            slot(2, "08:55", "09:40"),
+            slot(3, "09:50", "10:35"),
+            slot(4, "10:45", "11:30"),
+        ]
+    }
+
+    fn course(start_node: i32, step: i32) -> Course {
+        Course {
+            start_node,
+            step,
+            ..Course::default()
+        }
+    }
+
+    #[test]
+    fn normal_course_returns_integer_row_and_false_flag() {
+        let slots = four_slots();
+        let c = course(2, 1_i32);
+        let (row, rows, is_custom) = course_row_geom(&c, &slots);
+        assert_eq!(row, 1.0_f32);
+        assert_eq!(rows, 1.0_f32);
+        assert!(!is_custom);
+    }
+
+    #[test]
+    fn custom_time_course_returns_fractional_row_with_true_flag() {
+        let slots = four_slots();
+        let mut c = course(1, 1_i32);
+        c.own_time = true;
+        c.start_time = "08:10".to_string();
+        c.end_time = "08:40".to_string();
+        let (row, rows, is_custom) = course_row_geom(&c, &slots);
+        assert!(is_custom, "自定时间课第三项应为真");
+        let expected_start = 10.0_f32 / 45.0_f32;
+        let expected_end = 40.0_f32 / 45.0_f32;
+        assert!((row - expected_start).abs() < 0.001_f32);
+        assert!(
+            (rows - (expected_end - expected_start)).abs() < 0.001_f32,
+            "第二项应是结束减开始, 实得 {rows}"
+        );
+    }
+
+    #[test]
+    fn own_time_with_blank_strings_falls_back_to_normal_course() {
+        let slots = four_slots();
+        let mut c = course(3, 1_i32);
+        c.own_time = true;
+        // start_time/end_time 留空: 不应走小数换算。
+        let (row, rows, is_custom) = course_row_geom(&c, &slots);
+        assert!(!is_custom);
+        assert_eq!(row, 2.0_f32);
+        assert_eq!(rows, 1.0_f32);
+    }
+
+    #[test]
+    fn step_beyond_remaining_slots_is_truncated() {
+        let slots = four_slots();
+        let c = course(3, 5_i32);
+        let (row, rows, is_custom) = course_row_geom(&c, &slots);
+        assert!(!is_custom);
+        assert_eq!(row, 2.0_f32);
+        assert_eq!(rows, 2.0_f32, "节次表只剩 2 节, step 应被截断到 2");
+    }
 }

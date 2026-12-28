@@ -1161,6 +1161,7 @@ pub fn show_schedule_page_dated(
                 col_w: day_w,
                 palette_dark,
                 is_grey: grey_set.contains(dow),
+                slots: &visible.slots,
             };
             let paint = crate::render::conflict_paint::paint_day_conflicts(
                 &ctx,
