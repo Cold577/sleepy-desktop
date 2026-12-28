@@ -25,6 +25,7 @@ pub fn script_template_for_route(route: CaptureRoute) -> Option<&'static str> {
         CaptureRoute::ChaoxingShare => Some(sleepy_jw::parsers::chaoxing_share::FETCH_JS),
         CaptureRoute::Neu => Some(sleepy_jw::draft::NEU_FETCH_JS),
         CaptureRoute::Chaoxing => Some(sleepy_jw::parsers::chaoxing::FETCH_JS),
+        CaptureRoute::ClassicEams => Some(sleepy_jw::parsers::classic_eams::FETCH_JS),
         _ => None,
     }
 }
@@ -137,10 +138,6 @@ mod tests {
     #[test]
     fn classic_eams_and_eams_and_zf_new_fall_back_to_frame() {
         assert_eq!(
-            dispatch_capture(Some("classic_eams"), "https://x.example", true, ""),
-            CaptureDispatch::Frame,
-        );
-        assert_eq!(
             dispatch_capture(
                 Some("eams5"),
                 "https://portal.example",
@@ -152,6 +149,28 @@ mod tests {
         assert_eq!(
             dispatch_capture(Some("zf_new"), "https://x.example", false, ""),
             CaptureDispatch::Frame,
+        );
+    }
+
+    #[test]
+    fn classic_eams_without_enable_fetch_falls_back_to_frame() {
+        // 48 校 enableFetch 恒 false → 零影响, 路由本身落 Frame(非
+        // ClassicEams), dispatch 维持一致, 不编造脚本触发。
+        assert_eq!(
+            dispatch_capture(Some("classic_eams"), "https://x.example", false, ""),
+            CaptureDispatch::Frame,
+        );
+    }
+
+    #[test]
+    fn classic_eams_with_enable_fetch_dispatches_script() {
+        let d = dispatch_capture(Some("classic_eams"), "https://x.example", true, "");
+        assert_eq!(
+            d,
+            CaptureDispatch::Script {
+                js: sleepy_jw::parsers::classic_eams::FETCH_JS,
+                timeout_ms: sleepy_jw::jw_capture_router::DEFAULT_TIMEOUT_MS,
+            }
         );
     }
 
