@@ -1580,13 +1580,22 @@ fn opening_editor_scrolls_target_block_to_top() {
         last_out = Some(out);
     }
     let last_out = last_out.expect("应画出至少一帧");
+    // text_pos 取的是文字中心, 不是卡片顶边, 还混进字体度量(不同平台字体
+    // 回退/行高不同, 会让同一个贴顶结果测出不同的 title_y); 改成直接量
+    // 卡片外框矩形(surface_container_high 填充, 经典主题圆角 16, 用
+    // block_card_rects 识别)的顶边, 跟视口顶边(本测试里就是 0.0, run_ui
+    // 没有套额外的面板)比, 不依赖标题文字的行高或字体。
     let title_y = text_pos(&last_out, &title).y;
-    // 贴顶: 标题文字应落在卡片顶内边距(14)附近, 留足够余量覆盖标题行自身
-    // 高度的一半。落地卡展开后高度远超视口 400, 一定能滚到贴顶, 不再放行
-    // "滚到底"分支(标题停在视口底部也会通过, 断言太松)。
+    let card_rects = block_card_rects(&last_out, scheme.surface_container_high);
+    let card_top = card_rects
+        .iter()
+        .map(|r| r.top())
+        .min_by(|a, b| a.partial_cmp(b).unwrap())
+        .unwrap_or_else(|| panic!("贴顶后应能画出落地卡外框: title_y={title_y}"));
+    let item_spacing_y = c.style_of(egui::Theme::Light).spacing.item_spacing.y;
     assert!(
-        title_y <= 40.0,
-        "落地卡标题应贴视口顶部(误差40以内): title_y={title_y}"
+        card_top.abs() <= 1.0,
+        "落地卡外框顶边应贴视口顶边(误差1以内): card_top={card_top} title_y={title_y} item_spacing_y={item_spacing_y}"
     );
     assert_eq!(
         ed.pending_scroll_block_id, None,

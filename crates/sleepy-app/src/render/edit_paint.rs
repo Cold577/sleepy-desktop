@@ -922,7 +922,21 @@ pub fn show_course_editor(
             // 卡的顶边位置), 不依赖卡内内容高度; 滚一次就清空, 不会被新增时段
             // 再次触发(land() 只在命中新卡时才写入这个字段)。
             if editor.pending_scroll_block_id == Some(id) {
-                ui.scroll_to_rect(card_frame.response.rect, Some(egui::Align::TOP));
+                // egui 0.38.0 containers/scroll_area.rs:1224-1235, 按 Align::TOP
+                // 对齐时会在 offset 上再减去一个 item_spacing(该分支
+                // center_factor=0.0, remap 到 -1.0, spacing 取负号), 卡片因此
+                // 停在视口顶下方一个行间距处; 安卓 animateScrollToItem(:481)
+                // 不带这个偏移, 经典样式列表 contentPadding 为 0(:731-740),
+                // 目标卡顶边应紧贴列表顶。这里把传入的矩形整体下移一个
+                // item_spacing.y 抵消前面的减法, 让卡片贴顶。取这个滚动区
+                // 内容 ui(show_course_editor 收到的 ui, 不是卡片内部改过
+                // 间距的那个 ui)当前的 item_spacing.y。
+                let spacing_y = ui.spacing().item_spacing.y;
+                let target_rect = card_frame
+                    .response
+                    .rect
+                    .translate(egui::vec2(0.0, spacing_y));
+                ui.scroll_to_rect(target_rect, Some(egui::Align::TOP));
                 ui.ctx().request_repaint();
                 editor.pending_scroll_block_id = None;
             }
