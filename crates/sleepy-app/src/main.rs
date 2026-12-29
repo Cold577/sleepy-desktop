@@ -24,6 +24,7 @@ use sleepy_app::render::choice_menu::ChoiceSession;
 use sleepy_app::render::float_host::FloatReturnHost;
 use sleepy_app::render::nav::NavStyle;
 use sleepy_app::render::settings::show_settings_row;
+use sleepy_app::render::sheet_shell;
 use sleepy_app::render::sheets::{sheet_top_corner, show_course_detail_sheet, DetailSheetAction};
 use sleepy_app::render::strings::{resolve_string, set_ui_locale};
 use sleepy_app::render::theme::{scheme_to_style, EguiOsTheme};
@@ -8080,47 +8081,41 @@ impl ShellApp {
         route_seam::widget_gallery::paint_widget_gallery(self, ui, scheme)
     }
 
-    /// 详情弹层: 底部浮层, Esc 关闭 (栈序在子页之前)。
+    /// 详情弹层: sheet_shell 外壳(遮罩/点外关闭/把手/玻璃外形,
+    /// 对齐 GlassOverlays.kt ModalBottomSheet), Esc 与点遮罩同走 dismissed。
     fn paint_detail_sheet(
         &mut self,
         ui: &mut egui::Ui,
         scheme: &WakeUpColorScheme,
         ui_style: UiStyle,
+        dark: bool,
     ) {
         let Some(sheet) = self.detail_sheet.clone() else {
             return;
         };
+        let glass_present = self.sheet_glass_present();
         let mut action = None;
-        egui::Area::new(egui::Id::unique("course_detail_sheet"))
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, 0.0))
-            .show(ui.ctx(), |ui| {
-                // P2-5: 顶角消费 sheet_top_corner 单点(Classic 28/LiquidGlass 0),
-                // 底部浮层底角恒 0(基线 RoundedCornerShape(topStart/topEnd))。
-                let top = sheet_top_corner(ui_style) as u8;
-                egui::Frame::new()
-                    .fill(scheme.surface_container)
-                    .corner_radius(egui::CornerRadius {
-                        nw: top,
-                        ne: top,
-                        sw: 0,
-                        se: 0,
-                    })
-                    .show(ui, |ui| {
-                        action = show_course_detail_sheet(
-                            ui,
-                            scheme,
-                            ui_style,
-                            self.sheet_glass_present(),
-                            &sheet,
-                        );
-                    });
-            });
+        let shell = sheet_shell::show_bottom_sheet(
+            ui.ctx(),
+            scheme,
+            ui_style,
+            dark,
+            egui::Id::unique("course_detail_sheet"),
+            |ui| {
+                action = show_course_detail_sheet(ui, scheme, ui_style, glass_present, &sheet);
+            },
+        );
         match action {
             // 义务 11: 先收弹再路由(AddCourseScreen 全页归课程编辑批)。
             Some(DetailSheetAction::Edit) => self.handle_detail_edit(),
             // 义务 11: putConflictDefaultTop 持久化 + 弹层重建。
             Some(DetailSheetAction::DefaultTop(change)) => self.apply_default_top(change),
-            None => {}
+            None => {
+                if shell.dismissed {
+                    self.detail_sheet = None;
+                    self.detail_schedule_inputs = None;
+                }
+            }
         }
     }
 
@@ -9070,14 +9065,15 @@ mod segmented_fix {
 
 #[cfg(test)]
 mod sheet_corner_fix {
-    //! 修复轮 P2-5: 详情弹层外框角必须消费 sheet_top_corner 单点:
-    //! Classic 顶角 28 底角 0, LiquidGlass 全 0, 而不是四角同 16。
+    //! 修复轮 P2-5/P3-1: 详情弹层外框角必须消费 sheet_top_corner/
+    //! sheet_bottom_corner 单点: Classic 顶角 28 底角 0, LiquidGlass 上 36
+    //! 下 20(sheet_shell 玻璃外形), 而不是四角同 16 或全 0。
     //! 无头 ctx.run_ui 录制 RectShape, 不开窗口不建渲染上下文。
 
     use super::*;
     use egui::{Context, RawInput, Shape};
 
-    /// 无头画一帧详情弹层, 返回外框(面积最大的 surfaceContainer 矩形)的四角。
+    /// 无头画一帧详情弹层, 返回外框(面积最大的 surfaceContainerLow 矩形)的四角。
     fn outer_corner(style: UiStyle) -> egui::CornerRadius {
         let ctx = Context::default();
         install_fonts(&ctx);
@@ -9110,7 +9106,7 @@ mod sheet_corner_fix {
         // Area 首帧是 sizing pass(不可见), 第二帧才落形;
         // 第二帧时间推进越过 fade-in, 否则整层 alpha 会乘进 fill。
         let mut warm = ctx.run_ui(input.clone(), |ui| {
-            app.paint_detail_sheet(ui, &scheme, style);
+            app.paint_detail_sheet(ui, &scheme, style, false);
         });
         warm.textures_delta.clear();
         let settled = egui::RawInput {
@@ -9118,14 +9114,14 @@ mod sheet_corner_fix {
             ..input
         };
         let mut output = ctx.run_ui(settled, |ui| {
-            app.paint_detail_sheet(ui, &scheme, style);
+            app.paint_detail_sheet(ui, &scheme, style, false);
         });
         output.textures_delta.clear();
         output
             .shapes
             .iter()
             .filter_map(|c| match &c.shape {
-                Shape::Rect(r) if r.fill == scheme.surface_container => {
+                Shape::Rect(r) if r.fill == scheme.surface_container_low => {
                     Some((r.rect.area(), r.corner_radius))
                 }
                 _ => None,
@@ -9145,12 +9141,15 @@ mod sheet_corner_fix {
     }
 
     #[test]
-    fn liquid_glass_sheet_all_corners_zero() {
+    fn liquid_glass_sheet_top_36_bottom_20() {
         let corner = outer_corner(UiStyle::LiquidGlass);
-        assert_eq!(0, corner.nw, "LiquidGlass 顶角 0");
-        assert_eq!(0, corner.ne);
-        assert_eq!(0, corner.sw);
-        assert_eq!(0, corner.se);
+        assert_eq!(
+            36, corner.nw,
+            "LiquidGlass 顶角应为 36(sheet_shell 玻璃外形)"
+        );
+        assert_eq!(36, corner.ne);
+        assert_eq!(20, corner.sw, "LiquidGlass 底角应为 20");
+        assert_eq!(20, corner.se);
     }
 }
 

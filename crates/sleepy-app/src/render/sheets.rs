@@ -2,7 +2,7 @@
 //! 决策唯一真源 = screens/today/detail.rs 与 share.rs(已锁), 本文件只做
 //! 像素折算与绘制, 零第二份决策。基线视觉证据(冻结 b356e2349):
 //! - CourseDetailSheet.kt:102-103 sheet shape: LiquidGlass → null(玻璃回调画,
-//!   本层折 0), 否则 topStart/topEnd 28dp;
+//!   本层外壳折合上 36/下 20, 见 sheet_shell), 否则 topStart/topEnd 28dp;
 //! - :113-117 body pad horizontal 20 / vertical 12, spacedBy 12, 底部 pad 24;
 //! - :142-152 编辑按钮 fillMaxWidth heightIn(min=Buttons.regularHeight=48dp,
 //!   Theme.kt:420), shape = nativeGlass ? null : Buttons.shape(large 16dp);
@@ -44,12 +44,21 @@ use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
 use crate::theme::type_scale::{text_format, TypeToken};
 
-/// CourseDetailSheet.kt:102-103: LiquidGlass 交给玻璃回调(shape=null → 0),
-/// 经典 topStart/topEnd 28dp。
+/// CourseDetailSheet.kt:102-103: LiquidGlass 弹层外壳交给 sheet_shell 的玻璃
+/// 外形(折合上 36dp), 经典 topStart/topEnd 28dp。
 pub fn sheet_top_corner(style: UiStyle) -> f32 {
     match style {
         UiStyle::Classic => 28.0,
-        UiStyle::LiquidGlass => 0.0,
+        UiStyle::LiquidGlass => 36.0,
+    }
+}
+
+/// 弹层外壳底角: 经典贴底 0, 玻璃外形下 20dp(GlassOverlays.kt:346-404
+/// 悬浮外形, 本层折合, 非「折 0」)。
+pub fn sheet_bottom_corner(style: UiStyle) -> f32 {
+    match style {
+        UiStyle::Classic => 0.0,
+        UiStyle::LiquidGlass => 20.0,
     }
 }
 
@@ -265,6 +274,9 @@ pub fn show_course_detail_sheet(
             bottom: 12,
         })
         .show(ui, |ui| {
+            // SheetHeader.kt fillMaxWidth(安卓同款), 标题底色需铺满整宽,
+            // 而非被内容自然宽度收窄。
+            ui.set_min_width(ui.available_width());
             // titleLarge maxLines = 3 + Ellipsis(:266-269): 超出第 3 行以 … 收尾。
             let mut format = text_format(TypeToken::TitleLarge);
             format.color = scheme.on_surface;
@@ -297,7 +309,10 @@ pub fn show_course_detail_sheet(
                 let button = egui::Button::new({
                     let mut format = text_format(TypeToken::LabelLarge);
                     format.color = scheme.on_primary;
-                    egui::text::LayoutJob::single_section("编辑课程".to_string(), format)
+                    egui::text::LayoutJob::single_section(
+                        crate::render::strings::resolve_string("course_detail_edit_course"),
+                        format,
+                    )
                 })
                 .fill(scheme.primary)
                 .corner_radius(rounding)
