@@ -131,19 +131,11 @@ fn show_status_badge_chip(ui: &mut egui::Ui, label: &str, bg: Color32, fg: Color
     size.x
 }
 
-/// `SchoolRow` 经典分支直译(:1113-1172): 整行可点(`noRippleGlassClickable`
-/// + 安卓经典 `isClickable` 语义已挪到调用方——点击永远返回 true, 是否
-/// 真正可导入由路由层 `decide_school_select_outcome` 把关, 对位
-/// "Every entry can show its availability; the Activity gates actual
-/// navigation" 注释), 内边距上下 14 左右 4、垂直居中; 行首 36 见方圆角
-/// `ShapeToken::Small` primary_container 底, 中间 `SCHOOL_OUTLINED` 20
-/// on_primary_container; 间距 12; 右侧文字列占满剩余宽度。第一行: 状态
-/// 徽章(仅 pending/grad_pending/grad_supported/legacy) + 6 间距 + 校名
-/// bodyLarge Medium 字重, 可导入 on_surface 否则 on_surface_variant。第
-/// 二行仅网址非空: 协议·裸网址, bodySmall on_surface_variant 单行截断,
-/// 不再含状态文案(状态已挪到徽章)。行下方画发丝线(对位 :507-508/
-/// :518-519/:585-586 三处 forEach 内紧跟的 `HorizontalDivider`, 均含组/
-/// 卡内最后一行, 不是经典设置行那种"下一行顶"的条件分隔线)。
+/// `SchoolRow` 经典分支直译(:1113-1172)。整行可点, 点击始终返回 true,
+/// 可否导入交给路由层 `decide_school_select_outcome` 把关。内边距上下
+/// 14 左右 4 垂直居中; 行首 36 见方圆角 primary_container 底与居中图标,
+/// 间距 12; 右侧第一行状态徽章加校名, 第二行网址(均单行截断), 行下画
+/// 发丝线(对位 :507-508/:518-519/:585-586 的 HorizontalDivider)。
 fn show_classic_school_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, school: &School) -> bool {
     const ROW_PAD_V: f32 = 14.0;
     const ROW_PAD_H: f32 = 4.0;
