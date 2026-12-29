@@ -203,6 +203,7 @@ fn edit_state() -> EditState {
         },
         appearance: TodayWidgetAppearance::default(),
         custom_background_colors: vec![],
+        opacity_baseline: 100,
     }
 }
 

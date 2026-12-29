@@ -49,6 +49,7 @@ fn edit_state(receiver: &str, appearance: TodayWidgetAppearance) -> EditState {
         },
         appearance,
         custom_background_colors: vec![],
+        opacity_baseline: 100,
     }
 }
 

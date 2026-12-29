@@ -26,9 +26,9 @@ use crate::screens::widgets::create::{CreateRequest, PinOutcome};
 use crate::screens::widgets::edit::{
     build_alias_options, build_compact_options, build_schedule_options,
     build_scroll_toggle_decision, default_swatch_click, marker_capsule_visible,
-    opacity_slider_change, removable_hex, reset_appearance, swatch_click, swatch_list,
-    wide_preview_decision, wide_preview_status_for, EditAppearancePreview, EditSection, EditState,
-    ScrollToggleDecision,
+    opacity_slider_change, opacity_slider_finish, removable_hex, reset_appearance, swatch_click,
+    swatch_list, wide_preview_decision, wide_preview_status_for, EditAppearancePreview,
+    EditSection, EditState, ScrollToggleDecision,
 };
 use crate::screens::widgets::gallery::{
     card_enabled, gallery_click, GalleryClickOutcome, GalleryInteraction, GalleryRow,
@@ -1072,13 +1072,24 @@ fn edit_sections(
                 // 重置行走 settings_toggle_row 自带的 0 左右边距再自行加垫)。
                 card_frame(scheme, style).inner_margin(0.0).show(ui, |ui| {
                     egui::Frame::new().inner_margin(16.0).show(ui, |ui| {
-                        let mut value = state.appearance.opacity as f32;
-                        if ui
-                            .add(egui::Slider::new(&mut value, 0.0..=100.0).show_value(true))
-                            .changed()
-                        {
-                            let (_, write) = opacity_slider_change(&state.appearance, value);
+                        let outcome = crate::render::value_slider::opacity_value_slider(
+                            ui,
+                            scheme,
+                            style,
+                            state.appearance.opacity,
+                            state.opacity_baseline,
+                        );
+                        if outcome.changed {
+                            let (_, write) =
+                                opacity_slider_change(&state.appearance, outcome.value as f32);
                             if let Some(next) = write {
+                                action = Some(EditPaintAction::SetAppearance(next));
+                            }
+                        }
+                        if outcome.released {
+                            if let Some(next) =
+                                opacity_slider_finish(&state.appearance, outcome.value)
+                            {
                                 action = Some(EditPaintAction::SetAppearance(next));
                             }
                         }
@@ -1583,6 +1594,7 @@ mod appearance_toggle_tests {
             wide_grid_settings: WeekGridWideSettings::default(),
             appearance: TodayWidgetAppearance::default(),
             custom_background_colors: vec![],
+            opacity_baseline: 100,
         }
     }
 

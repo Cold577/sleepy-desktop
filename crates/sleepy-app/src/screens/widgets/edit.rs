@@ -175,6 +175,10 @@ pub struct EditState {
     pub wide_grid_settings: WeekGridWideSettings,
     pub appearance: TodayWidgetAppearance,
     pub custom_background_colors: Vec<String>,
+    /// 透明度滑杆原值标记基线(WidgetEditAppearanceSection.kt:250 initialValue):
+    /// 进页时从存储采样一次(opacity_ghost_baseline), 编辑过程中不更新, 换一个
+    /// 小组件时(build_edit_state 重新装配整个 EditState)才重新采样。
+    pub opacity_baseline: i32,
 }
 
 // ── 外观区预览(WidgetEditAppearanceSection.kt 预览块) ──
@@ -288,6 +292,7 @@ pub fn build_edit_state(inputs: &EditReloadInputs) -> EditState {
         appearance: appearance_store::read(&inputs.appearance_raw, inputs.widget_id),
         custom_background_colors: appearance_store::read_custom_colors(&inputs.appearance_raw),
         receiver_simple_name,
+        opacity_baseline: opacity_ghost_baseline(&inputs.appearance_raw, inputs.widget_id),
     }
 }
 
@@ -1087,6 +1092,7 @@ mod config_list_tests {
             wide_grid_settings: WeekGridWideSettings::default(),
             appearance: TodayWidgetAppearance::default(),
             custom_background_colors: vec![],
+            opacity_baseline: 100,
         };
         let rows = build_schedule_options(&state);
         assert_eq!(rows.len(), 3);

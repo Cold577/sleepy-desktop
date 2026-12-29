@@ -69,6 +69,7 @@ fn edit_state(mode: WeekGridWideMode, label_side: WeekGridWideLabelSide) -> Edit
         wide_grid_settings: WeekGridWideSettings { mode, label_side },
         appearance: TodayWidgetAppearance::default(),
         custom_background_colors: vec![],
+        opacity_baseline: 100,
     }
 }
 
