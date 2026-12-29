@@ -1152,7 +1152,6 @@ const FORMAT_SECTION_GAP_AFTER: f32 = 24.0;
 const FORMAT_CARD_PAD: f32 = 14.0;
 const FORMAT_CARD_TITLE_GAP: f32 = 8.0;
 const FORMAT_ROW_PAD_V: f32 = 3.0;
-const FORMAT_ROW_GAP: f32 = 8.0;
 const FORMAT_ROW_BUTTON: f32 = 48.0;
 const FORMAT_ROW_ICON_SIZE: f32 = 20.0;
 const GLASS_FORMAT_TITLE_PAD_H: f32 = 16.0;
@@ -1175,18 +1174,15 @@ fn measure_text_no_wrap(ui: &egui::Ui, text: &str, token: TypeToken) -> f32 {
 /// onSurface) + 说明(bodySmall onSurfaceVariant, 可换行) + 48 见方信息按钮
 /// (INFO_OUTLINED 20, onSurfaceVariant)。三态按可用宽度切换(近似
 /// :1104-1127 的宽度判定, 玻璃 GlasmioPlainInfoButton 未移植, 两主题统一走
-/// Icons.Outlined.Info):
-/// - regular: 名称列宽 = (width-圆点宽-48-24)×0.45(不足 0 取 0), 当名称最长
-///   单词放得下该列宽时成立, 名称/说明各占一列, 列间距 8;
-/// - compact(不满足 regular): width 放得下 圆点+名称整体宽+说明宽(说明宽
-///   与 bodySmall 字号×4 取较小者)+48+12 时成立, 名称列宽退回名称整体宽,
-///   列间距 4;
-/// - 都不成立: 名称/说明各占满整个文字区, 上下两行堆叠, 行距 2, 圆点到
-///   文字左距 4。
-/// 名称/说明都用 LayoutJob 排版且 wrap.max_width=各自列宽, 允许换行不截断,
-/// 用排版高度定行高(单行两列取较大值, 堆叠取两者之和加 2); 行高 =
-/// max(内容高, 48) + 6。圆点/信息按钮/每列文字各自在行内垂直居中(堆叠时
-/// 整个两行块一起居中)。
+/// Icons.Outlined.Info)。regular 态要求名称列宽等于
+/// (width-圆点宽-48-24)×0.45(不足 0 取 0), 当名称最长单词放得下该列宽时成立,
+/// 名称/说明各占一列, 列间距 8。不满足 regular 时退到 compact 态, 要求
+/// width 放得下 圆点+名称整体宽+说明宽(说明宽与 bodySmall 字号×4 取较小者)
+/// +48+12, 此时名称列宽退回名称整体宽, 列间距 4。两态都不满足时, 名称/说明
+/// 各占满整个文字区, 上下两行堆叠, 行距 2, 圆点到文字左距 4。名称/说明都用
+/// LayoutJob 排版且 wrap.max_width=各自列宽, 允许换行不截断, 用排版高度定
+/// 行高(单行两列取较大值, 堆叠取两者之和加 2); 行高 = max(内容高, 48) + 6。
+/// 圆点/信息按钮/每列文字各自在行内垂直居中(堆叠时整个两行块一起居中)。
 fn paint_format_row(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -1712,8 +1708,8 @@ fn paint_semibold_label(ui: &mut egui::Ui, text: &str, color: Color32) {
     ui.add(egui::Label::new(job));
 }
 
-/// 逐条要求行(ImportSheet.kt:1097-1175 FormatRow): 圆点 primary, 右距 8,
-/// 文字 bodySmall 可换行。
+/// 逐条要求行(ImportSheet.kt:1253-1269): 圆点 primary, 右距 8,
+/// 文字 bodySmall onSurfaceVariant 可换行。
 fn paint_help_bullet(ui: &mut egui::Ui, text: &str, scheme: &WakeUpColorScheme) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = FORMAT_HELP_BULLET_GAP;
@@ -1728,7 +1724,7 @@ fn paint_help_bullet(ui: &mut egui::Ui, text: &str, scheme: &WakeUpColorScheme) 
         // 第二行与首行同一个 Label 左缘对齐(文字起点, 非圆点)。
         let text_width = ui.available_width().max(0.0);
         let mut format = text_format(TypeToken::BodySmall);
-        format.color = scheme.on_surface;
+        format.color = scheme.on_surface_variant;
         let mut job = egui::text::LayoutJob::single_section(text.to_string(), format);
         job.wrap.max_width = text_width;
         ui.add(egui::Label::new(job).wrap());

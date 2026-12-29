@@ -2499,3 +2499,51 @@ fn preview_option_switch_rows_do_not_exceed_available_width() {
         content_width.get()
     );
 }
+
+// 格式说明弹窗逐条要求行文字色: ImportSheet.kt:1253-1269 要求条目正文用
+// onSurfaceVariant(圆点仍是 primary)。先清零 animation_time, 避免淡入期间
+// 颜色被透明度相乘, 影响颜色比较。
+#[test]
+fn format_help_dialog_bullet_text_uses_on_surface_variant() {
+    use sleepy_app::render::import::show_format_help_dialog;
+    use sleepy_app::render::strings_arrays::resolve_array;
+    use sleepy_app::screens::import::format_card::ImportFormat;
+    let scheme = light_scheme();
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let base = || RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 1400.0),
+        )),
+        ..Default::default()
+    };
+    let specs = resolve_array(ImportFormat::Csv.spec_array_key(), "zh").unwrap_or_default();
+    assert!(!specs.is_empty(), "CSV 格式条目数组不应为空");
+    let mut flat = Vec::new();
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(base(), |ui| {
+            show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Csv, false, "zh-CN");
+        });
+        out.textures_delta.clear();
+        flat.clear();
+        for clipped in &out.shapes {
+            flatten(&clipped.shape, &mut flat);
+        }
+    }
+    let texts = painted_texts(&flat);
+    let bullet_text = specs
+        .iter()
+        .find_map(|item| texts.iter().find(|t| &t.0 == item))
+        .unwrap_or_else(|| panic!("条目正文文字未上屏: {specs:?}"));
+    assert_eq!(
+        bullet_text.1, scheme.on_surface_variant,
+        "条目正文颜色应为 on_surface_variant"
+    );
+    let bullet_glyph = texts
+        .iter()
+        .find(|t| t.0 == "\u{2022}")
+        .expect("圆点文字应上屏");
+    assert_eq!(bullet_glyph.1, scheme.primary, "圆点颜色应保持 primary");
+}
