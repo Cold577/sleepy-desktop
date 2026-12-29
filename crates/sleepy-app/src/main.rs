@@ -25,7 +25,7 @@ use sleepy_app::render::float_host::FloatReturnHost;
 use sleepy_app::render::nav::NavStyle;
 use sleepy_app::render::settings::show_settings_row;
 use sleepy_app::render::sheet_shell;
-use sleepy_app::render::sheets::{sheet_top_corner, show_course_detail_sheet, DetailSheetAction};
+use sleepy_app::render::sheets::{show_course_detail_sheet, DetailSheetAction};
 use sleepy_app::render::strings::{resolve_string, set_ui_locale};
 use sleepy_app::render::theme::{scheme_to_style, EguiOsTheme};
 use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
@@ -54,6 +54,7 @@ use sleepy_app::theme::course_color::{pick_course_color_int, to_argb_color, Cour
 use sleepy_app::theme::fonts::install_fonts;
 use sleepy_app::theme::mode::{resolve_theme, resolve_theme_scheme};
 use sleepy_app::theme::palette::WakeUpColorScheme;
+use sleepy_app::theme::shape::{corner_radius, ShapeToken};
 use sleepy_app::theme::type_scale::{text_format, TypeToken};
 use sleepy_core::prefs::store::{AppPrefs, JsonFilePrefs, PrefsStore, UiStyle};
 use sleepy_glass::pipeline::decide::PipelineTier;
@@ -3138,6 +3139,7 @@ impl ShellApp {
         ui: &mut egui::Ui,
         scheme: &WakeUpColorScheme,
         ui_style: UiStyle,
+        dark: bool,
     ) {
         if !self.show_share_sheet {
             return;
@@ -3149,27 +3151,25 @@ impl ShellApp {
             return;
         }
         let mut picked = None;
-        egui::Area::new(egui::Id::unique("schedule_share_sheet"))
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, 0.0))
-            .show(ui.ctx(), |ui| {
-                let top = sheet_top_corner(ui_style) as u8;
-                egui::Frame::new()
-                    .fill(scheme.surface_container)
-                    .corner_radius(egui::CornerRadius {
-                        nw: top,
-                        ne: top,
-                        sw: 0,
-                        se: 0,
-                    })
-                    .show(ui, |ui| {
-                        picked = sleepy_app::render::sheets::show_share_sheet(
-                            ui,
-                            scheme,
-                            ui_style,
-                            self.sheet_glass_present(),
-                        );
-                    });
-            });
+        let glass_present = self.sheet_glass_present();
+        let shell = sheet_shell::show_bottom_sheet(
+            ui.ctx(),
+            scheme,
+            ui_style,
+            dark,
+            egui::Id::unique("schedule_share_sheet"),
+            |ui| {
+                picked = sleepy_app::render::sheets::show_share_sheet(
+                    ui,
+                    scheme,
+                    ui_style,
+                    glass_present,
+                );
+            },
+        );
+        if shell.dismissed {
+            self.show_share_sheet = false;
+        }
         if let Some(format) = picked {
             self.run_share(format);
         }
@@ -3867,53 +3867,61 @@ impl ShellApp {
             ),
         ];
         let mut picked: Option<Option<SchedulePolicy>> = None;
-        let top = sheet_top_corner(self.repo.prefs().get_ui_style()) as u8;
-        egui::Area::new(egui::Id::unique("schedule_conflict_sheet"))
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, 0.0))
-            .show(ui.ctx(), |ui| {
+        let style = self.repo.prefs().get_ui_style();
+        // 本面板宿主(edit_table 子页)未把逐帧 dark 往下传, 按 ui() 入口同口径
+        // 现取 OS 深浅(sheet_glass_present 同类单点先例)。
+        let dark = resolve_theme(self.repo.prefs(), &EguiOsTheme(ui.ctx().system_theme()));
+        let shell = sheet_shell::show_bottom_sheet(
+            ui.ctx(),
+            scheme,
+            style,
+            dark,
+            egui::Id::unique("schedule_conflict_sheet"),
+            |ui| {
                 egui::Frame::new()
-                    .fill(scheme.surface_container)
-                    .corner_radius(egui::CornerRadius {
-                        nw: top,
-                        ne: top,
-                        sw: 0,
-                        se: 0,
+                    .inner_margin(egui::Margin {
+                        left: 16,
+                        right: 16,
+                        top: 0,
+                        bottom: 32,
                     })
-                    .inner_margin(egui::Margin::symmetric(16, 20))
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 8.0;
-                            styled_label(
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            styled_bold_label(
                                 ui,
                                 &resolve_string("schedule_conflict_dialog_title"),
                                 TypeToken::TitleMedium,
                                 scheme.on_surface,
                             );
+                            ui.add_space(8.0);
                             styled_label(
                                 ui,
                                 &summary,
                                 TypeToken::BodyMedium,
                                 scheme.on_surface_variant,
                             );
-                            ui.add_space(12.0);
-                            for (policy, title, subtitle) in &options {
-                                if ui.button(title).clicked() {
+                            ui.add_space(20.0);
+                            for (index, (policy, title, subtitle)) in options.iter().enumerate() {
+                                if paint_conflict_option(ui, scheme, style, index, title, subtitle)
+                                {
                                     picked = Some(Some(*policy));
                                 }
-                                styled_label(
-                                    ui,
-                                    subtitle,
-                                    TypeToken::BodySmall,
-                                    scheme.on_surface_variant,
-                                );
+                                if index < options.len() - 1 {
+                                    ui.add_space(8.0);
+                                }
                             }
-                            ui.add_space(12.0);
-                            if ui.button(resolve_string("cancel")).clicked() {
+                            ui.add_space(20.0);
+                            if paint_conflict_cancel(ui, scheme, style) {
                                 picked = Some(None);
                             }
                         });
                     });
-            });
+            },
+        );
+        if shell.dismissed && picked.is_none() {
+            picked = Some(None);
+        }
         match picked {
             Some(Some(policy)) => self.handle_conflict_select(policy),
             Some(None) => self.handle_conflict_cancel(),
@@ -8371,6 +8379,103 @@ fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: egui::Co
     ));
 }
 
+/// styled_label 的 Bold 版(字族换 bold_family, render/settings.rs 同型先例),
+/// 供冲突面板标题使用。
+fn styled_bold_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: egui::Color32) {
+    let mut format = text_format(token);
+    format.font_id.family = sleepy_app::theme::fonts::bold_family();
+    format.color = color;
+    ui.label(egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        format,
+    ));
+}
+
+/// 冲突面板选项卡片(ScheduleConflictBottomSheet.kt 三选项): 整块可点,
+/// 底色 surfaceContainer, 圆角经典 Large / 玻璃 26, 内边距左右 16 上下 14;
+/// 标题 BodyLarge + 间距 2 + 副标题 BodySmall, 两行限宽可换行。
+fn paint_conflict_option(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: UiStyle,
+    index: usize,
+    title: &str,
+    subtitle: &str,
+) -> bool {
+    let corner = match style {
+        UiStyle::Classic => corner_radius(ShapeToken::Large),
+        UiStyle::LiquidGlass => 26.0,
+    };
+    let response = egui::Frame::new()
+        .fill(scheme.surface_container)
+        .corner_radius(corner)
+        .inner_margin(egui::Margin {
+            left: 16,
+            right: 16,
+            top: 14,
+            bottom: 14,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                styled_label(ui, title, TypeToken::BodyLarge, scheme.on_surface);
+                styled_label(
+                    ui,
+                    subtitle,
+                    TypeToken::BodySmall,
+                    scheme.on_surface_variant,
+                );
+            });
+        })
+        .response;
+    ui.interact(
+        response.rect,
+        egui::Id::unique(("conflict_option", index)),
+        egui::Sense::click(),
+    )
+    .clicked()
+}
+
+/// 冲突面板取消按钮: 整块可点, 底色 secondaryContainer, 圆角同选项卡片,
+/// 文字 LabelLarge + medium_family, 上下各 14, 水平垂直居中。
+fn paint_conflict_cancel(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, style: UiStyle) -> bool {
+    let corner = match style {
+        UiStyle::Classic => corner_radius(ShapeToken::Large),
+        UiStyle::LiquidGlass => 26.0,
+    };
+    let response = egui::Frame::new()
+        .fill(scheme.secondary_container)
+        .corner_radius(corner)
+        .inner_margin(egui::Margin {
+            left: 16,
+            right: 16,
+            top: 14,
+            bottom: 14,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.with_layout(
+                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                |ui| {
+                    let mut format = text_format(TypeToken::LabelLarge);
+                    format.font_id.family = sleepy_app::theme::fonts::medium_family();
+                    format.color = scheme.on_secondary_container;
+                    let job =
+                        egui::text::LayoutJob::single_section(resolve_string("cancel"), format);
+                    ui.add(egui::Label::new(job));
+                },
+            );
+        })
+        .response;
+    ui.interact(
+        response.rect,
+        egui::Id::unique("conflict_cancel"),
+        egui::Sense::click(),
+    )
+    .clicked()
+}
+
 /// 数据目录修复: 经生产入口 ShellApp::new 构造的测试各用一个临时数据根目录
 /// (按进程号与序号区分), 离开作用域即删除, 不在 crate 目录或工作目录建库。
 /// 持有者要先于 app 声明, 让 app 先释放、库先关闭, 再删目录。
@@ -12427,6 +12532,8 @@ mod host_share_wiring {
             let ctx = egui::Context::default();
             install_fonts(&ctx);
             app.open_share_sheet();
+            // 外壳换 Modal 后多一层落形延迟, 点击前多空画两帧。
+            paint_schedule(&ctx, &mut app);
             paint_schedule(&ctx, &mut app);
             click_text(&ctx, &mut app, "Sleepy 原生格式");
             assert!(app.last_share_payload.is_some());
@@ -12452,6 +12559,9 @@ mod host_share_wiring {
         .expect("IosShare 图标上屏");
         click_at(&c, &mut app, share_pos);
         assert!(app.show_share_sheet, "顶栏分享触发点打开弹层");
+        // 外壳换 Modal 后多一层落形延迟, 点击前多空画两帧。
+        paint_schedule(&c, &mut app);
+        paint_schedule(&c, &mut app);
         click_text(&c, &mut app, "Sleepy 原生格式");
         let payload = app.last_share_payload.as_ref().expect("选中即分享产载荷");
         match payload {
@@ -12478,6 +12588,8 @@ mod host_share_wiring {
         let c = egui::Context::default();
         install_fonts(&c);
         // Area 首帧尺寸未知, 先跑一帧布局再取文本坐标。
+        paint_schedule(&c, &mut app);
+        // 外壳换 Modal 后多一层落形延迟, 点击前多空画两帧。
         paint_schedule(&c, &mut app);
         click_text(&c, &mut app, "分享网页预览链接");
         match app.last_share_payload.as_ref().expect("网页链接载荷") {
@@ -12508,6 +12620,8 @@ mod host_share_wiring {
         app.show_share_sheet = true;
         let c = egui::Context::default();
         install_fonts(&c);
+        paint_schedule(&c, &mut app);
+        // 外壳换 Modal 后多一层落形延迟, 点击前多空画两帧。
         paint_schedule(&c, &mut app);
         click_text(&c, &mut app, "ICS 日历");
         match app
@@ -12584,6 +12698,98 @@ mod host_share_wiring {
         assert!(
             !app.show_share_sheet,
             "currentTable null → let 不弹 (:313-319)"
+        );
+    }
+
+    /// sheet_shell 外壳用 Rect(fill=surfaceContainerLow) 回标弹层外框,
+    /// 与 sheet_shell.rs 测试同口径。
+    fn share_sheet_outer_rect(out: &egui::FullOutput) -> egui::Rect {
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        host_topbar_icon_wiring::topbar_shapes(out)
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(r) if r.fill == scheme.surface_container_low => {
+                    Some((r.rect.area(), r.rect))
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, rect)| rect)
+            .expect("分享面板外框矩形")
+    }
+
+    #[test]
+    fn share_sheet_click_entry_rightmost_blank_selects_and_stays_open() {
+        let mut app = share_app();
+        app.show_share_sheet = true;
+        let c = egui::Context::default();
+        install_fonts(&c);
+        // 外壳换 Modal 后多一层落形延迟, 取坐标前多空画两帧。
+        paint_schedule(&c, &mut app);
+        let warm = paint_schedule(&c, &mut app);
+        let outer = share_sheet_outer_rect(&warm);
+        // "Sleepy 原生格式" 一行的文字只占左侧图标+文字那段, 行最右侧(面板
+        // 内边缘附近)留白, 点这里核验整行可点而非只有文字处可点。
+        let text_pos = host_topbar_icon_wiring::topbar_shapes(&warm)
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(t) if t.galley.job.text == "Sleepy 原生格式" => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .expect("找不到「Sleepy 原生格式」文字");
+        let blank = egui::pos2(outer.max.x - 4.0, text_pos.y);
+        click_at(&c, &mut app, blank);
+        assert!(
+            app.last_share_payload.is_some(),
+            "点整行最右侧空白处也应选中该条目"
+        );
+        assert!(
+            app.show_share_sheet,
+            "选中后弹层保持展开(sheet_dismiss_on_select=false)"
+        );
+    }
+
+    #[test]
+    fn share_sheet_click_outside_closes() {
+        let mut app = share_app();
+        app.show_share_sheet = true;
+        let c = egui::Context::default();
+        install_fonts(&c);
+        paint_schedule(&c, &mut app);
+        let warm = paint_schedule(&c, &mut app);
+        let outer = share_sheet_outer_rect(&warm);
+        let outside = egui::pos2((outer.min.x - 20.0).max(1.0), (outer.min.y - 20.0).max(1.0));
+        click_at(&c, &mut app, outside);
+        assert!(!app.show_share_sheet, "点遮罩应关闭分享面板");
+    }
+
+    #[test]
+    fn share_sheet_english_locale_shows_translated_title_and_native_entry() {
+        let mut app = share_app();
+        let original_language = app.repo.prefs().get_language();
+        app.repo.prefs_mut().set_language("en");
+        app.show_share_sheet = true;
+        let c = egui::Context::default();
+        install_fonts(&c);
+        paint_schedule(&c, &mut app);
+        let warm = paint_schedule(&c, &mut app);
+        let texts: Vec<String> = host_topbar_icon_wiring::topbar_shapes(&warm)
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        app.repo.prefs_mut().set_language(&original_language);
+        assert!(
+            texts.iter().any(|t| t == "Share Schedule"),
+            "英文下标题应为 Share Schedule, 实际 {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Sleepy Native"),
+            "英文下原生入口应为 Sleepy Native, 实际 {texts:?}"
         );
     }
 }
@@ -14037,6 +14243,163 @@ mod host_edit_save_wiring {
         assert!(app.subpages.is_empty());
         let _ = EditTableSave::NoOp;
         let _ = EditTableWrite::UnboundRemap { updated: after };
+    }
+
+    /// 无头跑两帧 paint_conflict_sheet, 返回落形后的 FullOutput(首帧是 Modal
+    /// sizing pass, 不可见)。
+    fn warm_conflict_sheet(
+        ctx: &egui::Context,
+        app: &mut ShellApp,
+        scheme: &WakeUpColorScheme,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(600.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let mut warm = ctx.run_ui(input.clone(), |ui| {
+            app.paint_conflict_sheet(ui, scheme);
+        });
+        warm.textures_delta.clear();
+        let settled = egui::RawInput {
+            time: Some(10.0),
+            ..input
+        };
+        let mut output = ctx.run_ui(settled, |ui| {
+            app.paint_conflict_sheet(ui, scheme);
+        });
+        output.textures_delta.clear();
+        output
+    }
+
+    fn conflict_click_at(
+        ctx: &egui::Context,
+        app: &mut ShellApp,
+        scheme: &WakeUpColorScheme,
+        pos: egui::Pos2,
+    ) {
+        let press = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(600.0, 900.0),
+            )),
+            time: Some(10.0),
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(press, |ui| {
+            app.paint_conflict_sheet(ui, scheme);
+        });
+        out.textures_delta.clear();
+    }
+
+    fn open_conflict_sheet(app: &mut ShellApp, id: i64) {
+        let pid = PeriodTableDao::insert(
+            &mut SqliteDaos::new(app.repo.connection()),
+            PeriodTable {
+                name: "共享".to_owned(),
+                time_json: tj(&[
+                    (1, "08:00", "08:45"),
+                    (2, "08:55", "09:40"),
+                    (3, "10:00", "10:45"),
+                ]),
+                nodes_per_day: 3,
+                ..PeriodTable::default()
+            },
+        );
+        app.repo.bind_period_table(id, Some(pid));
+        app.open_edit_table(id);
+        app.edit_form.rows = sleepy_core::time_table::parse_time_slot_rows(&tj(&[
+            (1, "08:10", "08:55"),
+            (2, "09:05", "09:50"),
+            (3, "10:10", "10:55"),
+        ]));
+        app.handle_edit_table_save();
+        assert!(app.show_conflict_sheet, "改作息+无策略 → 弹三选项");
+    }
+
+    #[test]
+    fn conflict_sheet_click_outside_dismisses_and_clears_pending() {
+        let (mut app, id) = edit_app();
+        open_conflict_sheet(&mut app, id);
+        // pending 先登记一个非 None 策略, 核验点遮罩收弹后真清掉(而不只是关弹层)。
+        app.edit_policy
+            .as_mut()
+            .unwrap()
+            .select_policy(SchedulePolicy::Sync);
+        assert_eq!(
+            SchedulePolicy::Sync,
+            app.edit_policy.as_ref().unwrap().pending_policy()
+        );
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let warm = warm_conflict_sheet(&ctx, &mut app, &scheme);
+        let outer = warm
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill == scheme.surface_container_low => {
+                    Some((r.rect.area(), r.rect))
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, rect)| rect)
+            .expect("冲突面板外框矩形");
+        let outside = egui::pos2((outer.min.x - 20.0).max(1.0), (outer.min.y - 20.0).max(1.0));
+        conflict_click_at(&ctx, &mut app, &scheme, outside);
+        assert!(!app.show_conflict_sheet, "点遮罩应等同取消");
+        assert_eq!(
+            SchedulePolicy::None,
+            app.edit_policy.as_ref().unwrap().pending_policy(),
+            "点遮罩收弹须清掉已登记的 pending 策略"
+        );
+    }
+
+    #[test]
+    fn conflict_sheet_click_option_card_padding_selects() {
+        let (mut app, id) = edit_app();
+        open_conflict_sheet(&mut app, id);
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let warm = warm_conflict_sheet(&ctx, &mut app, &scheme);
+        // 三张选项卡都是 surfaceContainer 底色, 取最靠上的一张(顺序首项
+        // DetachCopy), 点内边距角落(不是文字落点)。
+        let card = warm
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill == scheme.surface_container => Some(r.rect),
+                _ => None,
+            })
+            .min_by(|a, b| a.min.y.total_cmp(&b.min.y))
+            .expect("冲突选项卡片矩形");
+        let padding_spot = egui::pos2(card.min.x + 4.0, card.min.y + 4.0);
+        conflict_click_at(&ctx, &mut app, &scheme, padding_spot);
+        assert!(!app.show_conflict_sheet, "选中选项应收弹");
+        assert_eq!(
+            SchedulePolicy::DetachCopy,
+            app.edit_policy.as_ref().unwrap().pending_policy(),
+            "点内边距(非文字处)也应选中首项 DetachCopy"
+        );
     }
 }
 

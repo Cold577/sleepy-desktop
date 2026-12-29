@@ -34,11 +34,12 @@
 use egui::Color32;
 use sleepy_core::prefs::store::UiStyle;
 
+use crate::render::strings::resolve_string;
 use crate::screens::mine::settings::layout::{
     preference_row_height, preference_row_vertical_padding, SettingsStyle,
 };
 use crate::screens::today::detail::{select_default_top, CourseDetailSheet, DefaultTopChange};
-use crate::screens::today::share::{share_entries, ShareFormat, SHARE_SHEET_TITLE};
+use crate::screens::today::share::{share_entries, ShareFormat};
 use crate::theme::mode::alpha;
 use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
@@ -126,6 +127,20 @@ pub fn share_entry_icon(format: ShareFormat) -> &'static crate::render::icons::I
 
 fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32) -> egui::Response {
     let mut format = text_format(token);
+    format.color = color;
+    let job = egui::text::LayoutJob::single_section(text.to_string(), format);
+    ui.add(egui::Label::new(job))
+}
+
+/// styled_label 的 Bold 版(main.rs 同型先例), 分享面板标题用。
+fn styled_bold_label(
+    ui: &mut egui::Ui,
+    text: &str,
+    token: TypeToken,
+    color: Color32,
+) -> egui::Response {
+    let mut format = text_format(token);
+    format.font_id.family = crate::theme::fonts::bold_family();
     format.color = color;
     let job = egui::text::LayoutJob::single_section(text.to_string(), format);
     ui.add(egui::Label::new(job))
@@ -337,13 +352,14 @@ pub fn show_share_sheet(
 ) -> Option<ShareFormat> {
     let settings_style = SettingsStyle::resolve(style == UiStyle::LiquidGlass, glass_host_present);
     let mut picked = None;
+    ui.spacing_mut().item_spacing.y = 0.0;
     // 标题(:63-68): titleMedium SemiBold, pad 16/12。
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
-            styled_label(
+            styled_bold_label(
                 ui,
-                SHARE_SHEET_TITLE,
+                &resolve_string("share_sheet_title"),
                 TypeToken::TitleMedium,
                 scheme.on_surface,
             );
@@ -361,10 +377,12 @@ pub fn show_share_sheet(
             ui.painter()
                 .rect_filled(line, 0.0, share_divider_color(scheme));
         }
+        let title = resolve_string(entry.title_key);
+        let subtitle = resolve_string(entry.subtitle_key);
         let clicked = if settings_style.is_glasmio() {
-            paint_share_entry_glasmio(ui, scheme, entry.format, entry.title, entry.subtitle)
+            paint_share_entry_glasmio(ui, scheme, entry.format, index, &title, &subtitle)
         } else {
-            paint_share_entry_classic(ui, scheme, style, entry.format, entry.title, entry.subtitle)
+            paint_share_entry_classic(ui, scheme, style, entry.format, index, &title, &subtitle)
         };
         if clicked {
             picked = Some(entry.format);
@@ -382,10 +400,12 @@ fn paint_share_entry_classic(
     scheme: &WakeUpColorScheme,
     style: UiStyle,
     format: ShareFormat,
+    index: usize,
     title: &str,
     subtitle: &str,
 ) -> bool {
-    let response = ui
+    let full = ui.max_rect();
+    let inner = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             egui::Frame::new()
@@ -427,9 +447,15 @@ fn paint_share_entry_classic(
                 });
         })
         .response;
+    // 可点区域铺满整行(面板内容左边缘到右边缘, 高含上下内边距),
+    // 不再只覆盖图标+文字的内容宽度。
+    let row_rect = egui::Rect::from_min_max(
+        egui::pos2(full.min.x, inner.rect.min.y),
+        egui::pos2(full.max.x, inner.rect.max.y),
+    );
     ui.interact(
-        response.rect,
-        ui.scope_id().with(("share", title)),
+        row_rect,
+        egui::Id::unique(("share_entry_classic", index)),
         egui::Sense::click(),
     )
     .clicked()
@@ -444,11 +470,13 @@ fn paint_share_entry_glasmio(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     format: ShareFormat,
+    index: usize,
     title: &str,
     subtitle: &str,
 ) -> bool {
     let min_h = preference_row_height(true, false, true);
     let pad = preference_row_vertical_padding(true, false);
+    let full = ui.max_rect();
     let response = ui
         .horizontal(|ui| {
             ui.set_min_height(min_h);
@@ -480,9 +508,14 @@ fn paint_share_entry_glasmio(
             ui.add_space(pad);
         })
         .response;
+    // 同 classic: 可点区域铺满整行左右边缘。
+    let row_rect = egui::Rect::from_min_max(
+        egui::pos2(full.min.x, response.rect.min.y),
+        egui::pos2(full.max.x, response.rect.max.y),
+    );
     ui.interact(
-        response.rect,
-        ui.scope_id().with(("share_glasmio", title)),
+        row_rect,
+        egui::Id::unique(("share_entry_glasmio", index)),
         egui::Sense::click(),
     )
     .clicked()
