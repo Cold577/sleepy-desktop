@@ -88,7 +88,8 @@ pub fn show_conflict_course_picker(
             }
         });
 
-    let area_response = Area::new(egui::Id::unique("conflict_course_picker"))
+    let dialog_id = egui::Id::unique("conflict_course_picker");
+    let area_response = Area::new(dialog_id)
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
@@ -176,6 +177,14 @@ pub fn show_conflict_course_picker(
                         });
                 });
         });
+    // 遮罩与弹窗同为 Foreground 层: egui 在 Area 上按下会把它提到本序最
+    // 上层(egui 0.38 containers/area.rs:611-615), 在遮罩上按住拖开再
+    // 松手会把遮罩提到弹窗之上导致课程行点不到; 每帧画完两层后固定一次
+    // 子层关系, 让弹窗始终紧贴在遮罩之上, 不受拖拽提升影响。
+    ctx.set_sublayer(
+        egui::LayerId::new(egui::Order::Foreground, scrim_id),
+        egui::LayerId::new(egui::Order::Foreground, dialog_id),
+    );
     // 卡本弹窗无按钮(confirmButton={}/dismissButton={}, :1255-1256), 点遮罩
     // 即安卓 onDismissRequest 同落点(与 jw_shsmu_start_date 同写法, 额外加
     // 遮罩显式点击判据 — 遮罩与弹窗同为 Foreground 层, `clicked_elsewhere`
