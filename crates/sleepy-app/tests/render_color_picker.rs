@@ -78,8 +78,7 @@ fn hue_slider_is_48dp_tall() {
     let strip = mesh_bounds(&out)
         .into_iter()
         .map(|r| r.height())
-        .filter(|h| (40.0..60.0).contains(h))
-        .next()
+        .find(|h| (40.0..60.0).contains(h))
         .expect("色相条应被绘制");
     assert!((strip - 48.0).abs() < 0.01, "色相条高 48, 实际 {strip}");
 }
@@ -92,8 +91,7 @@ fn sv_panel_is_200dp_tall() {
     let panel = mesh_bounds(&out)
         .into_iter()
         .map(|r| r.height())
-        .filter(|h| *h > 150.0)
-        .next()
+        .find(|h| *h > 150.0)
         .expect("SV 面板应被绘制");
     assert!((panel - 200.0).abs() < 0.01, "SV 面板高 200, 实际 {panel}");
 }
@@ -356,8 +354,7 @@ fn cancel_button_is_left_of_confirm_and_both_48_tall() {
             .unwrap_or_else(|| panic!("按钮文字 {label} 应被绘制"));
         rects(&out)
             .into_iter()
-            .filter(|r| (r.height() - 48.0).abs() < 0.01 && r.contains(text_center))
-            .next()
+            .find(|r| (r.height() - 48.0).abs() < 0.01 && r.contains(text_center))
             .unwrap_or_else(|| panic!("按钮 {label} 的高 48 底色矩形应被绘制"))
     };
     let cancel_rect = find_button_rect(&cancel);
