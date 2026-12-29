@@ -80,6 +80,7 @@ pub fn show_jw_shsmu_start_date(
         field_scheme.on_surface = scheme.error;
     }
 
+    let mut pressed: Option<DialogButton> = None;
     let panel_response = dialog_shell(
         ctx,
         scheme,
@@ -106,24 +107,22 @@ pub fn show_jw_shsmu_start_date(
                 *is_error = false;
             }
         },
-        |ui, content_width| match dialog_action_buttons(
-            ui,
-            scheme,
-            &cancel,
-            &confirm,
-            content_width,
-        ) {
-            Some(DialogButton::Third) => action = JwShsmuStartDateAction::Cancelled,
-            Some(DialogButton::Confirm) => {
-                if sleepy_jw::calendar::shsmu::date(value.as_str()).is_some() {
-                    action = JwShsmuStartDateAction::Confirmed(value.clone());
-                } else {
-                    *is_error = true;
-                }
-            }
-            None => {}
+        |ui, content_width| {
+            pressed = dialog_action_buttons(ui, scheme, &cancel, &confirm, content_width);
         },
     );
+    match pressed {
+        Some(DialogButton::Third) => action = JwShsmuStartDateAction::Cancelled,
+        Some(DialogButton::Confirm) => {
+            if sleepy_jw::calendar::shsmu::date(value.as_str()).is_some() {
+                action = JwShsmuStartDateAction::Confirmed(value.clone());
+            } else {
+                *is_error = true;
+                ctx.request_repaint();
+            }
+        }
+        None => {}
+    }
     // 对位安卓 :1314 `onDismissRequest = { reply(null) }`——点击弹框外部
     // 与点「取消」同一个落点(都没有 errorMsg, 都不解析/绑定日期, 调用方
     // 按 `Cancelled` 统一处理)。`clicked_elsewhere` 把弹框内部(含按钮/

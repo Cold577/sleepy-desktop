@@ -20,8 +20,6 @@
 //! 的 `confirmButton = { TextButton(...) { Text(...jw_pending_close) } }`),
 //! 与两键布局里的确认键是同一个槽位, 按钮样式应与之一致。
 
-use egui::Color32;
-
 use crate::render::dialog_shell::{dialog_body_label, dialog_shell};
 use crate::render::import::{dialog_action_buttons, DialogButton};
 use crate::render::strings::resolve_string_locale;

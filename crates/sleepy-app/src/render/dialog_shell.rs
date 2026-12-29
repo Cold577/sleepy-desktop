@@ -76,7 +76,7 @@ const BODY_MAX_HEIGHT_MIN_DP: f32 = 48.0;
 const CHROME_HEIGHT_EPSILON_DP: f32 = 0.5;
 
 fn chrome_height_id(dialog_id: &str) -> Id {
-    Id::new("dialog_shell_chrome_height").with(dialog_id)
+    Id::unique("dialog_shell_chrome_height").with(dialog_id)
 }
 
 /// 正文滚动区的高度上限 = 视口高 - 上下窗口边距 - 非正文部分高度(标题/
@@ -224,7 +224,7 @@ fn classic_shell(
                     styled_label(ui, title, title_format);
                     ui.add_space(CLASSIC_TITLE_BOTTOM_DP);
                     let scroll_out = ScrollArea::vertical()
-                        .id_salt(Id::new("dialog_shell_body_scroll").with(dialog_id))
+                        .id_salt(Id::unique("dialog_shell_body_scroll").with(dialog_id))
                         .auto_shrink([false, true])
                         .max_height(body_max_height)
                         .min_scrolled_height(body_max_height)
@@ -284,7 +284,7 @@ fn glass_shell(
                             glass_title_label(ui, title, scheme.on_surface);
                             ui.add_space(GLASS_TITLE_BODY_GAP_DP);
                             let scroll_out = ScrollArea::vertical()
-                                .id_salt(Id::new("dialog_shell_body_scroll").with(dialog_id))
+                                .id_salt(Id::unique("dialog_shell_body_scroll").with(dialog_id))
                                 .auto_shrink([false, true])
                                 .max_height(body_max_height)
                                 .min_scrolled_height(body_max_height)
@@ -844,8 +844,8 @@ mod tests {
     }
 
     /// 正文超高时在正文中央发滚轮事件, 正文首行的 y 应变小(内容向上移动,
-    /// 露出后面的行)。egui-0.38.1 `Event::MouseWheel` 字段只有
-    /// `unit`/`delta`/`source`/`modifiers`(无 `phase` 字段)。
+    /// 露出后面的行)。egui-0.38.0 `Event::MouseWheel` 字段为
+    /// `unit`/`delta`/`phase`/`source`/`modifiers`。
     #[test]
     fn scroll_wheel_moves_body_content_up() {
         let ctx = app_ctx();
@@ -907,6 +907,7 @@ mod tests {
                 Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Line,
                     delta: egui::vec2(0.0, -40.0),
+                    phase: egui::TouchPhase::Move,
                     source: egui::MouseWheelSource::Wheel,
                     modifiers: Modifiers::default(),
                 },
