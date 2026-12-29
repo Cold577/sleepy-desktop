@@ -18,13 +18,15 @@
 use egui::{Color32, Shape};
 
 use crate::render::icons::Icon;
+use crate::render::theme::with_alpha;
 use crate::screens::import::diag_progress::DiagDumpProgress;
 use crate::screens::import::entry::{EntryKind, ImportEntryState};
 use crate::screens::import::preview_ui::{
     preview_info_rows, preview_metrics, preview_subtitle, preview_title, PreviewAction,
-    PreviewDialogState, PreviewSection, LAYOUT,
+    PreviewDialogState, PreviewSection, PreviewSectionKind, LAYOUT,
 };
-use crate::theme::fonts::medium_family;
+use crate::theme::fonts::{bold_family, medium_family};
+use crate::theme::mode::alpha::HIGH_CONTENT;
 use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
 use crate::theme::type_scale::{text_format, TypeToken};
@@ -133,30 +135,16 @@ pub fn show_import_preview(
         styled_label(ui, &subtitle, TypeToken::BodySmall, subtitle_color);
     });
     ui.add_space(PREVIEW_TITLE_BOTTOM_DP);
-    // 指标卡行(L1438 spacedBy 8; L1787 pad v12/h10 内 spacedBy 4)。
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = LAYOUT.metric_row_gap_dp;
-        for card in preview_metrics(preview) {
-            egui::Frame::new()
-                .fill(preview_container_color(scheme, card.bg))
-                .inner_margin(egui::Margin::symmetric(
-                    LAYOUT.metric_card_padding_h_dp as i8,
-                    LAYOUT.metric_card_padding_v_dp as i8,
-                ))
-                .show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = LAYOUT.metric_card_spacing_dp;
-                        let fg = preview_container_color(scheme, card.fg);
-                        styled_label(ui, &card.value, TypeToken::TitleMedium, fg);
-                        styled_label(ui, card.label, TypeToken::LabelSmall, fg);
-                    });
-                });
-        }
-    });
-    ui.add_space(LAYOUT.body_spacing_dp);
     // 正文分区(滚动区; 分区序 = preview_sections_with_warning 单点)。
     let sections =
         crate::screens::import::preview_ui::preview_sections_with_warning(preview, parser_warning);
+    // ImportSheet.kt:1388-1803: 解析警告条(ParserWarning, 如有)排最前,
+    // 指标卡行紧跟在后, 其余分区再排在指标卡之后, 最后是诊断行;
+    // 四者都在同一可滚动正文里, 相邻间距统一走 body_spacing_dp(14)。
+    let (parser_warning_sections, other_sections): (Vec<&PreviewSection>, Vec<&PreviewSection>) =
+        sections
+            .iter()
+            .partition(|section| section.kind == PreviewSectionKind::ParserWarning);
     // 钉住动作区提前取值(L1657-1743): 开关个数决定钉住区预留高度,
     // 必须在算滚动区可用高度之前拿到, 否则预留高度仍是旧的固定值。
     let pinned = state.pinned_actions(preview.target_table_id);
@@ -177,77 +165,28 @@ pub fn show_import_preview(
         .auto_shrink([true, true])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = LAYOUT.body_spacing_dp;
-            for section in &sections {
-                let fg = section_foreground(scheme, section);
-                let pad = if section.kind
-                    == crate::screens::import::preview_ui::PreviewSectionKind::ParserWarning
-                {
-                    LAYOUT.parser_warning_padding_dp
-                } else {
-                    LAYOUT.section_padding_dp
-                };
-                egui::Frame::new()
-                    .fill(preview_container_color(scheme, section.container))
-                    .inner_margin(egui::Margin::same(pad as i8))
-                    .show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            let gap = match section.kind {
-                                crate::screens::import::preview_ui::PreviewSectionKind::Info
-                                | crate::screens::import::preview_ui::PreviewSectionKind::Conflicts => {
-                                    LAYOUT.section_spacing_dp
-                                }
-                                _ => LAYOUT.warning_section_spacing_dp,
-                            };
-                            ui.spacing_mut().item_spacing.y = gap;
-                            if let Some(title) = &section.title {
-                                styled_label(ui, title, TypeToken::TitleSmall, fg);
-                            }
-                            if let Some(hint) = &section.hint {
-                                styled_label(ui, hint, TypeToken::BodySmall, fg);
-                            }
-                            if section.kind
-                                == crate::screens::import::preview_ui::PreviewSectionKind::Info
-                            {
-                                // Info 区键值行(preview_info_rows 单点)。
-                                for row in preview_info_rows(preview) {
-                                    ui.vertical(|ui| {
-                                        // ImportSheet.kt:1796-1803 PreviewInfoRow
-                                        ui.spacing_mut().item_spacing.y = 2.0;
-                                        styled_label(ui, row.label, TypeToken::LabelSmall, scheme.on_surface_variant);
-                                        styled_label(ui, &row.value, TypeToken::BodyMedium, fg);
-                                    });
-                                }
-                                // Info 的 items 是同一批键值的序列化表示。
-                                return;
-                            }
-                            for item in &section.items {
-                                if section.monospace {
-                                    // 丢行原文等宽呈现(L1568 monospace 标记), 字族 Monospace。
-                                    ui.add(egui::Label::new(egui::RichText::new(item).monospace().color(fg)));
-                                } else {
-                                    styled_label(ui, item, TypeToken::BodySmall, fg);
-                                }
-                            }
-                            if let Some(overflow) = &section.overflow {
-                                styled_label(ui, overflow, TypeToken::LabelSmall, scheme.on_surface_variant);
-                            }
-                        });
-                    });
+            for section in &parser_warning_sections {
+                paint_preview_section(ui, scheme, preview, section);
+            }
+            paint_metric_cards_row(ui, scheme, preview);
+            for section in &other_sections {
+                paint_preview_section(ui, scheme, preview, section);
             }
             // 诊断折叠行(L1388-1655: 诊断行与导出行同在可滚动正文里, 排在
-            // 各分区之后; diagnostics_row 单点)。
+            // 各分区之后; diagnostics_row 单点)。两个整宽文字按钮间距 4,
+            // 与上一个分区的 14 间距由外层 vertical 自动给。
             if let Some(diag) = state.diagnostics_row(has_export_hook) {
-                if ui.link(diag.toggle_label).clicked() {
-                    action = Some(PreviewPaintAction::ToggleDiagnostics);
-                }
-                if let Some(export_label) = diag.export_label {
-                    if ui
-                        .add_enabled(diag.export_enabled, egui::Button::new(export_label))
-                        .clicked()
-                    {
-                        action = Some(PreviewPaintAction::ExportDiagnostics);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = DIAG_BUTTON_GAP_DP;
+                    if paint_diag_text_button(ui, scheme, diag.toggle_label, true) {
+                        action = Some(PreviewPaintAction::ToggleDiagnostics);
                     }
-                }
+                    if let Some(export_label) = diag.export_label {
+                        if paint_diag_text_button(ui, scheme, export_label, diag.export_enabled) {
+                            action = Some(PreviewPaintAction::ExportDiagnostics);
+                        }
+                    }
+                });
             }
         });
     // P2-4 (b): 基线 ImportPreviewDialog(ImportSheet.kt:1388)无 dumpProgress 入参, 导出经
@@ -306,6 +245,223 @@ pub fn show_import_preview(
         });
     });
     action
+}
+
+/// 分区卡(ImportSheet.kt:1388-1803 新量): 整宽, 圆角
+/// corner_radius(ShapeToken::Large); 只有 ParserWarning 红条不加圆角。
+/// Conflicts 分区标题改 on_surface, 条目改 on_surface_variant(不走 fg);
+/// 溶出提示(overflow) Conflicts 用 on_surface_variant, 其余分区用该分区 fg。
+fn paint_preview_section(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    preview: &ImportPreview,
+    section: &PreviewSection,
+) {
+    let fg = section_foreground(scheme, section);
+    let is_parser_warning = section.kind == PreviewSectionKind::ParserWarning;
+    let is_conflicts = section.kind == PreviewSectionKind::Conflicts;
+    let pad = if is_parser_warning {
+        LAYOUT.parser_warning_padding_dp
+    } else {
+        LAYOUT.section_padding_dp
+    };
+    let title_color = if is_conflicts { scheme.on_surface } else { fg };
+    let item_color = if is_conflicts {
+        scheme.on_surface_variant
+    } else {
+        fg
+    };
+    let overflow_color = if is_conflicts {
+        scheme.on_surface_variant
+    } else {
+        fg
+    };
+    let mut frame = egui::Frame::new()
+        .fill(preview_container_color(scheme, section.container))
+        .inner_margin(egui::Margin::same(pad as i8));
+    if !is_parser_warning {
+        frame = frame.corner_radius(corner_radius(ShapeToken::Large));
+    }
+    frame.show(ui, |ui| {
+        ui.vertical(|ui| {
+            let gap = match section.kind {
+                PreviewSectionKind::Info | PreviewSectionKind::Conflicts => {
+                    LAYOUT.section_spacing_dp
+                }
+                _ => LAYOUT.warning_section_spacing_dp,
+            };
+            ui.spacing_mut().item_spacing.y = gap;
+            if let Some(title) = &section.title {
+                let mut format = text_format(TypeToken::TitleSmall);
+                format.color = title_color;
+                let job = egui::text::LayoutJob::single_section(title.clone(), format);
+                ui.add(egui::Label::new(job).wrap());
+            }
+            if let Some(hint) = &section.hint {
+                let mut format = text_format(TypeToken::BodySmall);
+                format.color = fg;
+                let job = egui::text::LayoutJob::single_section(hint.clone(), format);
+                ui.add(egui::Label::new(job).wrap());
+            }
+            if section.kind == PreviewSectionKind::Info {
+                // Info 区键值行(preview_info_rows 单点)。
+                for row in preview_info_rows(preview) {
+                    ui.vertical(|ui| {
+                        // ImportSheet.kt:1796-1803 PreviewInfoRow
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        styled_label(
+                            ui,
+                            row.label,
+                            TypeToken::LabelSmall,
+                            scheme.on_surface_variant,
+                        );
+                        styled_label(ui, &row.value, TypeToken::BodyMedium, fg);
+                    });
+                }
+                // Info 的 items 是同一批键值的序列化表示。
+                return;
+            }
+            for item in &section.items {
+                if section.monospace {
+                    // 丢行原文等宽呈现(L1568 monospace 标记), 字号/行高走
+                    // BodySmall, 只换字族 Monospace。
+                    let mut format = text_format(TypeToken::BodySmall);
+                    format.font_id.family = egui::FontFamily::Monospace;
+                    format.color = item_color;
+                    let job = egui::text::LayoutJob::single_section(item.clone(), format);
+                    ui.add(egui::Label::new(job).wrap());
+                } else {
+                    let mut format = text_format(TypeToken::BodySmall);
+                    format.color = item_color;
+                    let job = egui::text::LayoutJob::single_section(item.clone(), format);
+                    ui.add(egui::Label::new(job).wrap());
+                }
+            }
+            if let Some(overflow) = &section.overflow {
+                let mut format = text_format(TypeToken::LabelSmall);
+                format.color = overflow_color;
+                let job = egui::text::LayoutJob::single_section(overflow.clone(), format);
+                ui.add(egui::Label::new(job).wrap());
+            }
+        });
+    });
+}
+
+/// 指标卡行(L1438 spacedBy 8; L1787 pad v12/h10 内 spacedBy 4): 几张卡等宽铺
+/// 满一行, 圆角 corner_radius(ShapeToken::Large); 标签(LabelSmall, 前景色 0.8
+/// 透明度 HIGH_CONTENT)在上, 数值(TitleLarge 加粗, bold_family, 全不透明前景色)
+/// 在下, 间距 metric_card_spacing_dp; 同一行各卡高度取最高那张。
+fn paint_metric_cards_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, preview: &ImportPreview) {
+    let cards = preview_metrics(preview);
+    if cards.is_empty() {
+        return;
+    }
+    let gap = LAYOUT.metric_row_gap_dp;
+    let count = cards.len() as f32;
+    let avail = ui.available_width();
+    let card_width = ((avail - gap * (count - 1.0).max(0.0)) / count).max(0.0);
+    let mut label_format = text_format(TypeToken::LabelSmall);
+    let mut value_format = text_format(TypeToken::TitleLarge);
+    value_format.font_id.family = bold_family();
+    let label_height = ui
+        .painter()
+        .layout_no_wrap(
+            "Ag".to_string(),
+            label_format.font_id.clone(),
+            Color32::WHITE,
+        )
+        .size()
+        .y;
+    let value_height = ui
+        .painter()
+        .layout_no_wrap(
+            "Ag".to_string(),
+            value_format.font_id.clone(),
+            Color32::WHITE,
+        )
+        .size()
+        .y;
+    let row_height = LAYOUT.metric_card_padding_v_dp * 2.0
+        + label_height
+        + LAYOUT.metric_card_spacing_dp
+        + value_height;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for card in &cards {
+            let (rect, _response) =
+                ui.allocate_exact_size(egui::vec2(card_width, row_height), egui::Sense::hover());
+            let painter = ui.painter();
+            painter.rect_filled(
+                rect,
+                corner_radius(ShapeToken::Large),
+                preview_container_color(scheme, card.bg),
+            );
+            let fg = preview_container_color(scheme, card.fg);
+            let label_color = with_alpha(fg, HIGH_CONTENT);
+            let pad_h = LAYOUT.metric_card_padding_h_dp;
+            let pad_v = LAYOUT.metric_card_padding_v_dp;
+            label_format.color = label_color;
+            let label_pos = egui::pos2(rect.min.x + pad_h, rect.min.y + pad_v);
+            painter.text(
+                label_pos,
+                egui::Align2::LEFT_TOP,
+                &card.label,
+                label_format.font_id.clone(),
+                label_color,
+            );
+            let value_pos = egui::pos2(
+                rect.min.x + pad_h,
+                label_pos.y + label_height + LAYOUT.metric_card_spacing_dp,
+            );
+            painter.text(
+                value_pos,
+                egui::Align2::LEFT_TOP,
+                &card.value,
+                value_format.font_id.clone(),
+                fg,
+            );
+        }
+    });
+}
+
+/// 诊断行整宽文字按钮(不用 ui.link/egui::Button): 高 40, 文字 LabelLarge
+/// primary 居中, 无底色, 悬停加一层 primary 0.08 底, 全圆角, 整块可点
+/// (点行尾空白处也触发); 导出按钮禁用时文字改 on_surface*0.38。
+fn paint_diag_text_button(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    label: &str,
+    enabled: bool,
+) -> bool {
+    let width = ui.available_width();
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, DECISION_BUTTON_HEIGHT_DP), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if enabled && response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            DECISION_BUTTON_HEIGHT_DP / 2.0,
+            with_alpha(scheme.primary, DIAG_BUTTON_HOVER_ALPHA),
+        );
+    }
+    let text_color = if enabled {
+        scheme.primary
+    } else {
+        with_alpha(scheme.on_surface, DECISION_BUTTON_DISABLED_CONTENT_ALPHA)
+    };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        text_format(TypeToken::LabelLarge).font_id,
+        text_color,
+    );
+    enabled && response.clicked()
 }
 
 /// 开关行(ImportSheet.kt:1388-1803 新量 ImportOptionSwitch): 左文字列/右
@@ -556,6 +712,12 @@ const DECISION_BUTTON_HEIGHT_DP: f32 = 40.0;
 const DECISION_BUTTON_DISABLED_CONTAINER_ALPHA: f32 = 0.12;
 /// 禁用态文字乘数(on_surface, 同 jw_update_confirm.rs::DISABLED_CONTENT_ALPHA)。
 const DECISION_BUTTON_DISABLED_CONTENT_ALPHA: f32 = 0.38;
+
+/// 诊断行两个整宽文字按钮间距(ImportSheet.kt:1388-1803 新量)。
+const DIAG_BUTTON_GAP_DP: f32 = 4.0;
+
+/// 诊断行文字按钮悬停底透明度。
+const DIAG_BUTTON_HOVER_ALPHA: f32 = 0.08;
 
 /// 入口行图标(:1013/1023/1032/1041/1050/1059): 经典 Outlined / 玻璃 Rounded;
 /// PasteText 行同款双实体(:1004 Icons.Rounded.Description / Icons.Outlined.

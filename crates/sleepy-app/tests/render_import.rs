@@ -1693,3 +1693,190 @@ fn import_preview_diagnostics_row_scrolls_with_sections_pinned_actions_stay_visi
         cancel_after.2
     );
 }
+
+// u14-draft: 指标卡行移进滚动区后, 三张卡等宽铺满一行, 标签(LabelSmall)
+// 画在数值(TitleLarge 加粗)上方(ImportSheet.kt:1388-1803 新量; L1787 pad
+// v12/h10 内 spacedBy 4 标签先、数值后)。
+#[test]
+fn preview_metric_cards_equal_width_and_label_above_value() {
+    use sleepy_app::screens::import::preview_ui::PreviewDialogState;
+    let scheme = light_scheme();
+    let parsed = sleepy_core::format::schedule_parser::parse(
+        r#"{"name":"T","courses":[{"name":"C","day":1,"startNode":1,"step":1,"startWeek":1,"endWeek":2,"type":0}],"tableInfo":{"timeList":[{"node":1,"startTime":"08:00","endTime":"08:45"}],"nodesPerDay":1}}"#,
+        1,
+        "#FF6750A4",
+    )
+    .unwrap();
+    let preview =
+        sleepy_jw::pipeline::preview::create_import_preview(parsed, 1, "甲", &[], Vec::new(), "");
+    let mut state = PreviewDialogState::new(1);
+    let shapes = probe(900.0, |ui| {
+        sleepy_app::render::import::show_import_preview(
+            ui, &scheme, &preview, &mut state, "甲", None, true,
+        );
+    });
+    let card_bgs = [
+        scheme.primary_container,
+        scheme.secondary_container,
+        scheme.tertiary_container,
+    ];
+    let rects = painted_rects(&shapes);
+    let card_rects: Vec<RectShape> = card_bgs
+        .iter()
+        .map(|bg| {
+            rects
+                .iter()
+                .find(|r| r.fill == *bg)
+                .unwrap_or_else(|| panic!("指标卡底色 {bg:?} 应上屏: {rects:?}"))
+                .clone()
+        })
+        .collect();
+    let width0 = card_rects[0].rect.width();
+    for (idx, r) in card_rects.iter().enumerate() {
+        assert!(
+            (r.rect.width() - width0).abs() < 0.5,
+            "三张指标卡宽度应相等: 卡2={idx} 宽={} 基准={}",
+            r.rect.width(),
+            width0
+        );
+    }
+    let texts = painted_texts(&shapes);
+    let contains_text = |rect: &egui::Rect, text: &str| {
+        texts.iter().find(|(t, _, _, pos)| {
+            t == text
+                && pos.x >= rect.min.x
+                && pos.x <= rect.max.x
+                && pos.y >= rect.min.y
+                && pos.y <= rect.max.y
+        })
+    };
+    let labels = ["导入课程", "冲突课程", "可追加"];
+    let values = [
+        preview.incoming_count().to_string(),
+        preview.conflict_count().to_string(),
+        preview.clean_count().to_string(),
+    ];
+    for (idx, rect) in card_rects.iter().enumerate() {
+        let rect = rect.rect;
+        let label_pos = contains_text(&rect, labels[idx])
+            .unwrap_or_else(|| panic!("标签 {} 应落在卡{idx}内: {texts:?}", labels[idx]))
+            .3;
+        let value_pos = contains_text(&rect, &values[idx])
+            .unwrap_or_else(|| panic!("数值 {} 应落在卡{idx}内: {texts:?}", values[idx]))
+            .3;
+        assert!(
+            label_pos.y < value_pos.y,
+            "卡{idx} 标签应在数值上方: 标签={label_pos:?} 数值={value_pos:?}"
+        );
+    }
+}
+
+// u14-draft 续: 诊断行改整宽整块可点按钮后, 点行尾空白
+// 处(文字右侧)也应触发展开; 点击拆移动/按下/抬起三帧,
+// 先清零 animation_time。
+#[test]
+fn preview_diagnostics_row_click_trailing_blank_expands() {
+    use sleepy_app::screens::import::preview_ui::PreviewDialogState;
+    let scheme = light_scheme();
+    let parsed = sleepy_core::format::schedule_parser::parse(
+        r#"{"name":"T","courses":[{"name":"C","day":1,"startNode":1,"step":1,"startWeek":1,"endWeek":2,"type":0}],"tableInfo":{"timeList":[{"node":1,"startTime":"08:00","endTime":"08:45"}],"nodesPerDay":1}}"#,
+        1,
+        "#FF6750A4",
+    )
+    .unwrap();
+    let preview =
+        sleepy_jw::pipeline::preview::create_import_preview(parsed, 0, "甲", &[], Vec::new(), "");
+    let mut state = PreviewDialogState::new(0);
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let input = || RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 500.0),
+        )),
+        ..Default::default()
+    };
+    let paint = |ui: &mut egui::Ui, state: &mut PreviewDialogState| {
+        sleepy_app::render::import::show_import_preview(
+            ui, &scheme, &preview, state, "甲", None, true,
+        )
+    };
+    let mut warm = ctx.run_ui(input(), |ui| {
+        paint(ui, &mut state);
+    });
+    warm.textures_delta.clear();
+    let mut out = ctx.run_ui(input(), |ui| {
+        paint(ui, &mut state);
+    });
+    out.textures_delta.clear();
+    let toggle_rect = out
+        .shapes
+        .iter()
+        .filter_map(|cl| match &cl.shape {
+            Shape::Text(t) if t.galley.job.text == "导入成功但解析有问题？" => {
+                Some(cl.clip_rect)
+            }
+            _ => None,
+        })
+        .next()
+        .unwrap_or_else(|| panic!("诊断折叠行文字应上屏"));
+    // 文字左侧是文字本身, 右侧是整行的空白部分; 整行
+    // 文字按钮整宽, 点行尾部分(不蹦文字)也应触发点击。
+    let click_pos = egui::pos2(
+        toggle_rect.max.x - 4.0,
+        (toggle_rect.min.y + toggle_rect.max.y) / 2.0,
+    );
+    let click_input = || RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 500.0),
+        )),
+        events: vec![egui::Event::PointerMoved(click_pos)],
+        ..Default::default()
+    };
+    let mut moved = ctx.run_ui(click_input(), |ui| {
+        paint(ui, &mut state);
+    });
+    moved.textures_delta.clear();
+    let press_input = || RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 500.0),
+        )),
+        events: vec![egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        }],
+        ..Default::default()
+    };
+    let mut pressed = ctx.run_ui(press_input(), |ui| {
+        paint(ui, &mut state);
+    });
+    pressed.textures_delta.clear();
+    let release_input = || RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 500.0),
+        )),
+        events: vec![egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+        ..Default::default()
+    };
+    let mut released_action = None;
+    let mut released = ctx.run_ui(release_input(), |ui| {
+        released_action = paint(ui, &mut state);
+    });
+    released.textures_delta.clear();
+    assert_eq!(
+        released_action,
+        Some(sleepy_app::render::import::PreviewPaintAction::ToggleDiagnostics),
+        "点行尾空白处应触发展开"
+    );
+}
