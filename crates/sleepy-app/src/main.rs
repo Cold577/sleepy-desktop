@@ -8438,42 +8438,29 @@ fn paint_conflict_option(
 }
 
 /// 冲突面板取消按钮: 整块可点, 底色 secondaryContainer, 圆角同选项卡片,
-/// 文字 LabelLarge + medium_family, 上下各 14, 水平垂直居中。
+/// 文字 LabelLarge + medium_family, 高度按文字高 + 28 定死(不随面板剩余高度撑满)。
 fn paint_conflict_cancel(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, style: UiStyle) -> bool {
     let corner = match style {
         UiStyle::Classic => corner_radius(ShapeToken::Large),
         UiStyle::LiquidGlass => 26.0,
     };
-    let response = egui::Frame::new()
-        .fill(scheme.secondary_container)
-        .corner_radius(corner)
-        .inner_margin(egui::Margin {
-            left: 16,
-            right: 16,
-            top: 14,
-            bottom: 14,
-        })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.with_layout(
-                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                |ui| {
-                    let mut format = text_format(TypeToken::LabelLarge);
-                    format.font_id.family = sleepy_app::theme::fonts::medium_family();
-                    format.color = scheme.on_secondary_container;
-                    let job =
-                        egui::text::LayoutJob::single_section(resolve_string("cancel"), format);
-                    ui.add(egui::Label::new(job));
-                },
-            );
-        })
-        .response;
-    ui.interact(
-        response.rect,
-        egui::Id::unique("conflict_cancel"),
-        egui::Sense::click(),
-    )
-    .clicked()
+    let mut format = text_format(TypeToken::LabelLarge);
+    format.font_id.family = sleepy_app::theme::fonts::medium_family();
+    format.color = scheme.on_secondary_container;
+    let color = format.color;
+    let job = egui::text::LayoutJob::single_section(resolve_string("cancel"), format);
+    let galley = ui.painter().layout_job(job);
+    let width = ui.available_width();
+    let height = galley.size().y + 28.0;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    ui.painter()
+        .rect_filled(rect, corner, scheme.secondary_container);
+    let text_pos = egui::pos2(
+        rect.center().x - galley.size().x / 2.0,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    ui.painter().galley(text_pos, galley, color);
+    response.clicked()
 }
 
 /// 数据目录修复: 经生产入口 ShellApp::new 构造的测试各用一个临时数据根目录
@@ -14542,6 +14529,68 @@ mod host_edit_save_wiring {
             SchedulePolicy::DetachCopy,
             app.edit_policy.as_ref().unwrap().pending_policy(),
             "点内边距(非文字处)也应选中首项 DetachCopy"
+        );
+    }
+
+    /// 取消按钮底色矩形(secondaryContainer): 高度按 文字高+28 定死,
+    /// 不应撑满面板剩余高度(选项卡/取消按钮之间还有若干空间); 宽度与
+    /// 选项卡片同口径(面板内容宽)。多画几帧高度不变(非逐帧递增的 bug)。
+    #[test]
+    fn conflict_sheet_cancel_button_height_is_fixed_not_stretched() {
+        let (mut app, id) = edit_app();
+        open_conflict_sheet(&mut app, id);
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let warm = warm_conflict_sheet(&ctx, &mut app, &scheme);
+        let card = warm
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill == scheme.surface_container => Some(r.rect),
+                _ => None,
+            })
+            .min_by(|a, b| a.min.y.total_cmp(&b.min.y))
+            .expect("冲突选项卡片矩形");
+        let cancel = warm
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill == scheme.secondary_container => Some(r.rect),
+                _ => None,
+            })
+            .max_by(|a, b| a.area().total_cmp(&b.area()))
+            .expect("取消按钮底色矩形");
+        assert!(
+            (40.0..=60.0).contains(&cancel.height()),
+            "取消按钮高度应在 40~60 之间, 实际 {}",
+            cancel.height()
+        );
+        assert!(
+            (cancel.width() - card.width()).abs() < 1.0,
+            "取消按钮宽度应等于面板内容宽, 取消 {} 卡片 {}",
+            cancel.width(),
+            card.width()
+        );
+        let height_once = cancel.height();
+        for _ in 0..10 {
+            let _ = warm_conflict_sheet(&ctx, &mut app, &scheme);
+        }
+        let after = warm_conflict_sheet(&ctx, &mut app, &scheme);
+        let cancel_after = after
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill == scheme.secondary_container => Some(r.rect),
+                _ => None,
+            })
+            .max_by(|a, b| a.area().total_cmp(&b.area()))
+            .expect("取消按钮底色矩形(多帧后)");
+        assert!(
+            (cancel_after.height() - height_once).abs() < 1.0,
+            "多画 10 帧后取消按钮高度不应变化, 之前 {} 之后 {}",
+            height_once,
+            cancel_after.height()
         );
     }
 }
