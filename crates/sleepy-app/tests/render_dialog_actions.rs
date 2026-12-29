@@ -192,6 +192,9 @@ fn show_dialog_actions_each_key_click_returns_matching_choice() {
 #[test]
 fn save_dialog_backdrop_click_returns_dialog_answer_none() {
     let c = ctx();
+    // 关掉淡入, 第二帧就是完全不透明的 surface_container_high, 避免
+    // egui::Modal 的 Area 淡入乘过不透明度, 找不到精确底色矩形。
+    c.all_styles_mut(|style| style.animation_time = 0.0);
     let scheme = light_scheme();
     let q = Question {
         title: "标题".to_string(),

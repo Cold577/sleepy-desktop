@@ -1960,6 +1960,9 @@ fn new_slot_dialog_input_survives_extra_frames_then_confirms_with_correct_times(
 #[test]
 fn new_slot_dialog_backdrop_click_cancels_without_writing_back() {
     let c = ctx();
+    // 关掉淡入, 第二帧就是完全不透明的弹窗底色, 避免 egui::Modal 的 Area
+    // 淡入乘过不透明度, 找不到精确底色矩形。
+    c.all_styles_mut(|style| style.animation_time = 0.0);
     let mut ed = course_editor_for_slot_dialogs();
     ed.new_slot_target = Some((
         1,
@@ -1991,6 +1994,9 @@ fn new_slot_dialog_backdrop_click_cancels_without_writing_back() {
 #[test]
 fn edge_candidate_row_click_on_blank_area_emits_action() {
     let c = ctx();
+    // 关掉淡入, 第二帧就是完全不透明的弹窗底色, 避免 egui::Modal 的 Area
+    // 淡入乘过不透明度, 找不到精确底色矩形。
+    c.all_styles_mut(|style| style.animation_time = 0.0);
     let mut ed = course_editor_for_slot_dialogs();
     ed.edge_pick_target = Some(1);
     let base = base_input();
