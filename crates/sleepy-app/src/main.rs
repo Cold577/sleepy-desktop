@@ -531,12 +531,35 @@ fn main() -> eframe::Result {
         // 没有数据根目录, 或锁与通道都不可用: 降级单进程直启(不崩启动)。
         None => None,
     };
-    let options = eframe::NativeOptions {
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([420.0, 800.0])
             .with_title("Sleepy"),
         ..Default::default()
     };
+    // fix/jw-login-linux: 教务登录网页是 wry webkitgtk 后端, 其 new_x11
+    // 路径只接受 Xlib 窗口句柄, 且经 gdk::Display::default() 取 X11
+    // display; winit 默认在 Wayland 桌面优先选 Wayland 后端, GDK 也会
+    // 自行挑后端, 两边都可能选不中 X11, 登录窗就打不开。只在存在 X11
+    // display 时(DISPLAY 非空; 纯 Wayland 桌面经 XWayland 同样会有这个
+    // 变量)才强制 winit 和 GDK 走 X11, DISPLAY 为空(无 XWayland 或无
+    // 图形环境)时保持原样不动, 不影响不登录的用户正常启动。
+    #[cfg(target_os = "linux")]
+    {
+        let has_x11_display = std::env::var_os("DISPLAY")
+            .map(|v| !v.is_empty())
+            .unwrap_or(false);
+        if has_x11_display {
+            // 在 gtk::init (main.rs 打开登录网页前那次) 之前让 GDK 也走
+            // X11, 不改环境变量。
+            gtk::gdk::set_allowed_backends("x11");
+            options.event_loop_builder = Some(Box::new(|builder| {
+                use winit::platform::x11::EventLoopBuilderExtX11;
+                builder.with_x11();
+            }));
+        }
+    }
     let result = eframe::run_native(
         "Sleepy",
         options,
@@ -931,6 +954,34 @@ struct ShellApp {
     /// 失败/零门课文案——这三类结局不关闭登录窗, 弹窗关闭后按钮即恢复
     /// 可点, 允许原地重试。
     jw_login_open_error: Option<String>,
+    /// jw-login-toolbar 批新增: 登录页顶部工具条的地址编辑态(对位安卓
+    /// `editingUrl`/`urlDraft` 两个 `remember`)。离开登录页/登录窗重建
+    /// 时由 `close_jw_login_host_if_left_page`/`consume_pending_login_
+    /// open` 一并重置, 不随 `jw_login_host` 本身存续。
+    jw_login_editing_url: bool,
+    jw_login_url_draft: String,
+    /// feat/jw-login-glass-collapse: 玻璃主题工具条的折叠态(对位安卓
+    /// `JwImportGlassChrome.kt:409 var collapsed by rememberSaveable`)。
+    /// 实际显隐判据是 `effective_collapsed = collapsed && !editing_url`
+    /// (`jw_glass_toolbar_motion::effective_collapsed`), 本字段只存
+    /// `collapsed` 本身; 普通主题不读这个字段(工具条固定一行, 没有
+    /// 折叠概念)。打开新登录页时重置为 `true`(对位安卓初值),
+    /// 与 `jw_login_editing_url` 在同一处重置。
+    jw_login_toolbar_collapsed: bool,
+    /// feat/jw-login-glass-animation: 展开/折叠弹簧状态机(对位安卓
+    /// `JwImportGlassChrome.kt:414-418 expandProgress`), 每帧
+    /// `advance(effective_collapsed, dt)` 推进一次、`value()` 取当前
+    /// `progress`。只在玻璃主题下驱动(普通主题没有这段动画), 但字段
+    /// 本身恒在——与 `jw_login_toolbar_collapsed` 同一处(打开新登录页
+    /// 时)重置为初始折叠态, 避免上一次登录会话残留的弹簧速度/位移
+    /// 带进下一次会话。
+    jw_glass_toolbar_motion: sleepy_app::render::jw_glass_motion_host::JwGlassToolbarMotion,
+    /// jw-login-toolbar 批新增: "切换电脑版/手机版网页"按钮点击后排队的
+    /// 重建请求——`LoginHost::toggle_desktop_ua` 需要窗口句柄(`frame`),
+    /// 而工具条绘制点(`paint_subpage`)拿不到 `frame`, 与 `pending_login_
+    /// open`/`consume_pending_login_open` 同一惯例, 下一帧 `ui()` 里有
+    /// `frame` 的地方(`consume_pending_toggle_ua`)再真正消费。
+    jw_login_pending_toggle_ua: bool,
     /// lastDiagnosticSnapshot remember(:208); 错误路置 null(:1271)。
     last_diagnostic_snapshot: Option<sleepy_app::screens::import::diag_dump::DiagnosticSnapshot>,
     /// dumpProgress remember(:211) 非空判定折算忙旗(阶段卡片 UI 归渲染批,
@@ -1332,6 +1383,12 @@ impl ShellApp {
             jw_catalog_notice: None,
             jw_shsmu_start_date: None,
             jw_login_open_error: None,
+            jw_login_editing_url: false,
+            jw_login_url_draft: String::new(),
+            jw_login_toolbar_collapsed: true,
+            jw_glass_toolbar_motion:
+                sleepy_app::render::jw_glass_motion_host::JwGlassToolbarMotion::new(),
+            jw_login_pending_toggle_ua: false,
             last_diagnostic_snapshot: None,
             diag_dump_busy: false,
             diag_dump_progress: None,
@@ -4053,6 +4110,8 @@ impl eframe::App for ShellApp {
         // pump 之前取走并消费——与安卓 onSchoolSelected 后立刻进
         // WebViewLogin 同一拍, 不跨帧滞留。
         self.consume_pending_login_open(frame);
+        self.close_jw_login_host_if_left_page();
+        self.consume_pending_toggle_ua(frame);
         // M-071 批次 3: 教务登录壳宿主每帧推进一次。
         if let Some(host) = self.jw_login_host.as_mut() {
             host.pump();
@@ -4137,6 +4196,15 @@ impl eframe::App for ShellApp {
                 // handle_period_edit_back)。
             } else if self.dismiss_period_copy_dialog_on_back() {
                 // C09g 第 4 步: 列表页复制命名弹窗同一优先级。
+            } else if self.dismiss_jw_login_open_error_on_back() {
+                // 审查条目 10: 登录页自己的弹窗同样先于子页返回/网页
+                // 历史, 与上面 ImportEntry 的弹窗各自独立判定。
+            } else if self.exit_jw_login_url_edit_on_back() {
+                // 审查条目 10: 退出网址编辑态, 不弹子页、不碰网页历史
+                // (对位安卓系统返回与工具条返回共用的同一行为)。
+            } else if self.go_back_in_jw_login_web_history_on_esc() {
+                // 审查条目 10: 系统返回优先网页历史(对位安卓 :508-511),
+                // 工具条返回没有这一步, 见 `JwLoginToolbarAction::Back`。
             } else if !self.handle_subpage_esc() {
                 // P1-2: 子页层已在 handle_subpage_esc 内消费(EditTable 走
                 // handle_edit_table_back 同链); 主页层交 back 状态机。
@@ -4731,65 +4799,72 @@ impl ShellApp {
             _ => egui::ScrollArea::vertical(),
         };
         scroll.show(ui, |ui| {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                // app-closeout 义务 8d: 子页返回键 contentDescription=back
-                // (SleepySubpageScaffold.kt:51 backLabel=R.string.back, :75/:83
-                // 两分支同标签; AllTablesScreen.kt:100/:103 同键)。视觉仍
-                // "←" 字符, 语义标签走 widget_info(week_nav desc 分支先例)。
-                let back = ui.button("←");
-                back.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, resolve_string("back"))
-                });
-                if back.clicked() {
-                    // C09g 第 4 步: 弹窗开着时点返回键同样只关弹窗
-                    // (与 Esc 同口径), 不连带退出整页。
-                    if self.dismiss_period_edit_dialog_on_back()
-                        || self.dismiss_period_copy_dialog_on_back()
-                    {
-                        // 已消费, 不再往下走子页返回逻辑。
-                    } else if page == Subpage::EditTable {
-                        // app-closeout 义务 8c: 编辑页返回 = handleBack
-                        // (EditTableScreen.kt:222-227 pendingNew → 丢弃)。
-                        self.handle_edit_table_back();
-                    } else if page == Subpage::PeriodEdit {
-                        self.handle_period_edit_back();
-                    } else {
-                        self.close_subpage();
-                    }
-                }
-                // C09g: 本页标题随 unsaved_new 二选一(PeriodTableEditScreen.kt
-                // :167), 其余子页仍走静态 subpage_title。
-                let title_key = if page == Subpage::PeriodEdit {
-                    match self.period_edit.as_ref() {
-                        Some(state) if state.unsaved_new => "period_tables_title",
-                        _ => "period_table_edit_title",
-                    }
-                } else {
-                    subpage_title(page)
-                };
-                styled_label(
-                    ui,
-                    &sleepy_app::render::strings::resolve_string_locale(
-                        title_key,
-                        &self.repo.prefs().get_language(),
-                    ),
-                    TypeToken::TitleLarge,
-                    scheme.on_background,
-                );
-                if page == Subpage::WidgetManagement {
-                    let action = sleepy_app::screens::widgets::ui::management_add_button(ui);
-                    route_seam::widget_management::dispatch(self, action);
-                }
-                if page == Subpage::PeriodEdit && self.period_edit.is_some() {
-                    // C09g 第 4 步: 右上角复制/分享两个图标按钮, 与
-                    // WidgetManagement 的新增键同一拍画在标题行里(表找不到
-                    // 兜底文案时不画, 避免空壳页也带两个按钮)。
-                    route_seam::period_edit::paint_header_actions(self, ui, scheme);
-                }
-            });
-            if !matches!(page, Subpage::WidgetEdit(_)) {
+            // jw-login-toolbar-only 批: 登录网页宿主存在时登录页自己的
+            // 工具条已经顶在最上面(含返回键), 不再画通用返回键标题行,
+            // 纯函数判据见 `should_paint_generic_subpage_header`。
+            let paint_generic_header =
+                should_paint_generic_subpage_header(page, self.jw_login_host.is_some());
+            if paint_generic_header {
                 ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    // app-closeout 义务 8d: 子页返回键 contentDescription=back
+                    // (SleepySubpageScaffold.kt:51 backLabel=R.string.back, :75/:83
+                    // 两分支同标签; AllTablesScreen.kt:100/:103 同键)。视觉仍
+                    // "←" 字符, 语义标签走 widget_info(week_nav desc 分支先例)。
+                    let back = ui.button("←");
+                    back.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, resolve_string("back"))
+                    });
+                    if back.clicked() {
+                        // C09g 第 4 步: 弹窗开着时点返回键同样只关弹窗
+                        // (与 Esc 同口径), 不连带退出整页。
+                        if self.dismiss_period_edit_dialog_on_back()
+                            || self.dismiss_period_copy_dialog_on_back()
+                        {
+                            // 已消费, 不再往下走子页返回逻辑。
+                        } else if page == Subpage::EditTable {
+                            // app-closeout 义务 8c: 编辑页返回 = handleBack
+                            // (EditTableScreen.kt:222-227 pendingNew → 丢弃)。
+                            self.handle_edit_table_back();
+                        } else if page == Subpage::PeriodEdit {
+                            self.handle_period_edit_back();
+                        } else {
+                            self.close_subpage();
+                        }
+                    }
+                    // C09g: 本页标题随 unsaved_new 二选一(PeriodTableEditScreen.kt
+                    // :167), 其余子页仍走静态 subpage_title。
+                    let title_key = if page == Subpage::PeriodEdit {
+                        match self.period_edit.as_ref() {
+                            Some(state) if state.unsaved_new => "period_tables_title",
+                            _ => "period_table_edit_title",
+                        }
+                    } else {
+                        subpage_title(page)
+                    };
+                    styled_label(
+                        ui,
+                        &sleepy_app::render::strings::resolve_string_locale(
+                            title_key,
+                            &self.repo.prefs().get_language(),
+                        ),
+                        TypeToken::TitleLarge,
+                        scheme.on_background,
+                    );
+                    if page == Subpage::WidgetManagement {
+                        let action = sleepy_app::screens::widgets::ui::management_add_button(ui);
+                        route_seam::widget_management::dispatch(self, action);
+                    }
+                    if page == Subpage::PeriodEdit && self.period_edit.is_some() {
+                        // C09g 第 4 步: 右上角复制/分享两个图标按钮, 与
+                        // WidgetManagement 的新增键同一拍画在标题行里(表找不到
+                        // 兜底文案时不画, 避免空壳页也带两个按钮)。
+                        route_seam::period_edit::paint_header_actions(self, ui, scheme);
+                    }
+                });
+                if !matches!(page, Subpage::WidgetEdit(_)) {
+                    ui.add_space(8.0);
+                }
             }
             let ui_style = self.repo.prefs().get_ui_style();
             match page {
@@ -4820,23 +4895,142 @@ impl ShellApp {
                 Subpage::CreatePeriodTable => {
                     route_seam::create_period_table::paint(self, ui, scheme)
                 }
-                // M-071 批次 3: 登录窗是 wry 子窗口, 不在 egui 里绘制内容;
-                // 本子页只给用户一个"登录窗已打开"的占位提示, 真实窗口
-                // 生命周期由 jw_login_host 字段持有, 每帧 pump 一次
-                // (见 eframe::App::ui 里的调用)。
+                // fix/jw-login-webview + jw-login-toolbar: 登录窗是 wry
+                // 子窗口, 不在 egui 里绘制内容; 本子页负责给它留出三段
+                // 布局——顶部 64 点高的工具条(jw-login-toolbar 批起接上
+                // 返回/编辑网址/切换入口/切换UA/刷新五个动作)、底部既有
+                // 的抓取条、中间剩下的全部区域原样换算成物理像素每帧下发
+                // 给 `LoginHost::set_web_area`, 窗口缩放或显示比例变化时
+                // 网页区域自然跟着变。真实窗口生命周期由 `jw_login_host`
+                // 字段持有, 每帧 pump 一次(见 `eframe::App::ui` 里的
+                // 调用)。
                 Subpage::JwWebViewLogin => {
-                    styled_label(
-                        ui,
-                        "登录网页窗口已打开，请在弹出的窗口里完成登录。",
-                        TypeToken::BodyMedium,
-                        scheme.on_surface,
+                    let full_rect = ui.available_rect_before_wrap();
+                    // feat/jw-login-glass-collapse: 普通主题工具条固定
+                    // 一行(64 点高), 几何不变; 玻璃主题现在是可折叠
+                    // 两行布局, 高度按 `jw_login_glass_toolbar::
+                    // toolbar_height` 随折叠/展开状态变化(折叠 64、
+                    // 展开 120), `web_rect` 由工具条底边推出, 自然跟着
+                    // 变, 这里只要算对高度即可, 不需要另外调整下面的
+                    // 布局代码。登录网页是原生子窗口, 永远盖在界面之上,
+                    // 工具条任何部分都不能画到 `toolbar_rect` 之外,
+                    // 因此这里仍然对 `full_rect.height()` 取 `min`。
+                    // feat/jw-login-glass-animation: 弹簧每帧只能推进
+                    // 一次(`advance` 会消耗 `dt`, 调用两次等于让这一帧
+                    // 走两倍时间), 这里统一算好 `glass_progress`(与
+                    // `effective_collapsed` 一起)供本帧稍后画工具条时
+                    // 直接复用, 不在 `paint_jw_login_toolbar` 里重新
+                    // 推进一次。帧间隔取 `stable_dt`(上一帧实际耗时),
+                    // 按要求限幅 0.05 秒, 避免切后台回来后一次性塞入
+                    // 一段很长的 `dt` 把弹簧甩出去。系统或测试把
+                    // `animation_time` 设为 0(既有惯例, 见
+                    // `render/date_time_pickers.rs`/
+                    // `sg_interaction_dialog.rs` 同款开关)时跳过弹簧
+                    // 积分, 直接定到终值, 不留动画。
+                    let effective_collapsed =
+                        sleepy_app::render::jw_glass_toolbar_motion::effective_collapsed(
+                            self.jw_login_toolbar_collapsed,
+                            self.jw_login_editing_url,
+                        );
+                    let glass_progress = if settings_style.liquid_glass {
+                        if ui.style().animation_time == 0.0 {
+                            self.jw_glass_toolbar_motion.jump_to(effective_collapsed);
+                        } else {
+                            let dt = (ui.input(|i| i.stable_dt) as f64).min(0.05);
+                            if self
+                                .jw_glass_toolbar_motion
+                                .advance(effective_collapsed, dt)
+                            {
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                        self.jw_glass_toolbar_motion.value()
+                    } else {
+                        0.0
+                    };
+                    let raw_toolbar_height = if settings_style.liquid_glass {
+                        sleepy_app::render::jw_login_glass_toolbar::toolbar_height(glass_progress)
+                    } else {
+                        64.0
+                    };
+                    let toolbar_height = raw_toolbar_height.min(full_rect.height());
+                    let toolbar_rect = egui::Rect::from_min_size(
+                        full_rect.min,
+                        egui::vec2(full_rect.width(), toolbar_height),
                     );
-                    ui.add_space(8.0);
+                    ui.allocate_rect(toolbar_rect, egui::Sense::hover());
+                    self.paint_jw_login_toolbar(
+                        ui,
+                        scheme,
+                        toolbar_rect,
+                        settings_style.liquid_glass,
+                        glass_progress,
+                        effective_collapsed,
+                    );
+                    let below_toolbar = egui::Rect::from_min_max(
+                        egui::pos2(full_rect.left(), toolbar_rect.bottom()),
+                        full_rect.max,
+                    );
                     // M-071 批次 0: 「导入此页」真实可点入口——对位安卓
                     // `CaptureBar`/`onCapturePage`, 画在主窗口(登录网页是
                     // 独立 wry 子窗口, 不在 egui 树里, 这一处布局与安卓
-                    // 不同, 在回复里单独记档)。
-                    self.paint_jw_import_capture_bar(ui, scheme, settings_style.liquid_glass);
+                    // 不同, 在回复里单独记档)。固定贴在底部, 用它实际
+                    // 占用的高度反推中间给网页的区域, 条本身高度变化时
+                    // (语言切换折行等)网页区域跟着重算, 不写死常量。
+                    let capture_bar_rect = ui
+                        .scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(below_toolbar)
+                                .layout(egui::Layout::bottom_up(egui::Align::Min)),
+                            |ui| {
+                                self.paint_jw_import_capture_bar(
+                                    ui,
+                                    scheme,
+                                    settings_style.liquid_glass,
+                                );
+                            },
+                        )
+                        .response
+                        .rect;
+                    let web_rect = egui::Rect::from_min_max(
+                        below_toolbar.min,
+                        egui::pos2(below_toolbar.right(), capture_bar_rect.top()),
+                    );
+                    let pixels_per_point = ui.ctx().pixels_per_point();
+                    let login_error_present = self.jw_login_open_error.is_some();
+                    if let Some(host) = self.jw_login_host.as_mut() {
+                        host.set_web_area(web_rect, pixels_per_point);
+                        host.sync_webview_visibility(login_error_present);
+                        // fix/jw-login-linux: webkitgtk 后端有自己的 GTK
+                        // 主循环, 不随 winit/egui 的事件循环自动推进, 不泵
+                        // 它网页就不刷新(甚至不显示)。登录页存在期间每帧
+                        // 非阻塞泵一轮(单帧设上限避免某一帧堆积事件把这一帧
+                        // 拖久), 并请求约 16ms 后重绘以持续驱动; 离开登录页
+                        // 后(本分支不再执行)不再请求, 自然停止泵循环。
+                        // 功能错误#1: 这段必须收在"宿主存在"分支里——
+                        // `jw_login_host` 只有在 `consume_pending_login_open`
+                        // 里 `gtk::init()` 成功之后才会被创建(见该函数),
+                        // 宿主存在因此等价于"GTK 已在当前主线程初始化成功"。
+                        // GTK 初始化失败或还没打开过登录窗时宿主是
+                        // `None`, 这里不应再调用任何 `gtk::*` 函数——否则
+                        // 未初始化的 GTK 会在 `gtk::events_pending()` 里
+                        // panic(gtk 0.19.0 auto/functions.rs:244-246、
+                        // rt.rs:20-27、132-145), 无宿主绘制测试
+                        // (`jw_login_page_without_host_keeps_generic_back_
+                        // button`)在未初始化的 Linux 线程上就会触发。
+                        #[cfg(target_os = "linux")]
+                        {
+                            const MAX_GTK_ITERATIONS_PER_FRAME: u32 = 64;
+                            for _ in 0..MAX_GTK_ITERATIONS_PER_FRAME {
+                                if !gtk::events_pending() {
+                                    break;
+                                }
+                                gtk::main_iteration_do(false);
+                            }
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(16));
+                        }
+                    }
                 }
             }
             // C05a 续批: 打开失败(wry 建窗错误)的用户可见反馈, 复用教务
@@ -5004,6 +5198,22 @@ impl ShellApp {
         let Some(pending) = self.pending_login_open.take() else {
             return;
         };
+        // fix/jw-login-linux: wry webkitgtk 后端(new_x11)建窗前依赖 GTK
+        // 已初始化(否则 gdk::Display::default() 判 X11DisplayNotFound);
+        // 正式程序此前没有任何 gtk::init 调用点, 只在登录窗真正要打开时
+        // 才调用一次, 不登录的用户不受影响。已经初始化过时 gtk::init
+        // 本身是幂等的(内部用 GTK_INITED 标记短路), 这里不额外去重。
+        // 失败(例如缺 X11 display)走既有的打开失败提示, 不 panic。
+        #[cfg(target_os = "linux")]
+        if let Err(err) = gtk::init() {
+            let wry_err: wry::Error = err.into();
+            self.jw_login_open_error =
+                Some(sleepy_app::jw_login::open_request::open_failure_message(
+                    &wry_err,
+                    &self.repo.prefs().get_language(),
+                ));
+            return;
+        }
         let context = wry::WebContext::new(None);
         let timer: std::sync::Arc<dyn sleepy_app::jw_login::runtime::ViewportTimer + Send + Sync> =
             std::sync::Arc::new(sleepy_app::jw_login::runtime::ThreadViewportTimer);
@@ -5027,12 +5237,62 @@ impl ShellApp {
             Ok(host) => {
                 self.jw_login_host = Some(host);
                 self.jw_login_open_error = None;
+                self.jw_login_editing_url = false;
+                self.jw_login_toolbar_collapsed = true;
+                self.jw_glass_toolbar_motion =
+                    sleepy_app::render::jw_glass_motion_host::JwGlassToolbarMotion::new();
+                self.jw_login_url_draft.clear();
+                self.jw_login_pending_toggle_ua = false;
             }
             Err(err) => {
-                self.jw_login_open_error = Some(
-                    sleepy_app::jw_login::open_request::open_failure_message(&err),
-                );
+                self.jw_login_open_error =
+                    Some(sleepy_app::jw_login::open_request::open_failure_message(
+                        &err,
+                        &self.repo.prefs().get_language(),
+                    ));
             }
+        }
+    }
+
+    /// fix/jw-login-webview: 子页栈里不再有 `JwWebViewLogin`(用户点返回、
+    /// 切到别的底部页面等)时关闭并释放登录宿主——网页随 `webview` 句柄
+    /// drop 一并消失, 正在进行的抓取经 `LoginHost::close` 内部取消。
+    /// 这里只处理"离开已经发生"的收尾, 不在此触发任何额外导航: 已经
+    /// 拿到解析成功结果(`Parsed`)时仍要经 `consume_jw_login_result`
+    /// 走既有落库预览流程; 其余(`Closed` 等)只释放, 不再调用
+    /// `apply_jw_login_outcome_action` 的退回选校页动作, 避免对已经
+    /// 发生过的页面切换(`close_subpage`/`push_subpage`)再叠加一次、
+    /// 多弹一次页面(`consume_jw_login_result` 对 `Closed` 分支的既有
+    /// 处理是退回选校页, 本方法据此只对 `Parsed` 放行)。
+    /// 审查条目 9: 原先只判定"栈里完全不含登录页"才收口, 导致外部导入
+    /// (`begin_import_session` 把 `ImportEntry` 压在登录页上面, 不先
+    /// 弹出登录页, 对位 :1438)等流程把别的子页压在登录页上面时——登录
+    /// 页还留在栈里、只是不再是栈顶——这里误判成"登录页仍在使用"而不
+    /// 收口: 真实网页窗口(`host.webview`)原样悬在新页面上方
+    /// (`paint_subpage` 只画栈顶, 不会再调用 `sync_webview_visibility`
+    /// 把它藏起来), 旧抓取也继续经每帧的 `host.pump()` 推进, 一旦解析
+    /// 出 `Parsed` 就会被下面"终态收口"那段代码整体消费, 把新导入流程
+    /// 正在使用的 `import_preview`/`import_parsed` 等字段意外清空/覆盖
+    /// (`consume_jw_login_result`/`ingest_jw_login_parsed`)。改成按
+    /// "登录页是否正是当前栈顶"判断(对位安卓离开登录组合即释放视图,
+    /// JwWebViewLoginScreen.kt:977-982/JwImportActivity.kt:1109-1118),
+    /// 不是栈顶就该收口, 并把埋在栈里的残留登录页条目一并清掉——不留
+    /// 一个没有宿主、回退时只会退化成通用返回键页面的死条目。
+    fn close_jw_login_host_if_left_page(&mut self) {
+        if self.subpages.last() == Some(&Subpage::JwWebViewLogin) {
+            return;
+        }
+        self.subpages
+            .retain(|page| *page != Subpage::JwWebViewLogin);
+        let Some(mut host) = self.jw_login_host.take() else {
+            return;
+        };
+        host.close();
+        self.jw_login_editing_url = false;
+        self.jw_login_url_draft.clear();
+        let result = host.into_result();
+        if sleepy_app::jw_login::host_wiring::should_consume_result_on_leaving_page(&result) {
+            self.consume_jw_login_result(result);
         }
     }
 
@@ -5325,6 +5585,163 @@ impl ShellApp {
     /// (`show_import_message`)。窗口已随 `host.into_result()` 关闭
     /// (`jw_login_host` 为 `None`)时本方法是 no-op, 不会在选校页等其他
     /// 子页画出这个入口。
+    /// jw-login-toolbar 批新增: 登录页顶部工具条绘制 + 动作消费唯一入口
+    /// (对位安卓 `JwImportGlassToolbar`/非玻璃 `TopAppBar` 五个回调
+    /// `onBack`/`onEditOrSubmit`+`onSubmit`/`onChooseAdapter`/`onToggleUa`/
+    /// `onRefresh`)。窗口已关闭(`jw_login_host` 为 `None`)时是 no-op。
+    fn paint_jw_login_toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        scheme: &WakeUpColorScheme,
+        rect: egui::Rect,
+        glass: bool,
+        glass_progress: f32,
+        effective_collapsed: bool,
+    ) {
+        let locale = self.repo.prefs().get_language();
+        let Some(host) = self.jw_login_host.as_mut() else {
+            return;
+        };
+        let current_url = host.current_url().to_string();
+        let school_name = host.school_name().to_string();
+        let show_adapter = host.has_multiple_sg_adapters();
+        let desktop_ua = host.desktop_ua();
+        let mut state = sleepy_app::render::jw_login_toolbar::JwLoginToolbarState {
+            current_url: &current_url,
+            school_name: &school_name,
+            url_draft: &mut self.jw_login_url_draft,
+            editing_url: self.jw_login_editing_url,
+            show_adapter,
+            desktop_ua,
+        };
+        // feat/jw-login-glass-collapse: 玻璃主题改走新文件的可折叠
+        // 两行布局(`jw_login_glass_toolbar`), 普通主题沿用既有一行
+        // 布局(`jw_login_toolbar`)原样不动——两者返回同一个
+        // `JwLoginToolbarAction`, 下面的 `match` 统一消费。
+        let action = if glass {
+            // feat/jw-login-glass-animation: `glass_progress`/
+            // `effective_collapsed` 由调用方(`Subpage::JwWebViewLogin`
+            // 绘制点)算好传入, 本方法不再自己重新推进弹簧或重算——弹簧
+            // 每帧只能 `advance` 一次, 这里如果重算就等于用同一个
+            // `dt` 把弹簧又走了一遍。
+            sleepy_app::render::jw_login_glass_toolbar::paint_jw_login_glass_toolbar(
+                ui,
+                scheme,
+                &locale,
+                rect,
+                glass_progress,
+                effective_collapsed,
+                &mut state,
+            )
+        } else {
+            sleepy_app::render::jw_login_toolbar::paint_jw_login_toolbar(
+                ui, scheme, &locale, rect, glass, &mut state,
+            )
+        };
+        use sleepy_app::render::jw_login_toolbar::JwLoginToolbarAction;
+        match action {
+            JwLoginToolbarAction::None => {}
+            // 对位 :511/:455-458: 编辑态只退出编辑, 非编辑态才取消抓取
+            // 并关闭登录页(复用既有的"离开登录页"收口路径, 与用户点
+            // 子页返回键同一处理, 不在这里重复 `host.close()`)。
+            // 审查条目 10: 对位安卓 :1489-1497 弹窗 onDismissRequest
+            // (只关弹窗不退出页面)先于 :511 工具条返回键自身的两级
+            // (`editingUrl`/`onBack`)——桌面的登录错误弹窗
+            // (`jw_login_open_error`)画在普通 `egui::Area` 里, 不像
+            // 安卓原生 Dialog 那样自动吞掉背后工具条的点击, 必须显式
+            // 判一次, 否则会直接弹栈退出登录、把弹窗甩在半空(审查条目
+            // 10 原始缺陷)。
+            JwLoginToolbarAction::Back => {
+                if self.jw_login_open_error.is_some() {
+                    self.jw_login_open_error = None;
+                } else if self.jw_login_editing_url {
+                    self.jw_login_editing_url = false;
+                    host.set_editing_url(false);
+                } else {
+                    host.cancel_capture();
+                    self.close_subpage();
+                }
+            }
+            // 对位 :526-529: 草稿初值 = 当前网页地址, 置编辑态真。
+            JwLoginToolbarAction::StartEditingUrl => {
+                self.jw_login_url_draft = current_url;
+                self.jw_login_editing_url = true;
+                host.set_editing_url(true);
+            }
+            // 对位 :434-451 `submitUrl`: 校验走既有纯函数
+            // `config::normalize_submitted_url`, 失败按安卓同款提示
+            // (`jw_url_invalid`)留在编辑态里重试; 成功先退出编辑态再
+            // 导航(次序与安卓一致, :449-451)。
+            JwLoginToolbarAction::SubmitUrl => {
+                use sleepy_app::jw_login::config::{normalize_submitted_url, UrlSubmission};
+                match normalize_submitted_url(&self.jw_login_url_draft) {
+                    UrlSubmission::Empty => {}
+                    UrlSubmission::Invalid => {
+                        self.show_import_message(
+                            sleepy_app::render::strings::resolve_string_locale(
+                                "jw_url_invalid",
+                                &locale,
+                            ),
+                        );
+                    }
+                    UrlSubmission::Navigate(normalized) => {
+                        self.jw_login_editing_url = false;
+                        host.set_editing_url(false);
+                        host.submit_url(&normalized);
+                    }
+                }
+            }
+            JwLoginToolbarAction::ChooseAdapter => {
+                host.open_adapter_dialog();
+            }
+            // 需要窗口句柄(`frame`)才能重建, 这里只排队, 真正的重建在
+            // `consume_pending_toggle_ua`(下一帧 `ui()` 里有 `frame`
+            // 的地方)完成。
+            JwLoginToolbarAction::ToggleUa => {
+                self.jw_login_pending_toggle_ua = true;
+            }
+            JwLoginToolbarAction::Refresh => {
+                host.refresh();
+            }
+            // feat/jw-login-glass-collapse: 对位安卓 :558 `onClick = {
+            // collapsed = !effectiveCollapsed }`——只有玻璃主题会产出
+            // 这个动作(普通主题没有折叠按钮, `paint_jw_login_toolbar`
+            // 恒不返回它), 用同一个纯函数 `toggle_collapsed` 更新字段,
+            // 编辑网址时 `effective_collapsed` 恒为 `false`, 点击会把
+            // `jw_login_toolbar_collapsed` 设为 `true`(对位同一注释的
+            // "并非对 collapsed 自身取反"行为)。
+            JwLoginToolbarAction::ToggleCollapsed => {
+                self.jw_login_toolbar_collapsed =
+                    sleepy_app::render::jw_glass_toolbar_motion::toggle_collapsed(
+                        self.jw_login_toolbar_collapsed,
+                        self.jw_login_editing_url,
+                    );
+            }
+        }
+    }
+
+    /// `JwLoginToolbarAction::ToggleUa` 排队请求的消费点——与
+    /// `consume_pending_login_open` 同一惯例, 在 `ui()` 里紧随其后调用,
+    /// 此处才有 `frame`(窗口句柄)可用。失败(重建期间 wry 报错)落既有
+    /// `jw_login_open_error` 提示槽位, 不 panic, 登录页原地保留(网页
+    /// 可能暂时缺失, 用户可以再次点返回/重试)。
+    fn consume_pending_toggle_ua(&mut self, frame: &mut eframe::Frame) {
+        if !self.jw_login_pending_toggle_ua {
+            return;
+        }
+        self.jw_login_pending_toggle_ua = false;
+        let Some(host) = self.jw_login_host.as_mut() else {
+            return;
+        };
+        if let Err(err) = host.toggle_desktop_ua(&*frame) {
+            self.jw_login_open_error =
+                Some(sleepy_app::jw_login::open_request::open_failure_message(
+                    &err,
+                    &self.repo.prefs().get_language(),
+                ));
+        }
+    }
+
     fn paint_jw_import_capture_bar(
         &mut self,
         ui: &mut egui::Ui,
@@ -5428,6 +5845,58 @@ impl ShellApp {
             state.clear_error();
         }
         true
+    }
+
+    /// 审查条目 10: 登录页自己的 `jw_login_open_error` 弹窗 Esc 优先级
+    /// (对位安卓 :1489-1497 同款 onDismissRequest 语义, 但服务另一个
+    /// 弹窗——教务 Activity 内还有一条独立的 ImportEntry 入口错误弹窗,
+    /// 由上面的 `dismiss_jw_error_dialog_on_back` 另行处理, 两条弹窗
+    /// 互不干扰)。登录错误在场时只清空消息, 不弹子页; 返回 `false`
+    /// 交下一优先级(退出网址编辑)。
+    fn dismiss_jw_login_open_error_on_back(&mut self) -> bool {
+        if self.subpages.last() != Some(&Subpage::JwWebViewLogin)
+            || self.jw_login_open_error.is_none()
+        {
+            return false;
+        }
+        self.jw_login_open_error = None;
+        true
+    }
+
+    /// 审查条目 10: 登录页"退出网址编辑"的 Esc 优先级(对位安卓系统
+    /// 返回 BackHandler :454-457 与工具条返回键 :511 共用的同一行为:
+    /// `editingUrl = false` 后立即停住, 不再往下走取消抓取/网页历史/
+    /// 退出登录任何一步)。在场时只退出编辑态, 不弹子页; 返回 `false`
+    /// 交下一优先级。
+    fn exit_jw_login_url_edit_on_back(&mut self) -> bool {
+        if self.subpages.last() != Some(&Subpage::JwWebViewLogin) || !self.jw_login_editing_url {
+            return false;
+        }
+        self.jw_login_editing_url = false;
+        if let Some(host) = self.jw_login_host.as_mut() {
+            host.set_editing_url(false);
+        }
+        true
+    }
+
+    /// 审查条目 10: 登录页系统返回键专属的网页历史回退一级(对位安卓
+    /// :504-513 `BackHandler` 在不编辑、没有弹窗时的分支: `cancelCapture()`
+    /// 之后 `webViewRef?.let { wv -> if (wv.canGoBack()) wv.goBack() else
+    /// onBack() } ?: onBack()`)。工具条返回键没有这一级(对位 :511 一行
+    /// 只有 `editingUrl`/`onBack` 两级, 见 `JwLoginToolbarAction::Back`
+    /// 的处理, 不调用本方法), 因此只在 Esc 优先级链里调用。退回成功
+    /// (页面仍停在登录页)返回 `true`; 没有历史可退或宿主不存在时返回
+    /// `false`, 交最后一级(`handle_subpage_esc` 弹栈退出登录回选校页,
+    /// `cancelCapture()` 已经在本方法里做过, 不会漏掉)。
+    fn go_back_in_jw_login_web_history_on_esc(&mut self) -> bool {
+        if self.subpages.last() != Some(&Subpage::JwWebViewLogin) {
+            return false;
+        }
+        let Some(host) = self.jw_login_host.as_mut() else {
+            return false;
+        };
+        host.cancel_capture();
+        host.go_back_in_web_history()
     }
 
     /// u11r 弹窗分发(:598-764): 纯作息命名框 → 新建确认框 → 加课冲突框;
@@ -7513,7 +7982,58 @@ fn subpage_title(page: Subpage) -> &'static str {
         Subpage::WidgetSettings => "小组件设置",
         Subpage::TableHoliday(_) => "节假日与调休",
         Subpage::CreatePeriodTable => "作息表",
-        Subpage::JwWebViewLogin => "教务登录",
+        // 审查条目 14: 原先直接写死中文字面量, 调用处(约第 4290 行)把
+        // `subpage_title` 的返回值当 key 传给 `resolve_string_locale`,
+        // 但字面量本身不是任何表里的真实 key, 任意语言下都落回
+        // `zh_table` 的未知键原样返回分支, 永远显示中文。换成真实资源
+        // 键 `jw_login_title`(五语已补齐, 见 strings_locales.rs), 对位
+        // `WidgetManagement`/`WidgetEdit` 两个已经这样做的既有条目,
+        // 不是本函数里唯一的特例写法。
+        Subpage::JwWebViewLogin => "jw_login_title",
+    }
+}
+
+/// 教务登录页工具条批: 通用子页返回键+标题行是否要画。登录网页宿主
+/// (`LoginHost`) 存在时, 登录页自己的工具条(含返回键)已经顶在页面
+/// 最上面, 对位安卓 `JwWebViewLoginScreen` 只有一条工具条, 这时不再
+/// 画通用返回键标题行(及其前后留白), 避免两个"返回"入口。宿主还不
+/// 存在时(打开中或打开失败, 没有工具条)仍画通用返回键, 否则会退不
+/// 出去。其他子页不受影响, 恒为真。
+fn should_paint_generic_subpage_header(page: Subpage, has_login_host: bool) -> bool {
+    !(page == Subpage::JwWebViewLogin && has_login_host)
+}
+
+#[cfg(test)]
+mod generic_subpage_header_gating {
+    //! jw-login-toolbar-only 批: 三种情况各自的判据锁。
+    use super::*;
+
+    #[test]
+    fn jw_login_page_with_host_skips_generic_header() {
+        assert!(!should_paint_generic_subpage_header(
+            Subpage::JwWebViewLogin,
+            true
+        ));
+    }
+
+    #[test]
+    fn jw_login_page_without_host_keeps_generic_header() {
+        assert!(should_paint_generic_subpage_header(
+            Subpage::JwWebViewLogin,
+            false
+        ));
+    }
+
+    #[test]
+    fn other_subpage_keeps_generic_header_regardless_of_host() {
+        assert!(should_paint_generic_subpage_header(
+            Subpage::EditTable,
+            true
+        ));
+        assert!(should_paint_generic_subpage_header(
+            Subpage::EditTable,
+            false
+        ));
     }
 }
 
@@ -16951,6 +17471,210 @@ mod app_closeout_a11y {
         assert!(
             !labels.iter().any(|l| l == "←"),
             "语义标签必须是 back 文案而非箭头字符(视觉字形不承载读屏)",
+        );
+    }
+
+    /// jw-login-toolbar-only 批: 登录网页宿主还不存在时(打开中或打开
+    /// 失败, `paint_jw_login_toolbar` 对 `jw_login_host` 为 `None` 是
+    /// no-op, 不画工具条)通用返回键必须保留, 否则用户退不出去。
+    #[test]
+    fn jw_login_page_without_host_keeps_generic_back_button() {
+        let mut app = a11y_app();
+        app.push_subpage(Subpage::JwWebViewLogin);
+        assert!(app.jw_login_host.is_none());
+        let c = egui::Context::default();
+        install_fonts(&c);
+        c.enable_accesskit();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let mut out = c.run_ui(a11y_input(), |ui| {
+            app.paint_subpage(ui, Subpage::JwWebViewLogin, &scheme, style);
+        });
+        clear_textures(&mut out);
+        let labels = node_labels(&out);
+        assert!(
+            labels.iter().any(|l| *l == resolve_string("back")),
+            "宿主不存在时登录页仍须有通用返回键, 实际: {labels:?}",
+        );
+    }
+
+    /// 功能错误#1: `jw_login_host` 为 `None` 时(GTK 从未初始化成功,
+    /// 或登录窗已关闭)绝不能再调用任何 `gtk::*` 函数——未初始化的 GTK
+    /// 会在 `gtk::events_pending()` 里 panic(gtk 0.19.0
+    /// auto/functions.rs:244-246、rt.rs:20-27、132-145)。本测试与上一条
+    /// 一样在无宿主、未初始化 GTK 的线程上绘制登录子页, 多画几帧
+    /// (`sync_webview_visibility` 等调用点都会反复触发), 只要不 panic
+    /// 就说明 GTK 推进/定时重绘已经正确收在"宿主存在"分支里。
+    #[test]
+    fn jw_login_page_without_host_never_touches_gtk() {
+        let mut app = a11y_app();
+        app.push_subpage(Subpage::JwWebViewLogin);
+        assert!(app.jw_login_host.is_none());
+        let c = egui::Context::default();
+        install_fonts(&c);
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        for _ in 0..3 {
+            let mut out = c.run_ui(a11y_input(), |ui| {
+                app.paint_subpage(ui, Subpage::JwWebViewLogin, &scheme, style);
+            });
+            clear_textures(&mut out);
+        }
+    }
+
+    /// 审查条目 10 测试夹具: 登录子页顶 + 无窗口宿主(复用既有
+    /// `LoginHost::new_without_window`), 供下面三条返回优先级测试共用,
+    /// 不需要真实网页窗口。
+    fn jw_login_app_with_host() -> ShellApp {
+        let mut app = a11y_app();
+        app.push_subpage(Subpage::JwWebViewLogin);
+        let school = sleepy_jw::catalog::School {
+            url: "https://jw.example.edu.cn/".to_string(),
+            ty: Some("neu".to_string()),
+            ..sleepy_jw::catalog::School::default()
+        };
+        let host = sleepy_app::jw_login::host_wiring::LoginHost::new_without_window(
+            school,
+            sleepy_app::jw_login::host_wiring::system_now_millis as fn() -> i64,
+        );
+        app.jw_login_host = Some(host);
+        app
+    }
+
+    /// 审查条目 9: 外部导入(或任何会把别的子页压在登录页上面而不先
+    /// 弹出登录页的流程, 对位 `begin_import_session` 原样 `self.
+    /// subpages.push(Subpage::ImportEntry)`, 不先 `close_subpage()`)
+    /// 覆盖登录页后, 下一次 `close_jw_login_host_if_left_page` 必须
+    /// 把旧宿主收口、把埋在栈里的登录页条目一并清掉, 不能因为"栈里还
+    /// 含登录页"就当成仍在使用——否则真实网页窗口悬在新页面上方,
+    /// 旧抓取继续推进, 解析出 `Parsed` 还会把新流程的字段冲掉。
+    #[test]
+    fn login_host_closes_when_another_subpage_covers_it() {
+        let mut app = jw_login_app_with_host();
+        assert!(app.jw_login_host.is_some());
+        // 对位 begin_import_session(main.rs:1438)的原始手法: 不先弹出
+        // 登录页, 直接把新子页压在它上面。
+        app.subpages.push(Subpage::ImportEntry);
+
+        app.close_jw_login_host_if_left_page();
+
+        assert!(
+            app.jw_login_host.is_none(),
+            "登录页被别的子页压在下面时, 旧宿主必须收口, 不能继续悬着"
+        );
+        assert!(
+            !app.subpages.contains(&Subpage::JwWebViewLogin),
+            "埋在栈里的登录页条目必须一并清掉, 不留死条目"
+        );
+        assert_eq!(
+            app.subpages.last(),
+            Some(&Subpage::ImportEntry),
+            "新子页本身不应受影响, 仍留在栈顶"
+        );
+    }
+
+    /// 审查条目 9 回归锁: 登录页仍是当前栈顶(正常使用中)时,
+    /// `close_jw_login_host_if_left_page` 不应该收口——这是修复前就有
+    /// 的既有行为, 改判据后必须继续成立。
+    #[test]
+    fn login_host_stays_open_while_it_is_the_top_subpage() {
+        let mut app = jw_login_app_with_host();
+        assert_eq!(app.subpages.last(), Some(&Subpage::JwWebViewLogin));
+
+        app.close_jw_login_host_if_left_page();
+
+        assert!(
+            app.jw_login_host.is_some(),
+            "登录页仍是栈顶时不应该收口宿主"
+        );
+        assert_eq!(app.subpages.last(), Some(&Subpage::JwWebViewLogin));
+    }
+
+    /// 审查条目 14: `subpage_title` 的返回值在唯一调用点(main.rs 里的
+    /// 子页标题行)被当成 `resolve_string_locale` 的 key 用——必须真的
+    /// 是一个资源键, 不能是写死的中文字面量(未知键会在任意语言下
+    /// 落回中文, 显示恒为"教务登录")。
+    #[test]
+    fn jw_login_subpage_title_resolves_through_locale_not_fixed_chinese() {
+        use sleepy_app::render::strings::resolve_string_locale;
+        let key = crate::subpage_title(Subpage::JwWebViewLogin);
+        let zh = resolve_string_locale(key, "zh-CN");
+        let en = resolve_string_locale(key, "en");
+        assert_eq!(zh, "教务登录");
+        assert_ne!(
+            zh, en,
+            "登录页标题必须随语言切换, 不能在英文等语言下仍显示中文"
+        );
+    }
+
+    /// 审查条目 10: 登录页自己的弹窗(`jw_login_open_error`)在场时,
+    /// Esc 优先级应先关弹窗、不弹子页, 不影响另一条 ImportEntry 弹窗的
+    /// 判定(对位安卓 :1489-1497 同款 onDismissRequest, 两条弹窗各自
+    /// 独立)。
+    #[test]
+    fn jw_login_open_error_takes_priority_on_back() {
+        let mut app = jw_login_app_with_host();
+        app.jw_login_open_error = Some("打开失败".to_string());
+        assert!(
+            app.dismiss_jw_login_open_error_on_back(),
+            "登录错误弹窗在场时 Esc 应先关弹窗"
+        );
+        assert_eq!(app.jw_login_open_error, None);
+        assert_eq!(
+            app.subpages.last(),
+            Some(&Subpage::JwWebViewLogin),
+            "关弹窗不应弹子页, 登录页仍保留"
+        );
+        assert!(
+            !app.dismiss_jw_login_open_error_on_back(),
+            "没有弹窗时应交下一优先级, 不重复消费"
+        );
+    }
+
+    /// 审查条目 10: 正在编辑网址草稿时, Esc 优先级应先退出编辑态,
+    /// 不往下走取消抓取/网页历史/退出登录任何一步(对位安卓系统返回
+    /// BackHandler :454-457 与工具条返回键 :511 共用的同一行为)。
+    #[test]
+    fn jw_login_editing_url_exits_edit_on_back_without_leaving_page() {
+        let mut app = jw_login_app_with_host();
+        app.jw_login_editing_url = true;
+        assert!(
+            app.exit_jw_login_url_edit_on_back(),
+            "编辑态在场时 Esc 应先退出编辑"
+        );
+        assert!(!app.jw_login_editing_url);
+        assert_eq!(
+            app.subpages.last(),
+            Some(&Subpage::JwWebViewLogin),
+            "退出编辑不应弹子页, 登录页仍保留"
+        );
+        assert!(
+            !app.exit_jw_login_url_edit_on_back(),
+            "已经退出编辑后应交下一优先级, 不重复消费"
+        );
+    }
+
+    /// 审查条目 10: 不在编辑态、没有弹窗时, Esc 应先 `cancelCapture()`
+    /// 再尝试网页历史回退(对位安卓 :508-511)——无真实窗口场景下
+    /// `go_back_in_web_history` 恒为 `false`(没有历史可退), 本方法因此
+    /// 返回 `false` 交最后一级(弹栈退出登录), 但取消抓取这一步必须已经
+    /// 发生, 不能被这条"没有历史可退"的分支漏掉。
+    #[test]
+    fn jw_login_web_history_back_cancels_capture_even_when_no_history() {
+        let mut app = jw_login_app_with_host();
+        app.jw_login_host
+            .as_mut()
+            .unwrap()
+            .request_capture("cap-1", "zh-CN")
+            .expect("no real webview involved");
+        assert!(app.jw_login_host.as_ref().unwrap().is_capturing());
+        assert!(
+            !app.go_back_in_jw_login_web_history_on_esc(),
+            "无真实窗口场景没有网页历史可退, 应交最后一级"
+        );
+        assert!(
+            !app.jw_login_host.as_ref().unwrap().is_capturing(),
+            "即使没有网页历史可退, cancelCapture 也必须已经执行"
         );
     }
 
