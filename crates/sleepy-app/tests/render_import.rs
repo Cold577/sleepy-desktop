@@ -953,3 +953,197 @@ fn import_entry_paste_button_disabled_container_differs_from_enabled() {
         "禁用态底色应为 primary 乘 0.12"
     );
 }
+
+// u13-draft 支持格式卡: 六行顺序与文案(用户定令 PLAIN/WAKEUP_SHARE/
+// WAKEUP_JSON/ICS/CSV/HTML, 对位 :962-994 展示序, 非 :1181-1183 枚举声明序)。
+#[test]
+fn format_card_rows_follow_decreed_order_and_text() {
+    use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
+    let scheme = light_scheme();
+    let shapes = probe(900.0, |ui| {
+        let mut state = ImportEntryState::new(EntryContext {
+            adding_courses: false,
+            target_table_id: 0,
+            has_target_table: false,
+        });
+        let mut text = String::new();
+        show_import_entry(
+            ui,
+            &scheme,
+            &mut state,
+            &mut text,
+            false,
+            true,
+            sleepy_core::prefs::store::UiStyle::Classic,
+        );
+    });
+    let texts = painted_texts(&shapes);
+    let want_order = [
+        "纯文本",
+        "WakeUp 分享文本",
+        "WakeUp JSON",
+        "ICS 日历",
+        "CSV 文件",
+        "HTML 表格",
+    ];
+    let positions: Vec<f32> = want_order
+        .iter()
+        .map(|name| {
+            texts
+                .iter()
+                .find(|t| t.0 == *name)
+                .unwrap_or_else(|| panic!("缺格式名称 {name}"))
+                .3
+                .y
+        })
+        .collect();
+    for pair in positions.windows(2) {
+        assert!(pair[0] < pair[1], "展示序应自上而下: {positions:?}");
+    }
+    assert!(
+        texts.iter().any(|t| t.0 == "支持格式"),
+        "卡片标题 import_supported_formats 应上屏"
+    );
+}
+
+// 每行信息按钮点击返回对应格式(EntryPaintAction::FormatDetail)。
+#[test]
+fn format_card_info_button_click_returns_matching_format() {
+    use sleepy_app::render::import::EntryPaintAction;
+    use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
+    use sleepy_app::screens::import::format_card::ImportFormat;
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let scheme = light_scheme();
+    let base = || RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 1400.0),
+        )),
+        ..Default::default()
+    };
+    let mut state = ImportEntryState::new(EntryContext {
+        adding_courses: false,
+        target_table_id: 0,
+        has_target_table: false,
+    });
+    let mut text = String::new();
+    // 两帧空画预热。
+    let mut row_y = None;
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(base(), |ui| {
+            show_import_entry(
+                ui,
+                &scheme,
+                &mut state,
+                &mut text,
+                false,
+                true,
+                sleepy_core::prefs::store::UiStyle::Classic,
+            );
+        });
+        out.textures_delta.clear();
+        let mut flat = Vec::new();
+        for clipped in &out.shapes {
+            flatten(&clipped.shape, &mut flat);
+        }
+        row_y = painted_texts(&flat)
+            .into_iter()
+            .find(|t| t.0 == "ICS 日历")
+            .map(|t| t.3.y);
+    }
+    let y = row_y.expect("ICS 日历行已上屏");
+    // 信息按钮在行右端 48 见方占位内, 卡片右内边距 14, 页面右边距 20。
+    let click_pos = egui::pos2(900.0 - 20.0 - 14.0 - 24.0, y);
+    let mut press = base();
+    press.events = vec![
+        egui::Event::PointerMoved(click_pos),
+        egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+    ];
+    let mut out = ctx.run_ui(press, |ui| {
+        show_import_entry(
+            ui,
+            &scheme,
+            &mut state,
+            &mut text,
+            false,
+            true,
+            sleepy_core::prefs::store::UiStyle::Classic,
+        );
+    });
+    out.textures_delta.clear();
+    let mut release = base();
+    release.events = vec![egui::Event::PointerButton {
+        pos: click_pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    }];
+    let mut got = None;
+    let mut out = ctx.run_ui(release, |ui| {
+        if let Some(action) = show_import_entry(
+            ui,
+            &scheme,
+            &mut state,
+            &mut text,
+            false,
+            true,
+            sleepy_core::prefs::store::UiStyle::Classic,
+        ) {
+            got = Some(action);
+        }
+    });
+    out.textures_delta.clear();
+    assert_eq!(
+        got,
+        Some(EntryPaintAction::FormatDetail(ImportFormat::Ics)),
+        "ICS 行信息按钮应回传 FormatDetail(Ics)"
+    );
+}
+
+// 窄宽 320 时文字(名称/说明)不与行尾信息按钮矩形重叠。
+#[test]
+fn format_card_narrow_width_text_does_not_overlap_button() {
+    use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
+    let scheme = light_scheme();
+    let shapes = probe(320.0, |ui| {
+        let mut state = ImportEntryState::new(EntryContext {
+            adding_courses: false,
+            target_table_id: 0,
+            has_target_table: false,
+        });
+        let mut text = String::new();
+        show_import_entry(
+            ui,
+            &scheme,
+            &mut state,
+            &mut text,
+            false,
+            true,
+            sleepy_core::prefs::store::UiStyle::Classic,
+        );
+    });
+    let texts = painted_texts(&shapes);
+    // 信息按钮矩形: 卡片右内边距 14、页面右边距 20, 48 见方。
+    let button_left = 320.0 - 20.0 - 14.0 - 48.0;
+    for name in [
+        "纯文本",
+        "WakeUp 分享文本",
+        "WakeUp JSON",
+        "ICS 日历",
+        "CSV 文件",
+        "HTML 表格",
+    ] {
+        for (_, _, _, pos) in texts.iter().filter(|t| t.0 == name) {
+            assert!(
+                pos.x < button_left,
+                "{name} 文字起点不应落入信息按钮占位(窄宽 320): pos={pos:?} button_left={button_left}"
+            );
+        }
+    }
+}

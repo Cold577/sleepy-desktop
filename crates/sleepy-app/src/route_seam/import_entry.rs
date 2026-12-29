@@ -63,6 +63,11 @@ pub(crate) fn paint_import_entry(
             state.toggle_paste();
         }
     }
+    // u13-draft: 支持格式卡行尾信息按钮(FormatRow onDetail) —— 本步只存选中
+    // 格式, 不画详情弹窗(详情弹窗归后续批次)。
+    if let Some(sleepy_app::render::import::EntryPaintAction::FormatDetail(format)) = action {
+        app.import_format_detail = Some(format);
+    }
     // app-closeout 义务 8c: 手动入口行(ImportSheet.kt:502-508)消费。
     // 加课模式 = 手动添加课程(SleepyNavHost.kt:263 openAddCourse);
     // 新建模式 = 新建空白课表(:237/:307 onCreateNewTable →

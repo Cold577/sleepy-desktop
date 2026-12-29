@@ -843,6 +843,9 @@ struct ShellApp {
     import_state: Option<ImportEntryState>,
     import_text: String,
     import_adding_courses: bool,
+    /// u13-draft: 支持格式卡行尾信息按钮(FormatRow onDetail)点选的格式;
+    /// 本步不画详情弹窗, 只存一下; 离开导入页时清空。
+    import_format_detail: Option<sleepy_app::screens::import::format_card::ImportFormat>,
     // host-runtime 义务 1: buildImportPreview 成功产物暂存(预览对话框
     // 渲染面消费; 冲突装配归义务 11 数据管线)。
     import_parsed: Option<sleepy_core::format::native_parser::ParseResult>,
@@ -1253,6 +1256,7 @@ impl ShellApp {
             import_state: None,
             import_text: String::new(),
             import_adding_courses: false,
+            import_format_detail: None,
             import_parsed: None,
             import_target_table_id: 0,
             import_preview: None,
@@ -1418,6 +1422,7 @@ impl ShellApp {
 
     fn begin_import_session(&mut self, adding_courses: bool, target: i64) {
         self.import_text.clear();
+        self.import_format_detail = None;
         self.confirmed_start_date.clear();
         self.confirmed_weeks_text.clear();
         self.confirmed_table_name.clear();
@@ -1469,6 +1474,9 @@ impl ShellApp {
 
     /// 关闭一层子页: 栈空时同步路由标志回 Main。
     fn close_subpage(&mut self) {
+        if matches!(self.subpages.last(), Some(Subpage::ImportEntry)) {
+            self.import_format_detail = None;
+        }
         self.subpages.pop();
         if self.subpages.is_empty() {
             self.host.session_mut().pop_subpage();

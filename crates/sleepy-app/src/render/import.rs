@@ -376,6 +376,8 @@ pub enum EntryPaintAction {
     Row(EntryKind),
     TogglePaste,
     ParseText,
+    /// 支持格式卡行尾信息按钮(:1103/1143-1164): 宿主只需存一下, 本步不画弹窗。
+    FormatDetail(crate::screens::import::format_card::ImportFormat),
 }
 
 /// 入口行视觉常量(ImportMethodRow/ImportMethodIcon, ImportSheet.kt:1003-1064)。
@@ -828,6 +830,250 @@ fn paint_entry_rows(
     action
 }
 
+/// 支持格式卡视觉常量(经典卡片 :522-586, 玻璃分组 :962-994, FormatRow :1097-1175)。
+const FORMAT_SECTION_GAP_BEFORE: f32 = 20.0;
+const FORMAT_SECTION_GAP_AFTER: f32 = 24.0;
+const FORMAT_CARD_PAD: f32 = 14.0;
+const FORMAT_CARD_TITLE_GAP: f32 = 8.0;
+const FORMAT_ROW_PAD_V: f32 = 3.0;
+const FORMAT_ROW_GAP: f32 = 8.0;
+const FORMAT_ROW_BUTTON: f32 = 48.0;
+const FORMAT_ROW_ICON_SIZE: f32 = 20.0;
+const GLASS_FORMAT_TITLE_PAD_H: f32 = 16.0;
+const GLASS_FORMAT_TITLE_PAD_B: f32 = 8.0;
+/// 名称栏/说明栏占比(:1133/1137 weight(.9f)/weight(1.1f))。
+const FORMAT_NAME_WEIGHT: f32 = 0.9;
+const FORMAT_DESC_WEIGHT: f32 = 1.1;
+
+fn measure_text_no_wrap(ui: &egui::Ui, text: &str, token: TypeToken) -> f32 {
+    let font_id = text_format(token).font_id;
+    ui.painter()
+        .layout_no_wrap(text.to_string(), font_id, Color32::WHITE)
+        .size()
+        .x
+}
+
+/// FormatRow(:1097-1175): 圆点(primary) + 名称(bodySmall 中等字重 onSurface,
+/// 占 .9 份) + 说明(bodySmall onSurfaceVariant, 占 1.1 份, 可换行) + 48 见方
+/// 信息按钮(INFO_OUTLINED 20, onSurfaceVariant)。名称最长单词放不进常规
+/// 名称宽(regularNameWidth)时退两行堆叠(近似 :1116-1127 的宽度判定, 玻璃
+/// GlasmioPlainInfoButton 未移植, 两主题统一走 Icons.Outlined.Info)。
+fn paint_format_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    format: crate::screens::import::format_card::ImportFormat,
+) -> Option<crate::screens::import::format_card::ImportFormat> {
+    let name = crate::render::strings::resolve_string(format.name_key());
+    let desc = crate::render::strings::resolve_string(format.desc_key());
+    let bullet_w = measure_text_no_wrap(ui, "\u{2022}", TypeToken::BodySmall);
+    let width = ui.available_width();
+    let rest = (width - bullet_w - FORMAT_ROW_GAP - FORMAT_ROW_BUTTON - FORMAT_ROW_GAP).max(0.0);
+    let regular_name_w = rest * FORMAT_NAME_WEIGHT / (FORMAT_NAME_WEIGHT + FORMAT_DESC_WEIGHT);
+    let min_name_w = name
+        .split(' ')
+        .map(|w| measure_text_no_wrap(ui, w, TypeToken::BodySmall))
+        .fold(0.0_f32, f32::max);
+    let stack = regular_name_w > 0.0 && min_name_w > regular_name_w;
+    let line_h = text_format(TypeToken::BodySmall)
+        .line_height
+        .unwrap_or(16.0);
+    let content_h = if stack { line_h * 2.0 + 2.0 } else { line_h };
+    let row_h = content_h.max(FORMAT_ROW_BUTTON) + FORMAT_ROW_PAD_V * 2.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::hover());
+    ui.painter().text(
+        egui::pos2(rect.left(), rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "\u{2022}",
+        text_format(TypeToken::BodySmall).font_id,
+        scheme.primary,
+    );
+    let name_left = rect.left() + bullet_w + FORMAT_ROW_GAP;
+    let button_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - FORMAT_ROW_BUTTON / 2.0, rect.center().y),
+        egui::vec2(FORMAT_ROW_BUTTON, FORMAT_ROW_BUTTON),
+    );
+    let desc_right_limit = button_rect.left() - FORMAT_ROW_GAP;
+    let mut name_font = text_format(TypeToken::BodySmall).font_id;
+    name_font.family = medium_family();
+    if stack {
+        ui.painter().text(
+            egui::pos2(name_left, rect.center().y - line_h / 2.0 - 1.0),
+            egui::Align2::LEFT_CENTER,
+            &name,
+            name_font,
+            scheme.on_surface,
+        );
+        ui.painter().text(
+            egui::pos2(name_left, rect.center().y + line_h / 2.0 + 1.0),
+            egui::Align2::LEFT_CENTER,
+            &desc,
+            text_format(TypeToken::BodySmall).font_id,
+            scheme.on_surface_variant,
+        );
+    } else {
+        ui.painter().text(
+            egui::pos2(name_left, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            &name,
+            name_font,
+            scheme.on_surface,
+        );
+        let desc_left = (name_left + regular_name_w + FORMAT_ROW_GAP).min(desc_right_limit);
+        ui.painter().text(
+            egui::pos2(desc_left, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            &desc,
+            text_format(TypeToken::BodySmall).font_id,
+            scheme.on_surface_variant,
+        );
+    }
+    let response = ui.interact(
+        button_rect,
+        ui.id().with(("format_detail", format.dbg_name())),
+        egui::Sense::click(),
+    );
+    crate::render::icons::paint_icon(
+        ui.painter(),
+        &crate::render::icons::INFO_OUTLINED,
+        egui::Rect::from_center_size(
+            button_rect.center(),
+            egui::vec2(FORMAT_ROW_ICON_SIZE, FORMAT_ROW_ICON_SIZE),
+        ),
+        scheme.on_surface_variant,
+    );
+    if response.clicked() {
+        Some(format)
+    } else {
+        None
+    }
+}
+
+/// 玻璃分组行(近似 render/settings.rs::show_settings_list_row 同款外观,
+/// SupportedFormatsGrouped :962-994 消费 SettingsListRow title+subtitle+
+/// trailing 信息按钮, showDisclosure=false): 标题+说明两行, 行间分隔线,
+/// 行尾信息按钮。
+fn paint_format_row_glass(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    format: crate::screens::import::format_card::ImportFormat,
+    show_top_separator: bool,
+) -> Option<crate::screens::import::format_card::ImportFormat> {
+    let name = crate::render::strings::resolve_string(format.name_key());
+    let desc = crate::render::strings::resolve_string(format.desc_key());
+    if show_top_separator {
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().rect_filled(
+            rect.shrink2(egui::vec2(16.0, 0.0)),
+            0.0,
+            scheme.on_surface_variant.gamma_multiply(0.3),
+        );
+    }
+    let line_h = text_format(TypeToken::BodyMedium)
+        .line_height
+        .unwrap_or(20.0);
+    let desc_line_h = text_format(TypeToken::BodySmall)
+        .line_height
+        .unwrap_or(16.0);
+    let row_h = (line_h + desc_line_h + 2.0).max(FORMAT_ROW_BUTTON) + FORMAT_ROW_PAD_V * 2.0;
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::hover());
+    let text_left = rect.left() + GLASS_FORMAT_TITLE_PAD_H;
+    let button_rect = egui::Rect::from_center_size(
+        egui::pos2(
+            rect.right() - GLASS_FORMAT_TITLE_PAD_H - FORMAT_ROW_BUTTON / 2.0,
+            rect.center().y,
+        ),
+        egui::vec2(FORMAT_ROW_BUTTON, FORMAT_ROW_BUTTON),
+    );
+    ui.painter().text(
+        egui::pos2(text_left, rect.center().y - line_h / 2.0),
+        egui::Align2::LEFT_CENTER,
+        &name,
+        text_format(TypeToken::BodyMedium).font_id,
+        scheme.on_surface,
+    );
+    ui.painter().text(
+        egui::pos2(text_left, rect.center().y + desc_line_h / 2.0 + 1.0),
+        egui::Align2::LEFT_CENTER,
+        &desc,
+        text_format(TypeToken::BodySmall).font_id,
+        scheme.on_surface_variant,
+    );
+    let response = ui.interact(
+        button_rect,
+        ui.id().with(("format_detail_glass", format.dbg_name())),
+        egui::Sense::click(),
+    );
+    crate::render::icons::paint_icon(
+        ui.painter(),
+        &crate::render::icons::INFO_OUTLINED,
+        egui::Rect::from_center_size(
+            button_rect.center(),
+            egui::vec2(FORMAT_ROW_ICON_SIZE, FORMAT_ROW_ICON_SIZE),
+        ),
+        scheme.on_surface_variant,
+    );
+    if response.clicked() {
+        Some(format)
+    } else {
+        None
+    }
+}
+
+/// 支持格式卡宿主(经典 :560-586 卡片, 玻璃 :962-994 分组): 入口行之后隔 20,
+/// 卡片之后再留 24(由调用方 show_import_entry 负责两侧间距)。
+pub fn show_supported_formats_card(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    glass: bool,
+) -> Option<crate::screens::import::format_card::ImportFormat> {
+    use crate::screens::import::format_card::ImportFormat;
+    let mut action = None;
+    if glass {
+        styled_label(
+            ui,
+            &crate::render::strings::resolve_string("import_supported_formats"),
+            TypeToken::BodyMedium,
+            scheme.on_surface_variant,
+        );
+        ui.add_space(GLASS_FORMAT_TITLE_PAD_B);
+        for (i, format) in ImportFormat::ALL.into_iter().enumerate() {
+            if let Some(f) = paint_format_row_glass(ui, scheme, format, i > 0) {
+                action = Some(f);
+            }
+        }
+    } else {
+        egui::Frame::new()
+            .fill(scheme.surface_container)
+            .corner_radius(corner_radius(ShapeToken::Large))
+            .inner_margin(egui::Margin::same(FORMAT_CARD_PAD as i8))
+            .show(ui, |ui| {
+                let mut title_font = text_format(TypeToken::TitleSmall).font_id;
+                title_font.family = medium_family();
+                let title = crate::render::strings::resolve_string("import_supported_formats");
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), title_font.size + 4.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().text(
+                    egui::pos2(rect.left(), rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    &title,
+                    title_font,
+                    scheme.on_surface,
+                );
+                ui.add_space(FORMAT_CARD_TITLE_GAP);
+                for format in ImportFormat::ALL {
+                    if let Some(f) = paint_format_row(ui, scheme, format) {
+                        action = Some(f);
+                    }
+                }
+            });
+    }
+    action
+}
+
 /// 导入入口页(AddTableScreen 消费面): 内容进竖向滚动区, 左右边距合计 20、
 /// 上下各 8(:339-347, 外壳本层零叠加, main.rs 子页外壳现无横向边距);
 /// 玻璃主题整组入口加一张卡(surfaceContainer/圆角26/padding h12v4, :388-396)。
@@ -879,6 +1125,12 @@ pub fn show_import_entry(
                             styled_label(ui, error, TypeToken::BodySmall, scheme.error);
                         }
                     }
+                    ui.add_space(FORMAT_SECTION_GAP_BEFORE);
+                    let format_action = show_supported_formats_card(ui, scheme, glass);
+                    if action.is_none() {
+                        action = format_action.map(EntryPaintAction::FormatDetail);
+                    }
+                    ui.add_space(FORMAT_SECTION_GAP_AFTER);
                 });
         });
     action
