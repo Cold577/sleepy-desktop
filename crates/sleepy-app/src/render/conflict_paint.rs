@@ -112,12 +112,12 @@ pub struct ConflictHit {
 /// 判定(conflict_hits 只看 Front/BackCard)与长按判定/普通卡分支
 /// (snapshot.cards 不过滤)都复用本函数, 便于离开 ShellApp 私有状态机
 /// 单测。
-pub fn rev_find_hit<'a, T>(
-    items: &'a [T],
+pub fn rev_find_hit<T>(
+    items: &[T],
     pos: egui::Pos2,
     rect_of: impl Fn(&T) -> Rect,
     keep: impl Fn(&T) -> bool,
-) -> Option<&'a T> {
+) -> Option<&T> {
     items
         .iter()
         .rev()
