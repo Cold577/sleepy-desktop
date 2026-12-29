@@ -963,7 +963,7 @@ struct ShellApp {
     /// ImportSheet 路(:719 不传, :1394 默认 null, diagnostics_row 恒 None)。
     import_from_jw_activity: bool,
     /// 排查包落盘暂存槽(writeZip MediaStore/FileProvider JwCaptureDump.kt:614-664
-    /// + share ACTION_SEND :667-678 平台面待接; pending_export_filename 先例)。
+    /// share ACTION_SEND :667-678 平台面待接; pending_export_filename 先例)。
     pending_diag_zip: Option<(String, Vec<u8>)>,
     /// u11s: 课表顶栏撤回失败 Toast(ScheduleScreen.kt:280-294,
     /// schedule_undo_none/schedule_redo_none; 真实 Toast 平台面 CI)。
@@ -991,7 +991,7 @@ struct ShellApp {
     /// Toast 上屏槽(安卓 Toast 平台面折算为底部短条, desktop_new 记档)。
     backup_toast: Option<String>,
     /// app-closeout 义务 1: WebDAV 宿主状态机(BackupScreen.kt:86-93 六 remember
-    /// + 设置/上传确认/远端三弹窗)。生产 = reqwest 传输 + keyring 凭据库
+    /// 设置/上传确认/远端三弹窗)。生产 = reqwest 传输 + keyring 凭据库
     ///   (真实网络/Keychain 平台面归 CI/用户机); 测试构建换 mock 传输 +
     ///   内存凭据库类型别名, 经 install_webdav_mock 注入。
     webdav: Option<ShellWebDavHost>,
@@ -1101,7 +1101,7 @@ struct ShellApp {
     /// (KEY_START_VIEW 注释: 手动切换课表顶部视图不写入)。
     schedule_view_mode: sleepy_app::screens::schedule::topbar::ViewMode,
     /// G8: 双指行高缩放会话态(ScheduleScreen.kt:163-166 remember(selectedTableId))
-    /// + 捏合手势宿主(CourseTableView.kt:1525-1636), prefs/grid 模型已落, 本批接真消费。
+    /// 捏合手势宿主(CourseTableView.kt:1525-1636), prefs/grid 模型已落, 本批接真消费。
     row_scale_session: sleepy_app::screens::schedule::row_scale::RowScaleSession,
     row_pinch: sleepy_app::screens::schedule::row_scale::PinchGesture,
     /// app-closeout 义务 6: 周文案 contentDescription 逐帧登记(:797 semantics)。

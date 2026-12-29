@@ -1535,16 +1535,17 @@ fn format_help_dialog_modal_blocks_background_click() {
         )),
         ..Default::default()
     };
-    let paint =
-        |ui: &mut egui::Ui, bg_clicked: &mut bool, action: &mut Option<FormatHelpDialogAction>| {
-            // 弹窗背后铺满一个可点击区域(对位导入页等背景内容)。
-            let bg_rect = ui.max_rect();
-            let bg_response = ui.interact(bg_rect, egui::Id::new("bg_probe"), egui::Sense::click());
-            if bg_response.clicked() {
-                *bg_clicked = true;
-            }
-            *action = show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Csv, false, "zh-CN");
-        };
+    let paint = |ui: &mut egui::Ui,
+                 bg_clicked: &mut bool,
+                 action: &mut Option<FormatHelpDialogAction>| {
+        // 弹窗背后铺满一个可点击区域(对位导入页等背景内容)。
+        let bg_rect = ui.max_rect();
+        let bg_response = ui.interact(bg_rect, egui::Id::unique("bg_probe"), egui::Sense::click());
+        if bg_response.clicked() {
+            *bg_clicked = true;
+        }
+        *action = show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Csv, false, "zh-CN");
+    };
     let mut bg_clicked = false;
     let mut action = None;
     for _ in 0..3 {
