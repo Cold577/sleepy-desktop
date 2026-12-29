@@ -1577,13 +1577,11 @@ fn opening_editor_scrolls_target_block_to_top() {
     }
     let title_y = title_y.expect("应画出至少一帧");
     // 贴顶: 标题文字应落在卡片顶内边距(14)附近, 留足够余量覆盖标题行自身
-    // 高度的一半。滚到底: 内容不够长时 scroll_to_rect 会被夹到最大偏移,
-    // 落地卡标题就落在靠近视口底部而不是顶部。
-    let near_top = title_y <= 40.0;
-    let near_bottom = title_y >= 400.0 - 40.0;
+    // 高度的一半。落地卡展开后高度远超视口 400, 一定能滚到贴顶, 不再放行
+    // "滚到底"分支(标题停在视口底部也会通过, 断言太松)。
     assert!(
-        near_top || near_bottom,
-        "落地卡标题应贴视口顶部(誤差40以内), 或内容不够长时滚到底: title_y={title_y}"
+        title_y <= 40.0,
+        "落地卡标题应贴视口顶部(误差40以内): title_y={title_y}"
     );
     assert_eq!(
         ed.pending_scroll_block_id, None,
