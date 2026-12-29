@@ -16843,6 +16843,9 @@ mod app_closeout_diag_host {
         height: f32,
         frames: usize,
     ) {
+        // egui::Modal 默认有淡入动画, 淡入期间图形颜色会乘透明度, 按
+        // scheme.surface_container 等精确颜色找矩形会找不到——关掉动画时长。
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
         let input = || egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
@@ -17152,11 +17155,12 @@ mod app_closeout_diag_host {
         let scheme = sleepy_app::theme::palette::light_scheme();
         let ctx = egui::Context::default();
         install_fonts(&ctx);
-        warm_selection_sheet(&ctx, &mut app, &scheme, 900.0, 1400.0, 3);
+        // 900 宽时长教师姓名的一行还放得下, 测不出换行, 收窄到 360。
+        warm_selection_sheet(&ctx, &mut app, &scheme, 360.0, 1400.0, 3);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
-                egui::vec2(900.0, 1400.0),
+                egui::vec2(360.0, 1400.0),
             )),
             ..Default::default()
         };
@@ -17177,7 +17181,7 @@ mod app_closeout_diag_host {
         );
         let right_edge = teacher_shape.pos.x + teacher_shape.galley.size().x;
         assert!(
-            right_edge <= 900.0 - 16.0 + 1.0,
+            right_edge <= 360.0 - 16.0 + 1.0,
             "教师文字右边不应超出卡片右边减 16: {right_edge}"
         );
     }
