@@ -1925,7 +1925,7 @@ fn paint_icon_rotated_progress(
 /// EXPAND_MORE_OUTLINED 按 animate_bool_with_time 连续旋转 0°→180°
 /// (AccordionChevron, AccordionControls.kt:74-90); 液态玻璃主题换符号不转
 /// (单独箭头按钮形态, 现状已对)。
-fn paint_time_slots_header(
+pub(crate) fn paint_time_slots_header(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     glass: bool,
