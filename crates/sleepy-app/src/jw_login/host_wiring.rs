@@ -3520,6 +3520,7 @@ mod tests {
             protocol_type: String::new(),
             raw_source: String::new(),
             captured_periods: Vec::new(),
+            dated_origin: None,
         }));
         assert!(should_consume_result_on_leaving_page(&parsed));
         assert!(!should_consume_result_on_leaving_page(
