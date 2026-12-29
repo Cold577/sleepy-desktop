@@ -40,7 +40,7 @@ use crate::screens::manage::periods::{
     PeriodPreviewDisplay, PeriodPreviewPending,
 };
 use crate::screens::mine::settings::layout::SettingsStyle;
-use crate::theme::fonts::medium_family;
+use crate::theme::fonts::bold_family;
 use crate::theme::metrics::REGULAR_BUTTON_HEIGHT_DP;
 use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
@@ -734,11 +734,13 @@ pub fn draw_period_share_sheet(
     status: &Option<String>,
 ) -> Option<ShareSheetAction> {
     let mut action = None;
+    let original_item_spacing_y = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
     egui::Frame::NONE
         .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
             let mut format = text_format(TypeToken::TitleMedium);
-            format.font_id.family = medium_family();
+            format.font_id.family = bold_family();
             format.color = scheme.on_surface;
             let job = egui::text::LayoutJob::single_section(
                 resolve_string("period_table_share_sheet_title"),
@@ -784,6 +786,7 @@ pub fn draw_period_share_sheet(
     egui::Frame::NONE
         .inner_margin(egui::Margin::symmetric(16, 0))
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = original_item_spacing_y;
             if let Some(pending) = pending {
                 egui::Frame::NONE
                     .fill(scheme.surface_container_high)
