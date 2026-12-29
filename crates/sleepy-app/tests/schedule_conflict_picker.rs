@@ -147,7 +147,7 @@ fn dialog_stays_above_scrim_after_press_drag_release_on_scrim() {
         screen_rect: Some(screen),
         ..Default::default()
     };
-    let mut draw = |input: RawInput| -> (ConflictPickerAction, Vec<Shape>) {
+    let draw = |input: RawInput| -> (ConflictPickerAction, Vec<Shape>) {
         let mut action = ConflictPickerAction::None;
         let mut out = ctx.run_ui(input, |ui| {
             action = show_conflict_course_picker(
