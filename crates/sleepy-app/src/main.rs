@@ -6065,21 +6065,36 @@ impl ShellApp {
                                                             scheme.on_surface,
                                                         );
                                                         if !group.teacher.is_empty() {
-                                                            styled_label(
+                                                            paint_selection_meta_line(
                                                                 ui,
+                                                                scheme,
+                                                                &sleepy_app::render::icons::PERSON_OUTLINED,
                                                                 &group.teacher,
-                                                                TypeToken::BodySmall,
-                                                                scheme.on_surface_variant,
                                                             );
                                                         }
-                                                        if !group.rooms.is_empty() {
-                                                            styled_label(
+                                                        // CourseSelectionSheet.kt:217: group.rooms.forEach
+                                                        // { room -> MetaLine(...) } —— 每个教室单独一行,
+                                                        // 不再用 " / " 合并成一行。
+                                                        for room in &group.rooms {
+                                                            paint_selection_meta_line(
                                                                 ui,
-                                                                &group.rooms.join(" / "),
-                                                                TypeToken::BodySmall,
-                                                                scheme.on_surface_variant,
+                                                                scheme,
+                                                                &sleepy_app::render::icons::LOCATION_ON_OUTLINED,
+                                                                room,
                                                             );
                                                         }
+                                                        // course_list_arrangements(:221-223): 课节数文案。
+                                                        styled_label(
+                                                            ui,
+                                                            &resolve_string("course_list_arrangements")
+                                                                .replacen(
+                                                                    "%1$d",
+                                                                    &group.rows.len().to_string(),
+                                                                    1,
+                                                                ),
+                                                            TypeToken::LabelSmall,
+                                                            scheme.on_surface_variant,
+                                                        );
                                                     });
                                                 });
                                             });
@@ -7098,6 +7113,28 @@ fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: egui::Co
         text.to_owned(),
         format,
     ));
+}
+
+/// 选课弹窗 MetaLine(CourseSelectionSheet.kt:208-224): Icon 14dp
+/// onSurfaceVariant + padding-start 6dp + bodySmall onSurfaceVariant。
+/// 教师/教室各一行(教室一行一个, 非合并), 末尾另补课节数行。
+fn paint_selection_meta_line(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    icon: &sleepy_app::render::icons::Icon,
+    text: &str,
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+        sleepy_app::render::icons::paint_icon(
+            ui.painter(),
+            icon,
+            icon_rect,
+            scheme.on_surface_variant,
+        );
+        styled_label(ui, text, TypeToken::BodySmall, scheme.on_surface_variant);
+    });
 }
 
 /// 数据目录修复: 经生产入口 ShellApp::new 构造的测试各用一个临时数据根目录
@@ -17044,6 +17081,42 @@ mod holiday_route_wiring {
         assert!(
             !dropdown_texts.iter().any(|t| t.starts_with("1/4")),
             "下拉候选不得混入真实联网才会拉到的 1/4 等日期(说明测试构建仍在联网); 实得 {dropdown_texts:?}"
+        );
+    }
+
+    // u13-draft 续: 选课弹窗信息行逐条显示(CourseSelectionSheet.kt:104-245
+    // MetaLine, 版本 b356e2349f2faa35fb760a9d76a66e573ba207dc)。
+    #[test]
+    fn selection_sheet_shows_one_room_line_each_and_arrangement_count() {
+        let (mut app, _id) = diag_app();
+        app.selection_groups = vec![sleepy_jw::pipeline::selection::ImportCourseGroup {
+            id: "g1".to_owned(),
+            course_name: "高等数学".to_owned(),
+            teacher: "张三".to_owned(),
+            rooms: vec!["A101".to_owned(), "A102".to_owned()],
+            rows: vec![sleepy_core::model::Course::default(); 3],
+        }];
+        app.selection_selected = vec!["g1".to_owned()];
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let texts = frame_texts(|ui| app.paint_selection_sheet(ui, &scheme));
+        assert_eq!(
+            texts.iter().filter(|(t, _)| t == "A101").count(),
+            1,
+            "A101 应单独一行: {texts:?}"
+        );
+        assert_eq!(
+            texts.iter().filter(|(t, _)| t == "A102").count(),
+            1,
+            "A102 应单独一行: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|(t, _)| t == "A101 / A102"),
+            "教室不应再用「/」合并成一行: {texts:?}"
+        );
+        let arrangements = resolve_string("course_list_arrangements").replacen("%1$d", "3", 1);
+        assert!(
+            texts.iter().any(|(t, _)| t == &arrangements),
+            "应画出课节数文案 {arrangements:?}: {texts:?}"
         );
     }
 }
