@@ -13105,12 +13105,21 @@ mod host_undo_topbar_wiring {
         install_fonts(&ctx);
         let scheme = sleepy_app::theme::palette::light_scheme();
         let neutral = course_neutral_argb(&scheme);
-        let input = || egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::pos2(0.0, 0.0),
-                egui::vec2(900.0, 1400.0),
-            )),
-            ..Default::default()
+        // 历史胶囊新增 0.22s AnimatedVisibility 淡入淡出(render/pages.rs
+        // animate_bool_with_time), 固定时钟每帧递增 0.05s, 让动画按确定
+        // 时间推进, 而不是单帧(t 未知)就断言目标态颜色/尺寸。
+        let clock = std::cell::Cell::new(0.0_f64);
+        let input = || {
+            let t = clock.get();
+            clock.set(t + 0.05);
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(900.0, 1400.0),
+                )),
+                time: Some(t),
+                ..Default::default()
+            }
         };
         let frame = |app: &mut ShellApp| -> egui::FullOutput {
             let mut out = ctx.run_ui(input(), |ui| {
@@ -13157,7 +13166,24 @@ mod host_undo_topbar_wiring {
             "无快照历史区不挂载"
         );
         rename_via_checked_update(&mut app, id, "乙");
-        let with_undo = frame(&mut app);
+        // 改名后立即画的头几帧仍在 0.22s 淡入途中, 图标还不应以完全不
+        // 透明 α1.0、20 尺寸出现, 用来证明淡入确实在发生而不是瞬间挂载。
+        let mut with_undo = frame(&mut app);
+        let fading_in = frame(&mut app);
+        assert!(
+            host_topbar_icon_wiring::find_icon_center(
+                &fading_in,
+                &sleepy_app::render::icons::UNDO_OUTLINED,
+                20.0,
+                enabled
+            )
+            .is_none(),
+            "淡入动画进行中(0.22s 未走完)不应已呈现目标态完全不透明的撤回图标"
+        );
+        // 固定画满 10 帧(10*0.05s=0.5s > 0.22s 动画时长), 动画走完后再取最后一帧断言。
+        for _ in 0..8 {
+            with_undo = frame(&mut app);
+        }
         assert!(
             host_topbar_icon_wiring::find_icon_center(
                 &with_undo,

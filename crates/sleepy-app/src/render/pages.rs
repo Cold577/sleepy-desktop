@@ -2950,9 +2950,27 @@ pub fn render_schedule_topbar(
     let week_label = week_label.to_string();
     let number_label = number_label.to_string();
     let week_description = week_description.to_string();
-    // 控制器 Ruling(progress.md 1215): 基线 historyVisibility.currentState||targetState
-    // 是过渡 latch; 桌面无 Compose 过渡动画, 瞬时挂载/卸载即等效折算, 不改。
-    let history = has_undo || has_redo;
+    // 控制器 Ruling(progress.md 1215 修订): 基线 historyVisibility.currentState||targetState
+    // 是过渡 latch, AnimatedVisibility(enter=sleepyPopupEnter, exit=sleepyPopupExit,
+    // SleepyMotion.kt:49-64) 在挂起/卸载间走 缩放0.8↔1 + 淡入淡出。桌面用
+    // animate_bool_with_time 折算同一条淡入淡出进度(fraction), history_present 用
+    // fraction>0 latch 宽度预算(退场动画期间仍占位), 点击响应则按 tb::history_capsule_interactive
+    // 只看目标态, 退场途中(target=false 但 fraction 未归零)不响应。
+    let history_target = has_undo || has_redo;
+    let history_anim_id = ui.scope_id().with("schedule_history_visibility");
+    let history_fraction = ui
+        .ctx()
+        .animate_bool_with_time(history_anim_id, history_target, 0.22);
+    if history_fraction > 0.0 && history_fraction < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    let history = history_fraction > 0.0;
+    let history_interactive = tb::history_capsule_interactive(history_target);
+    // SleepyMotion.kt:49-64 sleepyPopupEnter/Exit: scaleIn/scaleOut 0.8↔1, alpha 跟同一进度。
+    const HISTORY_POPUP_SCALE_START: f32 = 0.8;
+    let history_visual_scale =
+        HISTORY_POPUP_SCALE_START + (1.0 - HISTORY_POPUP_SCALE_START) * history_fraction;
+    let history_alpha = history_fraction;
     let is_on_actual = week == actual_week;
     let _style = crate::glass_host::availability::glass_settings_style(
         ui_style == sleepy_core::prefs::store::UiStyle::LiquidGlass,
@@ -3122,18 +3140,31 @@ pub fn render_schedule_topbar(
         x += gap;
         // UndoRedoCapsule(:947-1030): 32dp 两半 + 1x14dp 中缝 α0.6,
         // 整胶囊 controlFill 圆底; 各半按自身快照启用, 禁用图标 α0.38。
-        let half = 32.0 * scale;
+        // sleepyPopupEnter/Exit(SleepyMotion.kt:49-64): 进退场期间整组按 history_visual_scale
+        // 缩放(0.8↔1)、按 history_alpha 淡入淡出; 中心点不变, 只缩尺寸。
+        let half = 32.0 * scale * history_visual_scale;
         let capsule = egui::Rect::from_min_size(
             egui::pos2(x, cy - half / 2.0),
             egui::vec2(half * 2.0 + 1.0 * scale, half),
         );
-        painter.rect_filled(capsule, half / 2.0, control_fill);
+        painter.rect_filled(
+            capsule,
+            half / 2.0,
+            crate::render::theme::with_alpha(
+                control_fill,
+                control_fill.a() as f32 / 255.0 * history_alpha,
+            ),
+        );
         let undo_center = egui::pos2(x + half / 2.0, cy);
         let undo_rect = egui::Rect::from_center_size(undo_center, egui::vec2(half, half));
         let undo_response = ui.interact(
             undo_rect,
             ui.scope_id().with("schedule_undo"),
-            egui::Sense::click(),
+            if history_interactive {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            },
         );
         undo_response.widget_info(|| {
             egui::WidgetInfo::labeled(
@@ -3144,7 +3175,7 @@ pub fn render_schedule_topbar(
         });
         let undo_tint = crate::render::theme::with_alpha(
             scheme.on_surface_variant,
-            if has_undo { 1.0 } else { 0.38 },
+            (if has_undo { 1.0 } else { 0.38 }) * history_alpha,
         );
         crate::render::icons::paint_icon(
             &painter,
@@ -3152,12 +3183,12 @@ pub fn render_schedule_topbar(
             egui::Rect::from_center_size(undo_center, egui::vec2(20.0 * scale, 20.0 * scale)),
             undo_tint,
         );
-        if has_undo && undo_response.clicked() {
+        if history_interactive && has_undo && undo_response.clicked() {
             undo_clicked = true;
         }
         let divider = crate::render::theme::with_alpha(
             scheme.on_surface_variant,
-            crate::theme::mode::alpha::INACTIVE,
+            crate::theme::mode::alpha::INACTIVE * history_alpha,
         );
         painter.rect_filled(
             egui::Rect::from_min_size(
@@ -3172,7 +3203,11 @@ pub fn render_schedule_topbar(
         let redo_response = ui.interact(
             redo_rect,
             ui.scope_id().with("schedule_redo"),
-            egui::Sense::click(),
+            if history_interactive {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            },
         );
         redo_response.widget_info(|| {
             egui::WidgetInfo::labeled(
@@ -3183,7 +3218,7 @@ pub fn render_schedule_topbar(
         });
         let redo_tint = crate::render::theme::with_alpha(
             scheme.on_surface_variant,
-            if has_redo { 1.0 } else { 0.38 },
+            (if has_redo { 1.0 } else { 0.38 }) * history_alpha,
         );
         crate::render::icons::paint_icon(
             &painter,
@@ -3191,7 +3226,7 @@ pub fn render_schedule_topbar(
             egui::Rect::from_center_size(redo_center, egui::vec2(20.0 * scale, 20.0 * scale)),
             redo_tint,
         );
-        if has_redo && redo_response.clicked() {
+        if history_interactive && has_redo && redo_response.clicked() {
             redo_clicked = true;
         }
     }
@@ -3325,7 +3360,13 @@ pub fn render_schedule_topbar(
         cx += action * cscale + gap;
         // Full 标签(:791-799): shapes.medium 12dp 圆角,
         // primaryContainer(实际周)/@0.6(其他), padding h14 v4。
-        let label_w = label_text_w + 28.0 * cscale;
+        // ScheduleScreen.kt:756: labelMaxWidth = (maxWidth - actionSize*2 - gap*2).coerceAtLeast(0),
+        // maxWidth = 中心槽实占宽度 middle*cscale; 按同一上限截断, 保证右侧次周箭头
+        // 始终留在可用宽度内, 不被超长周文案挤出。
+        let label_w_natural = label_text_w + 28.0 * cscale;
+        let center_slot_w = middle * cscale;
+        let label_max_w = tb::week_label_max_width(center_slot_w, action * cscale, gap);
+        let label_w = label_w_natural.min(label_max_w);
         let label_h = label_galley.size().y + 8.0 * cscale;
         let label_rect = egui::Rect::from_min_size(
             egui::pos2(cx, cy - label_h / 2.0),
