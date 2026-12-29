@@ -858,23 +858,51 @@ fn import_entry_paste_header_expands_height_and_rotates_arrow() {
         shapes: &[Shape],
         scheme: &sleepy_app::theme::palette::WakeUpColorScheme,
     ) -> f32 {
-        let mut bounds = egui::Rect::NOTHING;
-        let mut sum_y = 0.0_f32;
-        let mut count = 0.0_f32;
+        // 画面上还有别的同色(on_surface_variant)图标, 把它们全部合在一起算
+        // 质心没有意义; 只取折叠头标题同一行、最靠右的那一个网格(箭头在
+        // 行尾), 单独算它的质心偏移。
+        let title_center_y = painted_text_rects(shapes)
+            .into_iter()
+            .find(|(t, _)| t == "粘贴课表文本")
+            .map(|(_, r)| r.center().y)
+            .expect("折叠头标题已上屏");
+        let mut best: Option<(egui::Rect, std::sync::Arc<egui::epaint::Mesh>)> = None;
         for s in shapes {
             if let Shape::Mesh(m) = s {
-                if m.vertices
+                if !m
+                    .vertices
                     .iter()
                     .any(|v| v.color == scheme.on_surface_variant)
                 {
-                    for v in &m.vertices {
-                        if v.color.a() > 0 {
-                            bounds.extend_with(v.pos);
-                            sum_y += v.pos.y;
-                            count += 1.0;
-                        }
+                    continue;
+                }
+                let mut bounds = egui::Rect::NOTHING;
+                let mut any = false;
+                for v in &m.vertices {
+                    if v.color.a() > 0 {
+                        bounds.extend_with(v.pos);
+                        any = true;
                     }
                 }
+                if !any || (bounds.center().y - title_center_y).abs() > 24.0 {
+                    continue;
+                }
+                let better = match &best {
+                    Some((b, _)) => bounds.right() > b.right(),
+                    None => true,
+                };
+                if better {
+                    best = Some((bounds, m.clone()));
+                }
+            }
+        }
+        let (bounds, mesh) = best.expect("应找到折叠头同一行、最靠右的箭头网格");
+        let mut sum_y = 0.0_f32;
+        let mut count = 0.0_f32;
+        for v in &mesh.vertices {
+            if v.color.a() > 0 {
+                sum_y += v.pos.y;
+                count += 1.0;
             }
         }
         assert!(count > 0.0, "应找到箭头网格");
@@ -1491,7 +1519,11 @@ fn format_help_dialog_copy_button_only_on_plain() {
         );
     }
 
-    // 点击复制按钮: 先空画两帧, 再按坐标点按钮。
+    // 点击复制按钮: 弹窗正文滚动区限高 FORMAT_HELP_BODY_MAX_HEIGHT(440),
+    // 与外层窗口高度无关; PLAIN 格式下 AI 提示块常被挤到这条限高之外。
+    // 先空画两帧取文字自身位置/大小与所在裁剪矩形; 若文字中心不在裁剪
+    // 矩形内, 把鼠标放到裁剪矩形中心, 用滚轮小步滚动直到文字中心进入
+    // 裁剪矩形, 再点文字中心(不点左上角)。
     let ctx = Context::default();
     install_fonts(&ctx);
     let base = || RawInput {
@@ -1501,22 +1533,68 @@ fn format_help_dialog_copy_button_only_on_plain() {
         )),
         ..Default::default()
     };
-    let mut button_rect_text_pos = None;
+    let copy_label = resolve_string("copy_prompt");
+    let find_copy_button = |shapes: &[egui::epaint::ClippedShape],
+                            label: &str|
+     -> Option<(egui::Pos2, egui::Vec2, egui::Rect)> {
+        shapes.iter().find_map(|cl| match &cl.shape {
+            Shape::Text(t) if t.galley.job.text == label => {
+                Some((t.pos, t.galley.size(), cl.clip_rect))
+            }
+            _ => None,
+        })
+    };
+    let center =
+        |pos: egui::Pos2, size: egui::Vec2| egui::pos2(pos.x + size.x / 2.0, pos.y + size.y / 2.0);
+    let mut found = None;
     for _ in 0..2 {
         let mut out = ctx.run_ui(base(), |ui| {
             show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Plain, false, "zh-CN");
         });
         out.textures_delta.clear();
-        let mut flat = Vec::new();
-        for clipped in &out.shapes {
-            flatten(&clipped.shape, &mut flat);
-        }
-        button_rect_text_pos = painted_texts(&flat)
-            .into_iter()
-            .find(|t| t.0 == resolve_string("copy_prompt"))
-            .map(|t| t.3);
+        found = find_copy_button(&out.shapes, &copy_label);
     }
-    let pos = button_rect_text_pos.expect("复制按钮文案应上屏");
+    let (mut text_pos, mut text_size, mut clip) = found.expect("复制按钮文案应上屏");
+
+    if !clip.contains(center(text_pos, text_size)) {
+        let scroll_pointer = clip.center();
+        let mut move_input = base();
+        move_input.events = vec![egui::Event::PointerMoved(scroll_pointer)];
+        let mut moved = ctx.run_ui(move_input, |ui| {
+            show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Plain, false, "zh-CN");
+        });
+        moved.textures_delta.clear();
+        let mut step = 0;
+        while !clip.contains(center(text_pos, text_size)) && step < 20 {
+            let mut wheel_input = base();
+            wheel_input.events = vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -40.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Default::default(),
+            }];
+            let mut scrolled = ctx.run_ui(wheel_input, |ui| {
+                show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Plain, false, "zh-CN");
+            });
+            scrolled.textures_delta.clear();
+            let mut settled = ctx.run_ui(base(), |ui| {
+                show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Plain, false, "zh-CN");
+            });
+            settled.textures_delta.clear();
+            if let Some((p, s, c)) = find_copy_button(&settled.shapes, &copy_label) {
+                text_pos = p;
+                text_size = s;
+                clip = c;
+            }
+            step += 1;
+        }
+        assert!(
+            clip.contains(center(text_pos, text_size)),
+            "小步滚动 {step} 次后复制按钮文字中心仍不在裁剪区内: pos={text_pos:?} size={text_size:?} clip={clip:?}"
+        );
+    }
+    let pos = center(text_pos, text_size);
     let mut press = base();
     press.events = vec![
         egui::Event::PointerMoved(pos),
@@ -1912,20 +1990,26 @@ fn import_preview_diagnostics_row_scrolls_with_sections_pinned_actions_stay_visi
         cancel.2
     );
 
-    // 滚轮推到底: 诊断行随之进入可见区, 取消按钮仍可见。
-    let mut scroll_input = input();
-    scroll_input.events = vec![
-        egui::Event::PointerMoved(egui::pos2(450.0, 250.0)),
-        egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -20000.0),
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Wheel,
-            modifiers: Default::default(),
-        },
-    ];
-    let mut scrolled = ctx.run_ui(scroll_input, |ui| paint(ui, &mut state));
+    // 滚轮推到底: 鼠标先要落在滚动区的裁剪范围内滚轮才会被滚动区消费;
+    // 用上一帧诊断行文字自己的裁剪矩形中心作鼠标位置(而非随手写一个坐标),
+    // 单独一帧先移动鼠标, 再单独一帧发滚轮, 再空画两帧让滚动落定。
+    let scroll_pointer = diag_toggle.2.center();
+    let mut move_input = input();
+    move_input.events = vec![egui::Event::PointerMoved(scroll_pointer)];
+    let mut moved = ctx.run_ui(move_input, |ui| paint(ui, &mut state));
+    moved.textures_delta.clear();
+    let mut wheel_input = input();
+    wheel_input.events = vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -20000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Default::default(),
+    }];
+    let mut scrolled = ctx.run_ui(wheel_input, |ui| paint(ui, &mut state));
     scrolled.textures_delta.clear();
+    let mut settled = ctx.run_ui(input(), |ui| paint(ui, &mut state));
+    settled.textures_delta.clear();
     let mut settled = ctx.run_ui(input(), |ui| paint(ui, &mut state));
     settled.textures_delta.clear();
     let texts_after: Vec<(String, Pos2, Rect)> = settled
@@ -2247,7 +2331,10 @@ fn preview_diagnostics_row_click_trailing_blank_expands() {
         paint(ui, &mut state);
     });
     out.textures_delta.clear();
-    let toggle_rect = out
+    // 先滚到底(同上一条测试的办法): 用诊断行文字此刻的裁剪矩形中心做鼠标
+    // 位置, 单独一帧移动鼠标、再单独一帧发滚轮、再空画两帧让滚动落定,
+    // 保证诊断行真的进了可见裁剪区再去点它。
+    let diag_clip = out
         .shapes
         .iter()
         .filter_map(|cl| match &cl.shape {
@@ -2258,11 +2345,50 @@ fn preview_diagnostics_row_click_trailing_blank_expands() {
         })
         .next()
         .unwrap_or_else(|| panic!("诊断折叠行文字应上屏"));
-    // 文字左侧是文字本身, 右侧是整行的空白部分; 整行
-    // 文字按钮整宽, 点行尾部分(不蹦文字)也应触发点击。
-    let click_pos = egui::pos2(
-        toggle_rect.max.x - 4.0,
-        (toggle_rect.min.y + toggle_rect.max.y) / 2.0,
+    let scroll_pointer = diag_clip.center();
+    let mut move_input = input();
+    move_input.events = vec![egui::Event::PointerMoved(scroll_pointer)];
+    let mut moved_scroll = ctx.run_ui(move_input, |ui| {
+        paint(ui, &mut state);
+    });
+    moved_scroll.textures_delta.clear();
+    let mut wheel_input = input();
+    wheel_input.events = vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -20000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Default::default(),
+    }];
+    let mut scrolled = ctx.run_ui(wheel_input, |ui| {
+        paint(ui, &mut state);
+    });
+    scrolled.textures_delta.clear();
+    let mut settled = ctx.run_ui(input(), |ui| {
+        paint(ui, &mut state);
+    });
+    settled.textures_delta.clear();
+    let mut settled = ctx.run_ui(input(), |ui| {
+        paint(ui, &mut state);
+    });
+    settled.textures_delta.clear();
+    // 用诊断行文字自身的位置与高度(而非裁剪矩形)算竖直中心; 横坐标仍按
+    // 裁剪矩形右边减 4, 保证点的是"行尾空白"而不是文字本身。
+    let (toggle_pos, toggle_h, toggle_clip) = settled
+        .shapes
+        .iter()
+        .filter_map(|cl| match &cl.shape {
+            Shape::Text(t) if t.galley.job.text == "导入成功但解析有问题？" => {
+                Some((t.pos, t.galley.size().y, cl.clip_rect))
+            }
+            _ => None,
+        })
+        .next()
+        .unwrap_or_else(|| panic!("滚到底后诊断折叠行文字应上屏"));
+    let click_pos = egui::pos2(toggle_clip.max.x - 4.0, toggle_pos.y + toggle_h / 2.0);
+    assert!(
+        toggle_clip.contains(click_pos),
+        "点击点应落在诊断行的可见裁剪区内: click={click_pos:?} clip={toggle_clip:?}"
     );
     let click_input = || RawInput {
         screen_rect: Some(Rect::from_min_size(
