@@ -4323,108 +4323,123 @@ impl ShellApp {
         scheme: &WakeUpColorScheme,
         settings_style: SettingsStyle,
     ) {
+        // school-select-look 批: 选校页列表自带独立竖向滚动区(搜索框/计数行
+        // 固定、列表单独滚, 见 `render::school_select::show_school_select`),
+        // 这里不能再套一层整页 `ScrollArea`——两层嵌套会让索引栏的跳转
+        // 偏移失去统一的滚动坐标系。其余子页仍走外层整页滚动, 行为不变。
+        if page == Subpage::SchoolSelect {
+            self.paint_subpage_body(ui, page, scheme, settings_style);
+            return;
+        }
         let scroll = match page {
             Subpage::WidgetEdit(id) => egui::ScrollArea::vertical().id_salt(("widget_edit", id)),
             _ => egui::ScrollArea::vertical(),
         };
         scroll.show(ui, |ui| {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                // app-closeout 义务 8d: 子页返回键 contentDescription=back
-                // (SleepySubpageScaffold.kt:51 backLabel=R.string.back, :75/:83
-                // 两分支同标签; AllTablesScreen.kt:100/:103 同键)。视觉仍
-                // "←" 字符, 语义标签走 widget_info(week_nav desc 分支先例)。
-                let back = ui.button("←");
-                back.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, resolve_string("back"))
-                });
-                if back.clicked() {
-                    // app-closeout 义务 8c: 编辑页返回 = handleBack
-                    // (EditTableScreen.kt:222-227 pendingNew → 丢弃)。
-                    if page == Subpage::EditTable {
-                        self.handle_edit_table_back();
-                    } else {
-                        self.close_subpage();
-                    }
+            self.paint_subpage_body(ui, page, scheme, settings_style);
+        });
+    }
+
+    /// `paint_subpage` 的实际绘制体(返回键/标题行 + 按子页分发): 抽出来是
+    /// 为了让 `Subpage::SchoolSelect` 跳过外层整页 `ScrollArea`、其余子页
+    /// 继续套用的同时, 两条路径共用同一份绘制逻辑、不重复。
+    fn paint_subpage_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        page: Subpage,
+        scheme: &WakeUpColorScheme,
+        settings_style: SettingsStyle,
+    ) {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            // app-closeout 义务 8d: 子页返回键 contentDescription=back
+            // (SleepySubpageScaffold.kt:51 backLabel=R.string.back, :75/:83
+            // 两分支同标签; AllTablesScreen.kt:100/:103 同键)。视觉仍
+            // "←" 字符, 语义标签走 widget_info(week_nav desc 分支先例)。
+            let back = ui.button("←");
+            back.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, resolve_string("back"))
+            });
+            if back.clicked() {
+                // app-closeout 义务 8c: 编辑页返回 = handleBack
+                // (EditTableScreen.kt:222-227 pendingNew → 丢弃)。
+                if page == Subpage::EditTable {
+                    self.handle_edit_table_back();
+                } else {
+                    self.close_subpage();
                 }
+            }
+            styled_label(
+                ui,
+                &sleepy_app::render::strings::resolve_string_locale(
+                    subpage_title(page),
+                    &self.repo.prefs().get_language(),
+                ),
+                TypeToken::TitleLarge,
+                scheme.on_background,
+            );
+            if page == Subpage::WidgetManagement {
+                let action = sleepy_app::screens::widgets::ui::management_add_button(ui);
+                route_seam::widget_management::dispatch(self, action);
+            }
+        });
+        if !matches!(page, Subpage::WidgetEdit(_)) {
+            ui.add_space(8.0);
+        }
+        match page {
+            Subpage::Mine(route) => self.paint_mine_route(ui, route, scheme, settings_style),
+            Subpage::ImportEntry => self.paint_import_entry(ui, scheme),
+            Subpage::EditTable => route_seam::edit_table::paint(self, ui, scheme),
+            Subpage::WidgetManagement => route_seam::widget_management::paint(self, ui, scheme),
+            Subpage::WidgetEdit(id) => route_seam::widget_edit::paint(self, ui, scheme, id),
+            Subpage::WidgetGallery => self.paint_widget_gallery(ui, scheme),
+            Subpage::CourseEdit => self.paint_course_edit(ui, scheme),
+            Subpage::SchoolSelect => {
+                route_seam::school_select::paint(self, ui, scheme, settings_style)
+            }
+            Subpage::Export => route_seam::export::paint(self, ui, scheme),
+            Subpage::TableReminder => route_seam::table_reminder::paint(self, ui, scheme),
+            Subpage::Holiday => route_seam::holiday_page::paint(self, ui, scheme, settings_style),
+            Subpage::CustomThemeEditor => route_seam::custom_theme_editor::paint(self, ui, scheme),
+            Subpage::PeriodEdit => route_seam::period_edit::paint(self, ui, scheme),
+            Subpage::HeaderSettings => route_seam::header_settings::paint(self, ui, scheme),
+            Subpage::WidgetSettings => route_seam::widget_settings::paint(self, ui, scheme),
+            Subpage::TableHoliday(table_id) => {
+                route_seam::table_holiday::paint(self, ui, scheme, settings_style, table_id)
+            }
+            Subpage::CreatePeriodTable => route_seam::create_period_table::paint(self, ui, scheme),
+            // M-071 批次 3: 登录窗是 wry 子窗口, 不在 egui 里绘制内容;
+            // 本子页只给用户一个"登录窗已打开"的占位提示, 真实窗口
+            // 生命周期由 jw_login_host 字段持有, 每帧 pump 一次
+            // (见 eframe::App::ui 里的调用)。
+            Subpage::JwWebViewLogin => {
                 styled_label(
                     ui,
-                    &sleepy_app::render::strings::resolve_string_locale(
-                        subpage_title(page),
-                        &self.repo.prefs().get_language(),
-                    ),
-                    TypeToken::TitleLarge,
-                    scheme.on_background,
+                    "登录网页窗口已打开，请在弹出的窗口里完成登录。",
+                    TypeToken::BodyMedium,
+                    scheme.on_surface,
                 );
-                if page == Subpage::WidgetManagement {
-                    let action = sleepy_app::screens::widgets::ui::management_add_button(ui);
-                    route_seam::widget_management::dispatch(self, action);
-                }
-            });
-            if !matches!(page, Subpage::WidgetEdit(_)) {
                 ui.add_space(8.0);
+                // M-071 批次 0: 「导入此页」真实可点入口——对位安卓
+                // `CaptureBar`/`onCapturePage`, 画在主窗口(登录网页是
+                // 独立 wry 子窗口, 不在 egui 树里, 这一处布局与安卓
+                // 不同, 在回复里单独记档)。
+                self.paint_jw_import_capture_bar(ui, scheme, settings_style.liquid_glass);
             }
-            match page {
-                Subpage::Mine(route) => self.paint_mine_route(ui, route, scheme, settings_style),
-                Subpage::ImportEntry => self.paint_import_entry(ui, scheme),
-                Subpage::EditTable => route_seam::edit_table::paint(self, ui, scheme),
-                Subpage::WidgetManagement => route_seam::widget_management::paint(self, ui, scheme),
-                Subpage::WidgetEdit(id) => route_seam::widget_edit::paint(self, ui, scheme, id),
-                Subpage::WidgetGallery => self.paint_widget_gallery(ui, scheme),
-                Subpage::CourseEdit => self.paint_course_edit(ui, scheme),
-                Subpage::SchoolSelect => {
-                    route_seam::school_select::paint(self, ui, scheme, settings_style)
-                }
-                Subpage::Export => route_seam::export::paint(self, ui, scheme),
-                Subpage::TableReminder => route_seam::table_reminder::paint(self, ui, scheme),
-                Subpage::Holiday => {
-                    route_seam::holiday_page::paint(self, ui, scheme, settings_style)
-                }
-                Subpage::CustomThemeEditor => {
-                    route_seam::custom_theme_editor::paint(self, ui, scheme)
-                }
-                Subpage::PeriodEdit => route_seam::period_edit::paint(self, ui, scheme),
-                Subpage::HeaderSettings => route_seam::header_settings::paint(self, ui, scheme),
-                Subpage::WidgetSettings => route_seam::widget_settings::paint(self, ui, scheme),
-                Subpage::TableHoliday(table_id) => {
-                    route_seam::table_holiday::paint(self, ui, scheme, settings_style, table_id)
-                }
-                Subpage::CreatePeriodTable => {
-                    route_seam::create_period_table::paint(self, ui, scheme)
-                }
-                // M-071 批次 3: 登录窗是 wry 子窗口, 不在 egui 里绘制内容;
-                // 本子页只给用户一个"登录窗已打开"的占位提示, 真实窗口
-                // 生命周期由 jw_login_host 字段持有, 每帧 pump 一次
-                // (见 eframe::App::ui 里的调用)。
-                Subpage::JwWebViewLogin => {
-                    styled_label(
-                        ui,
-                        "登录网页窗口已打开，请在弹出的窗口里完成登录。",
-                        TypeToken::BodyMedium,
-                        scheme.on_surface,
-                    );
-                    ui.add_space(8.0);
-                    // M-071 批次 0: 「导入此页」真实可点入口——对位安卓
-                    // `CaptureBar`/`onCapturePage`, 画在主窗口(登录网页是
-                    // 独立 wry 子窗口, 不在 egui 树里, 这一处布局与安卓
-                    // 不同, 在回复里单独记档)。
-                    self.paint_jw_import_capture_bar(ui, scheme, settings_style.liquid_glass);
-                }
-            }
-            // C05a 续批: 打开失败(wry 建窗错误)的用户可见反馈, 复用教务
-            // 错误弹窗骨架。jw-login-retry 批次订正后同一个槽位也用来
-            // 承接 `FetchError`/`ParseError`/`EmptyCourses` 的可重试错误
-            // 文案——这三类结局不再退回选校页, 登录窗子页原地保留, 画在
-            // `match` 外层使弹窗与 `JwWebViewLogin` 子页同帧共存(对位安卓
-            // 停在 `WebViewLogin` 弹 `errorMsg` 原地重试的行为)。
-            self.paint_jw_login_open_error(ui, scheme);
-            // jw-shsmu-start-date 批: 对位安卓 `shsmuStartReply?.let` 弹框
-            // 落在 `when(stage)` 之外, 与上面一行同一个"不挑子页"道理——
-            // `NeedsStartDate` 落地时仍停在 `JwWebViewLogin` 子页(窗口已随
-            // host 一起丢弃, 本行只管弹框), 取消后才会跳回选校页, 跳转后
-            // 本字段已清空不会再画。
-            self.paint_jw_shsmu_start_date(ui, scheme);
-        });
+        }
+        // C05a 续批: 打开失败(wry 建窗错误)的用户可见反馈, 复用教务
+        // 错误弹窗骨架。jw-login-retry 批次订正后同一个槽位也用来
+        // 承接 `FetchError`/`ParseError`/`EmptyCourses` 的可重试错误
+        // 文案——这三类结局不再退回选校页, 登录窗子页原地保留, 画在
+        // `match` 外层使弹窗与 `JwWebViewLogin` 子页同帧共存(对位安卓
+        // 停在 `WebViewLogin` 弹 `errorMsg` 原地重试的行为)。
+        self.paint_jw_login_open_error(ui, scheme);
+        // jw-shsmu-start-date 批: 对位安卓 `shsmuStartReply?.let` 弹框
+        // 落在 `when(stage)` 之外, 与上面一行同一个"不挑子页"道理——
+        // `NeedsStartDate` 落地时仍停在 `JwWebViewLogin` 子页(窗口已随
+        // host 一起丢弃, 本行只管弹框), 取消后才会跳回选校页, 跳转后
+        // 本字段已清空不会再画。
+        self.paint_jw_shsmu_start_date(ui, scheme);
     }
 
     /// course-edit 批: AddCourseScreen 绘制消费(决策全部走 screens/edit 模型)。
