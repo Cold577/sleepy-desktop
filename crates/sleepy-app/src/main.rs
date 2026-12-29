@@ -14088,6 +14088,49 @@ mod widget_edit_scroll_confirm_dialog {
         }
     }
 
+    fn input_with_width(width: f32) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(width, 1200.0),
+            )),
+            ..Default::default()
+        }
+    }
+
+    fn paint_with_input(
+        c: &egui::Context,
+        app: &mut ShellApp,
+        id: i32,
+        raw: egui::RawInput,
+    ) -> egui::FullOutput {
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let mut out = c.run_ui(raw, |ui| {
+            app.paint_subpage(ui, Subpage::WidgetEdit(id), &scheme, style);
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    /// 确认弹窗底色矩形: surface_container_high 填充且圆角为 ExtraLarge
+    /// (28dp)的矩形, 用于区分开关轨道等其它同色元素。
+    fn dialog_backdrop_rects(output: &egui::FullOutput) -> Vec<egui::epaint::RectShape> {
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        output
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r)
+                    if r.fill == scheme.surface_container_high && r.corner_radius.nw == 28 =>
+                {
+                    Some((**r).clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     fn paint(c: &egui::Context, app: &mut ShellApp, id: i32) -> egui::FullOutput {
         let scheme = sleepy_app::theme::palette::light_scheme();
         let style = app.settings_style(UiStyle::Classic);
@@ -14304,6 +14347,92 @@ mod widget_edit_scroll_confirm_dialog {
             scroll::read(&app.widget_edits.scroll, id),
             Some(false),
             "从打开点到关闭应直接写入"
+        );
+    }
+
+    #[test]
+    fn dialog_has_single_backdrop_rect() {
+        let (mut app, id) = fixture();
+        route_seam::widget_edit::open(&mut app, id);
+        let c = ctx();
+        for _ in 0..2 {
+            let _ = paint(&c, &mut app, id);
+        }
+        let probe = paint(&c, &mut app, id);
+        let switch = switch_center(&probe);
+        let _ = click_point(&c, &mut app, id, switch);
+        assert!(app.widget_edits.confirming);
+
+        for _ in 0..2 {
+            let _ = paint(&c, &mut app, id);
+        }
+        let dialog = paint(&c, &mut app, id);
+        let backdrops = dialog_backdrop_rects(&dialog);
+        assert_eq!(
+            backdrops.len(),
+            1,
+            "Modal 自带 Frame::popup 之外不应再套一层同色底框, 只应有一个 \
+             surface_container_high 的大底色矩形"
+        );
+    }
+
+    #[test]
+    fn dialog_fits_narrow_viewport() {
+        let (mut app, id) = fixture();
+        route_seam::widget_edit::open(&mut app, id);
+        let c = ctx();
+        let narrow = input_with_width(400.0);
+        for _ in 0..2 {
+            let _ = paint_with_input(&c, &mut app, id, narrow.clone());
+        }
+        let probe = paint_with_input(&c, &mut app, id, narrow.clone());
+        let switch = switch_center(&probe);
+        let press = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(switch),
+                egui::Event::PointerButton {
+                    pos: switch,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            ..narrow.clone()
+        };
+        let mut mid = c.run_ui(press, |ui| {
+            let scheme = sleepy_app::theme::palette::light_scheme();
+            let style = app.settings_style(UiStyle::Classic);
+            app.paint_subpage(ui, Subpage::WidgetEdit(id), &scheme, style);
+        });
+        mid.textures_delta.clear();
+        let release = egui::RawInput {
+            events: vec![egui::Event::PointerButton {
+                pos: switch,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            ..narrow.clone()
+        };
+        let mut out = c.run_ui(release, |ui| {
+            let scheme = sleepy_app::theme::palette::light_scheme();
+            let style = app.settings_style(UiStyle::Classic);
+            app.paint_subpage(ui, Subpage::WidgetEdit(id), &scheme, style);
+        });
+        out.textures_delta.clear();
+        assert!(app.widget_edits.confirming);
+
+        for _ in 0..2 {
+            let _ = paint_with_input(&c, &mut app, id, narrow.clone());
+        }
+        let dialog = paint_with_input(&c, &mut app, id, narrow.clone());
+        let backdrops = dialog_backdrop_rects(&dialog);
+        assert_eq!(backdrops.len(), 1);
+        let rect = backdrops[0].rect;
+        assert!(
+            rect.min.x >= 0.0 && rect.max.x <= 400.0,
+            "视口宽 400 时弹窗左右都不应超出视口, 实际 {:?}",
+            rect
         );
     }
 }

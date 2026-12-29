@@ -438,51 +438,56 @@ pub(crate) fn paint(
         const DIALOG_MIN_WIDTH_DP: f32 = 280.0;
         const DIALOG_MAX_WIDTH_DP: f32 = 560.0;
         const DIALOG_PADDING_DP: f32 = 24.0;
+        const DIALOG_OUTER_MARGIN_DP: f32 = 24.0;
         const DIALOG_TITLE_BOTTOM_DP: f32 = 16.0;
         const DIALOG_TEXT_BOTTOM_DP: f32 = 24.0;
-        let dialog_width = ui
-            .ctx()
-            .viewport_rect()
-            .width()
-            .clamp(DIALOG_MIN_WIDTH_DP, DIALOG_MAX_WIDTH_DP);
-        let content_width = dialog_width - 2.0 * DIALOG_PADDING_DP;
-        let modal =
-            egui::Modal::new(egui::Id::unique(("widget_scroll", id))).show(ui.ctx(), |ui| {
-                egui::Frame::new()
-                    .fill(scheme.surface_container_high)
-                    .corner_radius(corner_radius(ShapeToken::ExtraLarge))
-                    .inner_margin(egui::Margin::same(DIALOG_PADDING_DP as i8))
-                    .show(ui, |ui| {
-                        ui.set_width(content_width);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        let mut title_format = text_format(TypeToken::HeadlineSmall);
-                        title_format.color = scheme.on_surface;
-                        ui.add(egui::Label::new(egui::text::LayoutJob::single_section(
-                            label("widget_scroll_dialog_title"),
-                            title_format,
-                        )));
-                        ui.add_space(DIALOG_TITLE_BOTTOM_DP);
-                        let mut body_format = text_format(TypeToken::BodyMedium);
-                        body_format.color = scheme.on_surface_variant;
-                        let mut body_job = egui::text::LayoutJob::single_section(
-                            label("widget_scroll_dialog_body"),
-                            body_format,
-                        );
-                        body_job.wrap = egui::text::TextWrapping::from_wrap_mode_and_width(
-                            egui::TextWrapMode::Wrap,
-                            content_width,
-                        );
-                        ui.add(egui::Label::new(body_job));
-                        ui.add_space(DIALOG_TEXT_BOTTOM_DP);
-                        let third = label("widget_scroll_dialog_cancel");
-                        let confirm = label("widget_scroll_dialog_confirm");
-                        match dialog_action_buttons(ui, scheme, &third, &confirm, content_width) {
-                            Some(DialogButton::Third) => Some(false),
-                            Some(DialogButton::Confirm) => Some(true),
-                            None => None,
-                        }
-                    })
-                    .inner
+        let viewport_width = ui.ctx().viewport_rect().width();
+        // 视口宽减去左右各 24 的窗口外边距, 再限制在 280..560; 视口过窄
+        // 时不得超出视口宽度(也不能让 set_width 拿到负值), 以不溢出为准。
+        let dialog_width = (viewport_width - 2.0 * DIALOG_OUTER_MARGIN_DP)
+            .max(0.0)
+            .clamp(DIALOG_MIN_WIDTH_DP, DIALOG_MAX_WIDTH_DP)
+            .min(viewport_width)
+            .max(0.0);
+        let content_width = (dialog_width - 2.0 * DIALOG_PADDING_DP).max(0.0);
+        // egui::Modal 未指定 frame 时自带 Frame::popup, 之前又在闭包里套了
+        // 一层 Frame 导致双层底; 改为把同一个 Frame 直接传给 Modal::new(..)
+        // .frame(..), 闭包内不再重复画底框。
+        let dialog_frame = egui::Frame::new()
+            .fill(scheme.surface_container_high)
+            .corner_radius(corner_radius(ShapeToken::ExtraLarge))
+            .inner_margin(egui::Margin::same(DIALOG_PADDING_DP as i8));
+        let modal = egui::Modal::new(egui::Id::unique(("widget_scroll", id)))
+            .frame(dialog_frame)
+            .show(ui.ctx(), |ui| {
+                ui.set_width(content_width);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let mut title_format = text_format(TypeToken::HeadlineSmall);
+                title_format.color = scheme.on_surface;
+                ui.add(egui::Label::new(egui::text::LayoutJob::single_section(
+                    label("widget_scroll_dialog_title"),
+                    title_format,
+                )));
+                ui.add_space(DIALOG_TITLE_BOTTOM_DP);
+                let mut body_format = text_format(TypeToken::BodyMedium);
+                body_format.color = scheme.on_surface_variant;
+                let mut body_job = egui::text::LayoutJob::single_section(
+                    label("widget_scroll_dialog_body"),
+                    body_format,
+                );
+                body_job.wrap = egui::text::TextWrapping::from_wrap_mode_and_width(
+                    egui::TextWrapMode::Wrap,
+                    content_width,
+                );
+                ui.add(egui::Label::new(body_job));
+                ui.add_space(DIALOG_TEXT_BOTTOM_DP);
+                let third = label("widget_scroll_dialog_cancel");
+                let confirm = label("widget_scroll_dialog_confirm");
+                match dialog_action_buttons(ui, scheme, &third, &confirm, content_width) {
+                    Some(DialogButton::Third) => Some(false),
+                    Some(DialogButton::Confirm) => Some(true),
+                    None => None,
+                }
             });
         if modal.inner.is_some() || modal.should_close() {
             app.widget_edits.cancel_confirmation();
