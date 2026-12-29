@@ -786,3 +786,170 @@ fn import_entry_paste_field_height_is_160() {
         field.rect.height()
     );
 }
+
+// 折叠头总高 = 内容最小高 48 + 上下 padding 各 8 = 64(ImportSheet.kt:1012-
+// 1021 AccordionHeader contentPadding vertical=8)。用相邻两行标签 y 中心的
+// 间距反推: 行间无 spacing, 两行中心距 = (h1+h2)/2, h1(教务直连整行) 已知
+// 为 ENTRY_ROW_ICON_BOX(40)+ENTRY_ROW_PAD_V(14)*2=68, 可解出折叠头高 h2。
+#[test]
+fn import_entry_paste_header_height_is_64() {
+    use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
+    let scheme = light_scheme();
+    let shapes = probe(900.0, |ui| {
+        let mut state = ImportEntryState::new(EntryContext {
+            adding_courses: false,
+            target_table_id: 1,
+            has_target_table: true,
+        });
+        let mut text = String::new();
+        sleepy_app::render::import::show_import_entry(
+            ui,
+            &scheme,
+            &mut state,
+            &mut text,
+            false,
+            true,
+            sleepy_core::prefs::store::UiStyle::Classic,
+        );
+    });
+    let texts = painted_texts(&shapes);
+    let jw_y = texts
+        .iter()
+        .find(|t| t.0 == "教务直连")
+        .map(|t| t.3.y)
+        .expect("教务直连行已上屏");
+    let paste_y = texts
+        .iter()
+        .find(|t| t.0 == "粘贴课表文本")
+        .map(|t| t.3.y)
+        .expect("折叠头已上屏");
+    const JW_ROW_HEIGHT: f32 = 40.0 + 14.0 * 2.0; // ENTRY_ROW_ICON_BOX + ENTRY_ROW_PAD_V*2
+    let header_height = 2.0 * (paste_y - jw_y) - JW_ROW_HEIGHT;
+    assert!(
+        (header_height - 64.0).abs() < 0.5,
+        "折叠头高应为 64(48 内容 + 上下 padding 各 8): {header_height}"
+    );
+}
+
+// 展开后总高度变大(粘贴框作为展开区内容只在展开时上屏), 且行尾箭头旋转
+// 目标为 180 度(EXPAND_MORE_OUTLINED 绕自身中心旋转, :1009-1029)。箭头是
+// 本帧唯一 tint = onSurfaceVariant 的网格(经典主题下其余行图标均为
+// onPrimaryContainer), 用其不透明顶点相对包围盒几何中心的纵向质心偏移
+// 方向翻转来判定旋转确已到位(而非卡在中途)。
+#[test]
+fn import_entry_paste_header_expands_height_and_rotates_arrow() {
+    use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
+    let scheme = light_scheme();
+    fn chevron_centroid_offset(
+        shapes: &[Shape],
+        scheme: &sleepy_app::theme::palette::WakeUpColorScheme,
+    ) -> f32 {
+        let mut bounds = egui::Rect::NOTHING;
+        let mut sum_y = 0.0_f32;
+        let mut count = 0.0_f32;
+        for s in shapes {
+            if let Shape::Mesh(m) = s {
+                if m.vertices
+                    .iter()
+                    .any(|v| v.color == scheme.on_surface_variant)
+                {
+                    for v in &m.vertices {
+                        if v.color.a() > 0 {
+                            bounds.extend_with(v.pos);
+                            sum_y += v.pos.y;
+                            count += 1.0;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(count > 0.0, "应找到箭头网格");
+        (sum_y / count) - bounds.center().y
+    }
+    let run = |expanded: bool| {
+        probe(900.0, |ui| {
+            let mut state = ImportEntryState::new(EntryContext {
+                adding_courses: false,
+                target_table_id: 1,
+                has_target_table: true,
+            });
+            if expanded {
+                state.toggle_paste();
+            }
+            let mut text = String::new();
+            sleepy_app::render::import::show_import_entry(
+                ui,
+                &scheme,
+                &mut state,
+                &mut text,
+                false,
+                true,
+                sleepy_core::prefs::store::UiStyle::Classic,
+            );
+        })
+    };
+    let collapsed = run(false);
+    let expanded = run(true);
+    // 粘贴框只在展开时上屏, 证明展开确实追加了内容/高度。
+    let has_paste_field = |shapes: &[Shape]| {
+        painted_rects(shapes)
+            .iter()
+            .any(|r| r.fill == scheme.surface_container_highest)
+    };
+    assert!(!has_paste_field(&collapsed), "收起时不应画粘贴框");
+    assert!(has_paste_field(&expanded), "展开时应画粘贴框");
+    let collapsed_offset = chevron_centroid_offset(&collapsed, &scheme);
+    let expanded_offset = chevron_centroid_offset(&expanded, &scheme);
+    assert!(
+        collapsed_offset.abs() > 0.3 && expanded_offset.abs() > 0.3,
+        "箭头质心偏移应明显偏离包围盒中心(非对称 glyph): 收起={collapsed_offset} 展开={expanded_offset}"
+    );
+    assert!(
+        collapsed_offset * expanded_offset < 0.0,
+        "展开后箭头应旋转到 180 度(质心偏移方向应与收起时相反): 收起={collapsed_offset} 展开={expanded_offset}"
+    );
+}
+
+// 解析/预览按钮禁用态底色与启用态不同(primary 乘 0.12, 同
+// jw_update_confirm.rs::DISABLED_CONTAINER_ALPHA 口径); 文字仍 onPrimary。
+#[test]
+fn import_entry_paste_button_disabled_container_differs_from_enabled() {
+    use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
+    let scheme = light_scheme();
+    let run = |input: &str| {
+        probe(900.0, |ui| {
+            let mut state = ImportEntryState::new(EntryContext {
+                adding_courses: false,
+                target_table_id: 1,
+                has_target_table: true,
+            });
+            state.toggle_paste();
+            let mut text = input.to_owned();
+            sleepy_app::render::import::show_import_entry(
+                ui,
+                &scheme,
+                &mut state,
+                &mut text,
+                false,
+                true,
+                sleepy_core::prefs::store::UiStyle::Classic,
+            );
+        })
+    };
+    let button_fill = |shapes: &[Shape]| {
+        painted_rects(shapes)
+            .iter()
+            .find(|r| (r.rect.height() - 48.0).abs() < 0.5 && r.corner_radius != CornerRadius::ZERO)
+            .map(|r| r.fill)
+            .expect("解析/预览按钮已上屏")
+    };
+    let enabled_fill = button_fill(&run("周一 1-2 高等数学"));
+    let disabled_fill = button_fill(&run(""));
+    assert_eq!(enabled_fill, scheme.primary, "启用态底色应为 primary");
+    assert_ne!(disabled_fill, scheme.primary, "禁用态底色应与启用态不同");
+    assert_eq!(
+        disabled_fill,
+        scheme.primary.gamma_multiply(0.12),
+        "禁用态底色应为 primary 乘 0.12"
+    );
+}

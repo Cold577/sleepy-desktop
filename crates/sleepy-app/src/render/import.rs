@@ -390,6 +390,12 @@ const ENTRY_CHEVRON_SIZE: f32 = 24.0;
 const ACCORDION_PAD_H: f32 = 4.0;
 const ACCORDION_PAD_V: f32 = 8.0;
 const ACCORDION_MIN_HEIGHT: f32 = 48.0;
+/// 折叠头整体高度 = 内容最小高 48 + 上下内边距各 8(contentPadding v8,
+/// :1018 PaddingValues(horizontal = 4.dp, vertical = 8.dp))。
+const ACCORDION_HEADER_HEIGHT: f32 = ACCORDION_MIN_HEIGHT + ACCORDION_PAD_V * 2.0;
+/// 折叠头行尾展开箭头所在的 48 见方占位(安卓 IconButton 默认触摸域), 箭头
+/// 图标本身仍 24(ENTRY_CHEVRON_SIZE)。
+const ACCORDION_TRAILING_BUTTON: f32 = 48.0;
 /// 展开区(:429-431): padding start 56/top 4/bottom 8/end 4, spacedBy 8。
 const EXPAND_PAD_LEFT: i8 = 56;
 const EXPAND_PAD_RIGHT: i8 = 4;
@@ -402,6 +408,9 @@ const PASTE_FIELD_PAD_H: f32 = 16.0;
 const PASTE_FIELD_PAD_V: f32 = 8.0;
 /// 解析/预览按钮(:452-472): 整宽、regularHeight 48、shape large。
 const PASTE_BUTTON_HEIGHT: f32 = 48.0;
+/// 禁用态底色乘数(同 jw_update_confirm.rs::DISABLED_CONTAINER_ALPHA 口径);
+/// 文字色不随禁用态改变(安卓源码显式写死 onPrimary, :465)。
+const PASTE_BUTTON_DISABLED_ALPHA: f32 = 0.12;
 /// 玻璃整组卡(:388-396): surfaceContainer 底、圆角 26、padding h12/v4。
 const GLASS_GROUP_CORNER: f32 = 26.0;
 const GLASS_GROUP_PAD_H: i8 = 12;
@@ -411,7 +420,8 @@ const PAGE_PAD_H: i8 = 20;
 const PAGE_PAD_V: i8 = 8;
 
 /// 入口行图标(:1013/1023/1032/1041/1050/1059): 经典 Outlined / 玻璃 Rounded;
-/// PasteText 走自绘单一矢量 IC_DESCRIPTION(基线无 Outlined/Rounded 双实体)。
+/// PasteText 行同款双实体(:1004 Icons.Rounded.Description / Icons.Outlined.
+/// Description, 原用自绘单一矢量 IC_DESCRIPTION 有误, 已改走图标库双实体)。
 fn entry_row_icon(kind: EntryKind, glass: bool) -> &'static Icon {
     use crate::render::icons::*;
     match kind {
@@ -429,7 +439,13 @@ fn entry_row_icon(kind: EntryKind, glass: bool) -> &'static Icon {
                 &QR_CODE_2_OUTLINED
             }
         }
-        EntryKind::PasteText => &IC_DESCRIPTION,
+        EntryKind::PasteText => {
+            if glass {
+                &DESCRIPTION_ROUNDED
+            } else {
+                &DESCRIPTION_OUTLINED
+            }
+        }
         EntryKind::AiPrompt => {
             if glass {
                 &AUTO_AWESOME_ROUNDED
@@ -571,8 +587,9 @@ fn paint_entry_row(
     enabled && response.clicked()
 }
 
-/// PasteText 折叠头(AccordionHeader 分支, :1009-1029): 最小高 48, padding
-/// h4/v8, 行尾展开箭头 24, 展开时旋转 180 度(带动画, 两主题通用)。
+/// PasteText 折叠头(AccordionHeader 分支, :1009-1029): 内容最小高 48 + 上下
+/// padding 各 8 = 总高 64; 行尾 48 见方占位内居中展开箭头 24(EXPAND_MORE_
+/// OUTLINED, 两主题通用), 展开时旋转 180 度(带动画)。
 fn paint_paste_header(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -588,7 +605,8 @@ fn paint_paste_header(
     } else {
         egui::Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, ACCORDION_MIN_HEIGHT), sense);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, ACCORDION_HEADER_HEIGHT), sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let icon_center = egui::pos2(
         rect.left() + ACCORDION_PAD_H + ENTRY_ROW_ICON_BOX / 2.0,
@@ -605,21 +623,16 @@ fn paint_paste_header(
     );
     let t = ui.ctx().animate_bool_responsive(response.id, expanded);
     let angle = t * std::f32::consts::PI;
-    let chevron_icon = if glass {
-        &crate::render::icons::CHEVRON_RIGHT_ROUNDED
-    } else {
-        &crate::render::icons::CHEVRON_RIGHT_OUTLINED
-    };
     let chevron_rect = egui::Rect::from_center_size(
         egui::pos2(
-            rect.right() - ACCORDION_PAD_H - ENTRY_CHEVRON_SIZE / 2.0,
+            rect.right() - ACCORDION_PAD_H - ACCORDION_TRAILING_BUTTON / 2.0,
             rect.center().y,
         ),
         egui::vec2(ENTRY_CHEVRON_SIZE, ENTRY_CHEVRON_SIZE),
     );
     paint_rotated_icon(
         ui.painter(),
-        chevron_icon,
+        &crate::render::icons::EXPAND_MORE_OUTLINED,
         chevron_rect,
         scheme.on_surface_variant,
         angle,
@@ -661,6 +674,11 @@ fn paint_paste_field(
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let field_id = ui.make_persistent_id("import_paste_field");
+                // hint_text 的颜色由 egui 主题 weak_text_color 单点供给
+                // (TextEdit builder 强制覆盖, 不接受每次调用自带颜色), 这里
+                // 局部改写该 ui 的 weak_text_color 为 onSurfaceVariant, 作用域
+                // 只到本次闭包结束, 不影响页面其余部分。
+                ui.visuals_mut().weak_text_color = Some(scheme.on_surface_variant);
                 let text_edit = egui::TextEdit::multiline(value)
                     .id(field_id)
                     .frame(egui::Frame::NONE)
@@ -691,8 +709,13 @@ fn paint_paste_button(
     };
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, PASTE_BUTTON_HEIGHT), sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let container = if enabled {
+        scheme.primary
+    } else {
+        scheme.primary.gamma_multiply(PASTE_BUTTON_DISABLED_ALPHA)
+    };
     ui.painter()
-        .rect_filled(rect, corner_radius(ShapeToken::Large), scheme.primary);
+        .rect_filled(rect, corner_radius(ShapeToken::Large), container);
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -746,6 +769,10 @@ fn paint_entry_rows(
     glass: bool,
 ) -> Option<EntryPaintAction> {
     let mut action = None;
+    // 安卓各入口行之间无间距(ImportMethodRow 逐行紧贴, :384-520 无 spacedBy
+    // 包裹); 展开区内部 8 的间距走 paint_paste_expansion 自己的 ui 作用域,
+    // 不受这里影响。
+    ui.spacing_mut().item_spacing.y = 0.0;
     for row in state.rows() {
         let icon = entry_row_icon(row.kind, glass);
         match row.kind {
@@ -791,7 +818,7 @@ fn paint_entry_rows(
                     styled_label(
                         ui,
                         &crate::render::strings::resolve_string("manage_no_table_hint"),
-                        TypeToken::BodySmall,
+                        TypeToken::BodyLarge,
                         scheme.on_surface_variant,
                     );
                 }
