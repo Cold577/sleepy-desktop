@@ -11178,10 +11178,22 @@ mod host_tables_wiring {
     /// 与 host_share_wiring::share_sheet_outer_rect 同口径。
     fn period_share_sheet_outer_rect(out: &egui::FullOutput) -> egui::Rect {
         let scheme = sleepy_app::theme::palette::light_scheme();
-        host_topbar_icon_wiring::topbar_shapes(out)
+        let shapes = host_topbar_icon_wiring::topbar_shapes(out);
+        let text_center = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(t) if t.galley.job.text == "Sleepy 原生格式" => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .expect("找不到「Sleepy 原生格式」文字");
+        shapes
             .iter()
             .filter_map(|shape| match shape {
-                egui::Shape::Rect(r) if r.fill == scheme.surface_container_low => {
+                egui::Shape::Rect(r)
+                    if r.fill == scheme.surface_container_low && r.rect.contains(text_center) =>
+                {
                     Some((r.rect.area(), r.rect))
                 }
                 _ => None,
@@ -11206,6 +11218,10 @@ mod host_tables_wiring {
         app.period_edit_request_share();
         let c = egui::Context::default();
         install_fonts(&c);
+        // Modal 的 Area 默认带淡入, 动画期间填色乘了透明度不等于
+        // surface_container_low, 按颜色找外框会落空; 关掉动画, 与
+        // sheet_shell.rs 自身测试(ctx.all_styles_mut 同款调用)同口径。
+        c.all_styles_mut(|style| style.animation_time = 0.0);
         // 点击前先空画三帧, 等外壳(egui::Modal)落形。
         paint_period_edit(&c, &mut app);
         paint_period_edit(&c, &mut app);
@@ -11236,6 +11252,7 @@ mod host_tables_wiring {
         app.period_edit_request_share();
         let c = egui::Context::default();
         install_fonts(&c);
+        c.all_styles_mut(|style| style.animation_time = 0.0);
         paint_period_edit(&c, &mut app);
         paint_period_edit(&c, &mut app);
         let warm = paint_period_edit(&c, &mut app);
@@ -11250,6 +11267,7 @@ mod host_tables_wiring {
             })
             .expect("找不到「Sleepy 原生格式」文字");
         let blank = egui::pos2(outer.max.x - 4.0, text_pos.y);
+        assert!(outer.contains(blank), "点击目标应落在分享面板外框内");
         click_at_period_edit(&c, &mut app, blank);
         assert!(
             app.period_edit.as_ref().unwrap().share_pending.is_some(),
@@ -12835,10 +12853,22 @@ mod host_share_wiring {
     /// 与 sheet_shell.rs 测试同口径。
     fn share_sheet_outer_rect(out: &egui::FullOutput) -> egui::Rect {
         let scheme = sleepy_app::theme::palette::light_scheme();
-        host_topbar_icon_wiring::topbar_shapes(out)
+        let shapes = host_topbar_icon_wiring::topbar_shapes(out);
+        let text_center = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(t) if t.galley.job.text == "Sleepy 原生格式" => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .expect("找不到「Sleepy 原生格式」文字");
+        shapes
             .iter()
             .filter_map(|shape| match shape {
-                egui::Shape::Rect(r) if r.fill == scheme.surface_container_low => {
+                egui::Shape::Rect(r)
+                    if r.fill == scheme.surface_container_low && r.rect.contains(text_center) =>
+                {
                     Some((r.rect.area(), r.rect))
                 }
                 _ => None,
@@ -12854,6 +12884,7 @@ mod host_share_wiring {
         app.show_share_sheet = true;
         let c = egui::Context::default();
         install_fonts(&c);
+        c.all_styles_mut(|style| style.animation_time = 0.0);
         // 外壳换 Modal 后多一层落形延迟, 取坐标前多空画两帧。
         paint_schedule(&c, &mut app);
         let warm = paint_schedule(&c, &mut app);
@@ -12870,6 +12901,7 @@ mod host_share_wiring {
             })
             .expect("找不到「Sleepy 原生格式」文字");
         let blank = egui::pos2(outer.max.x - 4.0, text_pos.y);
+        assert!(outer.contains(blank), "点击目标应落在分享面板外框内");
         click_at(&c, &mut app, blank);
         assert!(
             app.last_share_payload.is_some(),
@@ -12887,6 +12919,7 @@ mod host_share_wiring {
         app.show_share_sheet = true;
         let c = egui::Context::default();
         install_fonts(&c);
+        c.all_styles_mut(|style| style.animation_time = 0.0);
         paint_schedule(&c, &mut app);
         let warm = paint_schedule(&c, &mut app);
         let outer = share_sheet_outer_rect(&warm);
@@ -12900,6 +12933,7 @@ mod host_share_wiring {
         let mut app = share_app();
         let original_language = app.repo.prefs().get_language();
         app.repo.prefs_mut().set_language("en");
+        sleepy_app::render::strings::set_ui_locale("en");
         app.show_share_sheet = true;
         let c = egui::Context::default();
         install_fonts(&c);
@@ -12913,6 +12947,7 @@ mod host_share_wiring {
             })
             .collect();
         app.repo.prefs_mut().set_language(&original_language);
+        sleepy_app::render::strings::set_ui_locale("zh-CN");
         assert!(
             texts.iter().any(|t| t == "Share Schedule"),
             "英文下标题应为 Share Schedule, 实际 {texts:?}"
