@@ -1954,33 +1954,47 @@ mod tests {
     #[test]
     fn url_direct_row_title_truncates_instead_of_overflowing_row() {
         const ROW_PAD_H: f32 = 4.0;
+        const ICON_BOX: f32 = 36.0;
+        const ICON_GAP: f32 = 12.0;
         let s = scheme();
-        let style = SettingsStyle::resolve(false, false);
-        let schools = five_section_schools();
-        let ctx = egui::Context::default();
-        let mut state = SchoolSelectState::new();
         // 很长的网址: 行很窄时标题("直接用此 URL 登录")本身也要跟着截断,
-        // 不能像 layout_no_wrap 那样直接画出行内容区右边。
-        state.query =
-            "https://totally-unknown-xyz-with-a-very-long-hostname-for-this-test.example.org/path"
-                .to_string();
+        // 不能像 layout_no_wrap 那样直接画出行内容区右边。只画
+        // show_classic_url_direct_row 这一行, 不经过整页选校页, 避免
+        // 页内更宽的控件把窗口撑宽、使这一行拿到的可用宽度失真。
+        let url =
+            "https://totally-unknown-xyz-with-a-very-long-hostname-for-this-test.example.org/path";
+        let ctx = egui::Context::default();
 
         let total_width = 120.0;
         for _ in 0..2 {
             run_frame(&ctx, total_width, 600.0, vec![], |ui| {
-                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+                show_classic_url_direct_row(ui, &s, url, None, None);
             });
         }
         let title = resolve_string("url_direct_login");
+        let mut max_rect = Rect::NOTHING;
         let output = run_frame_capture(&ctx, total_width, 600.0, vec![], |ui| {
-            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            max_rect = ui.max_rect();
+            show_classic_url_direct_row(ui, &s, url, None, None);
         });
+        let content_right = max_rect.right() - ROW_PAD_H;
+        let title_left = max_rect.left() + ROW_PAD_H + ICON_BOX + ICON_GAP;
         let title_rect = find_text_rect(&output.shapes, &title).expect("应能找到网址直连标题");
-        let content_right = total_width - ROW_PAD_H;
         assert!(
             title_rect.right() <= content_right + 0.5,
             "标题文字右边({})不应超出行内容区右边({content_right})",
             title_rect.right()
+        );
+        assert!(
+            (title_rect.left() - title_left).abs() <= 1.0,
+            "标题文字左边({})应等于行内容区左边加图标宽加间距({title_left})",
+            title_rect.left()
+        );
+        let url_rect = find_text_rect(&output.shapes, url).expect("应能找到网址直连行的网址文字");
+        assert!(
+            url_rect.right() <= content_right + 0.5,
+            "网址文字右边({})不应超出行内容区右边({content_right})",
+            url_rect.right()
         );
     }
 
