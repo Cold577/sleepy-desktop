@@ -2566,11 +2566,12 @@ fn preview_metric_cards_each_sized_to_own_content_top_aligned() {
     // 没有既存课程, conflict_count 恒为 0; 把 incoming 课程数灌到六位数,
     // 让 incoming 卡的数值文字在窄卡宽下必须换行, 另外两张卡数值仍是 "0"。
     let one = preview.parse_result.courses[0].clone();
-    preview.parse_result.courses = std::iter::repeat(one).take(100_000).collect();
+    preview.parse_result.courses = std::iter::repeat_n(one, 100_000).collect();
     let mut state = PreviewDialogState::new(1);
 
     let ctx = Context::default();
     install_fonts(&ctx);
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
     let input = || RawInput {
         screen_rect: Some(Rect::from_min_size(
             egui::pos2(0.0, 0.0),
