@@ -299,6 +299,7 @@ fn port_suffix_follows_java_net_uri_rules() {
     for url in [
         "https://jw.example.edu.cn/",
         "https://jw.example.edu.cn:443/",
+        "https://jw.example.edu.cn:/",
     ] {
         let selected = select(url, &catalog);
         assert_eq!(selected, vec![target.clone()], "{url} 应映射到目录条目");
