@@ -687,7 +687,7 @@ pub fn duration_display_label(
 /// remember(value)(:588)/displayRows+pendingManualInsertion 存储旗标
 /// (TimeSlotEditor.kt:365, LaunchedEffect(rows) :386 同步) 全部在此持有。
 /// 进入编辑页重建(open_edit_table), 基线 remember 组合生命周期对位。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TimeSlotEditorUiState {
     pub mode: TimeSlotEditorMode,
     pub rejected_change: Option<sleepy_jw::pipeline::smart_config::SmartPeriodValidationError>,

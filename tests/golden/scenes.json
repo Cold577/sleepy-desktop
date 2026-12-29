@@ -448,6 +448,26 @@
       "note": "G13H/B06 接线审计: all_tables/course_list/period_tables/schedule_display 原列此组但属 Manage 页签绘制单点(render::manage), 非 Mine>Settings 子页, 移出此组范围; holiday 子页只有 route_seam::holiday_page::paint(&SleepyApp,...) 这一绘制入口, 需要完整 App 状态, 本批金像 harness 不构造 App (bin-only), 未接入, 留作后续修复批。本组 routes 现仅保留 show_general_page/show_appearance_sections/show_reminder_page/show_widget_page/show_about_page/show_backup_page 六个已有的独立绘制入口(crates/sleepy-app/src/render/settings.rs), 画布复用单栏壳尺寸(layouts 字段对此组不再适用, 由 targets.rs settings 分支固定取 single_pane 尺寸)。"
     },
     {
+      "id": "period_page",
+      "batch": "C09g",
+      "enabled": true,
+      "kind": "period_page",
+      "themes": [
+        "classic_light",
+        "glass_dark",
+        "custom_light"
+      ],
+      "routes": [
+        "period_tables_list",
+        "period_edit",
+        "period_edit_save_preview",
+        "period_edit_delete_confirm",
+        "period_edit_name_dialog",
+        "period_edit_share_sheet"
+      ],
+      "note": "作息表页六个场景: 列表整页(两张作息表, 其中一张正在使用/已绑定课表)、编辑整页(12 节, 含上午/下午/晚上)、保存预览弹窗、删除确认弹窗、复制命名弹窗、分享面板。全部复用已有的独立绘制入口(render::manage::show_period_tables / render::period_edit::{draw_period_edit_page,draw_period_preview_dialog,draw_period_delete_dialog,draw_period_copy_dialog,draw_period_share_sheet}), 画布复用单栏壳尺寸。固定种子夹具在 targets.rs 的 paint_period_page_frame 构造, 不取当前时间。"
+    },
+    {
       "id": "settings_editors",
       "batch": "P1",
       "enabled": false,

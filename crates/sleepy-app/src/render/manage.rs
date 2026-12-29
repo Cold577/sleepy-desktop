@@ -627,6 +627,66 @@ pub enum PeriodsPageAction {
     CreateNew,
 }
 
+/// 标题 Medium 字重(PeriodTablesScreen.kt:158 itemStyle.copy(fontWeight=Medium)):
+/// 字号/行高/字距沿用 token 档位, 仅字族换成 Medium(与 `styled_label` 同类手法,
+/// 本文件已有先例见 `theme::fonts::medium_family` 的其余调用点)。
+fn styled_label_medium(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32) {
+    let mut format = text_format(token);
+    format.font_id.family = crate::theme::fonts::medium_family();
+    format.color = color;
+    let job = egui::text::LayoutJob::single_section(text.to_string(), format);
+    ui.add(egui::Label::new(job));
+}
+
+/// 整宽图标+文案按钮(SleepyGlassActionButton 默认内容 Row: Icon + Spacer(8dp) +
+/// Text, Button 默认把内容水平/垂直居中)。本文件/`period_edit.rs` 各自一份
+/// (与 `styled_label` 同款仓库既有约定, 不跨文件共享)。
+fn icon_label_button(
+    ui: &mut egui::Ui,
+    icon: &crate::render::icons::Icon,
+    icon_size: f32,
+    label: &str,
+    fill: Color32,
+    content_color: Color32,
+    corner: f32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), REGULAR_BUTTON_HEIGHT_DP),
+        egui::Sense::click(),
+    );
+    ui.painter().rect_filled(
+        rect,
+        egui::CornerRadius::same(corner as u8),
+        if response.hovered() {
+            fill.gamma_multiply(0.92)
+        } else {
+            fill
+        },
+    );
+    let mut format = text_format(TypeToken::LabelLarge);
+    format.color = content_color;
+    let galley = ui
+        .painter()
+        .layout_job(egui::text::LayoutJob::single_section(
+            label.to_owned(),
+            format,
+        ));
+    let gap = 8.0;
+    let total_w = icon_size + gap + galley.size().x;
+    let start_x = rect.center().x - total_w * 0.5;
+    let icon_rect = egui::Rect::from_min_size(
+        egui::pos2(start_x, rect.center().y - icon_size * 0.5),
+        egui::vec2(icon_size, icon_size),
+    );
+    crate::render::icons::paint_icon(ui.painter(), icon, icon_rect, content_color);
+    let text_pos = egui::pos2(
+        start_x + icon_size + gap,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(text_pos, galley, content_color);
+    response
+}
+
 /// 作息表页(PeriodTablesScreen.kt:130-190)。
 pub fn show_period_tables(
     ui: &mut egui::Ui,
@@ -646,14 +706,16 @@ pub fn show_period_tables(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = LIST_GAP_DP;
             for period in periods {
-                egui::Frame::new()
+                let mut row_action: Option<PeriodsPageAction> = None;
+                let frame_resp = egui::Frame::new()
                     .fill(scheme.surface_container)
                     .corner_radius(period_row_corner(style))
                     .inner_margin(egui::Margin::same(LIST_INSET_DP as i8))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                styled_label(
+                                // :158 itemStyle.copy(fontWeight=Medium)。
+                                styled_label_medium(
                                     ui,
                                     &period.name,
                                     TypeToken::BodyMedium,
@@ -708,24 +770,53 @@ pub fn show_period_tables(
                                             );
                                             response
                                         };
+                                    // 复制按钮先消费点击(行点击在本块之后才注册),
+                                    // 命中复制/编辑按钮时各自落自己的动作, 不再落行点击
+                                    // ("行内复制按钮不能同时触发编辑")。
                                     if icon_button(ui, edit_icon).clicked() {
-                                        action = Some(PeriodsPageAction::Edit(period.id));
+                                        row_action = Some(PeriodsPageAction::Edit(period.id));
                                     }
                                     if icon_button(ui, copy_icon).clicked() {
-                                        action = Some(PeriodsPageAction::Copy(period.id));
+                                        row_action = Some(PeriodsPageAction::Copy(period.id));
                                     }
                                 },
                             );
                         });
                     });
+                if row_action.is_none() {
+                    // 液态玻璃主题整行可点进入编辑(PeriodTablesScreen.kt:154 `Row`
+                    // 本身无 `clickable`, 但本页既有的"整行进入编辑"口径与
+                    // `AllTablesScreen` 的 `paint_table_row` 同款 — 行级 interact
+                    // 最后注册, 按钮已消费的点击不会走到这里。
+                    let row = ui.interact(
+                        frame_resp.response.rect,
+                        ui.scope_id().with(("period_row", period.id)),
+                        egui::Sense::click(),
+                    );
+                    if row.clicked() {
+                        row_action = Some(PeriodsPageAction::Edit(period.id));
+                    }
+                }
+                if action.is_none() {
+                    action = row_action;
+                }
             }
-            if ui
-                .add(
-                    egui::Button::new("新建作息表")
-                        .fill(scheme.surface_container)
-                        .min_size(egui::vec2(ui.available_width(), REGULAR_BUTTON_HEIGHT_DP)),
-                )
-                .clicked()
+            let glass = style == UiStyle::LiquidGlass;
+            let add_icon = if glass {
+                &crate::render::icons::ADD_ROUNDED
+            } else {
+                &crate::render::icons::ADD_OUTLINED
+            };
+            if icon_label_button(
+                ui,
+                add_icon,
+                18.0,
+                &s("period_table_new"),
+                scheme.primary,
+                scheme.on_primary,
+                corner_radius(ShapeToken::Large),
+            )
+            .clicked()
             {
                 action = Some(PeriodsPageAction::CreateNew);
             }
