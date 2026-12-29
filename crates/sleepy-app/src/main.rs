@@ -14075,6 +14075,12 @@ mod widget_edit_scroll_confirm_dialog {
     fn ctx() -> egui::Context {
         let c = egui::Context::default();
         install_fonts(&c);
+        // egui::Modal 的外壳 Area 默认 fade_in(true), 新出现时按
+        // Style::animation_time 把内容整体 multiply_opacity(新打开那几帧
+        // 透明度小于 1), 确认弹窗底色矩形因此与 surface_container_high
+        // 不再逐字节相等, dialog_backdrop_rects 过滤不到。测试里关掉动画,
+        // 让弹窗一出现就是满不透明度。
+        c.all_styles_mut(|s| s.animation_time = 0.0);
         c
     }
 
