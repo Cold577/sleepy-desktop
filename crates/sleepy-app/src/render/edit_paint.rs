@@ -1990,7 +1990,10 @@ fn int_range_slider(
     // 左侧选起点、右侧选终点。起点不能越过终点、终点不能越过起点(各自夹住,
     // 不换手不推另一只)。两种主题相同判据, 只是落档几何换成上面的 `nearest`。
     if resp.drag_started() || (resp.clicked() && !resp.dragged()) {
-        if let Some(p) = resp.interact_pointer_pos() {
+        if let Some(p) = ui
+            .input(|i| i.pointer.press_origin())
+            .or_else(|| resp.interact_pointer_pos())
+        {
             let mid = (start_x + end_x) / 2.0;
             let pick_start = if (start_x - end_x).abs() < 0.01 {
                 p.x <= mid
