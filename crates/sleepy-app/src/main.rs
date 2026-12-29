@@ -3750,6 +3750,9 @@ impl eframe::App for ShellApp {
                 self.quick_add_state.dismiss();
             } else if self.detail_sheet.is_some() {
                 self.detail_sheet = None;
+            } else if self.dismiss_format_help_dialog_on_back() {
+                // u13-draft 续: 格式详情弹窗 onDismissRequest(:1385) 先于
+                // 教务错误弹窗与子页返回(两弹窗互斥, 格式详情只在入口页画)。
             } else if self.dismiss_jw_error_dialog_on_back() {
                 // P2-4 (a): 错误弹窗 onDismissRequest(:1490) 先于子页返回。
             } else if !self.handle_subpage_esc() {
@@ -4998,6 +5001,42 @@ impl ShellApp {
         if let Some(state) = self.import_state.as_mut() {
             state.clear_error();
         }
+        true
+    }
+
+    /// u13-draft 续: 格式详情弹窗绘制 + 动作消费(ShellApp.import_format_detail
+    /// 有值时画, Close = 清槽, 不影响导入页/子页栈)。
+    fn paint_format_help_dialog(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+        let Some(format) = self.import_format_detail else {
+            return;
+        };
+        let locale = self.repo.prefs().get_language();
+        let ui_style = self.repo.prefs().get_ui_style();
+        let glass = ui_style == sleepy_core::prefs::store::UiStyle::LiquidGlass;
+        let action = sleepy_app::render::import::show_format_help_dialog(
+            ui.ctx(),
+            scheme,
+            format,
+            glass,
+            &locale,
+        );
+        if action.is_some() {
+            self.import_format_detail = None;
+        }
+    }
+
+    /// 格式详情弹窗返回键在场判定: 导入入口子页在顶 + 弹窗槽非空。
+    fn format_help_dialog_visible(&self) -> bool {
+        self.subpages.last() == Some(&Subpage::ImportEntry) && self.import_format_detail.is_some()
+    }
+
+    /// FormatDetailDialog 返回键(:1385 onDismissRequest): 弹窗在场时 Esc
+    /// 只清槽关弹窗, 不下穿到子页返回链; 返回 false 交由后续分支处理。
+    fn dismiss_format_help_dialog_on_back(&mut self) -> bool {
+        if !self.format_help_dialog_visible() {
+            return false;
+        }
+        self.import_format_detail = None;
         true
     }
 

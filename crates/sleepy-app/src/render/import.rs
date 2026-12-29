@@ -1136,6 +1136,315 @@ pub fn show_import_entry(
     action
 }
 
+/// AI 转换提示词取值单点(import_entry AiPrompt 行复制与本弹窗复制按钮共用,
+/// 文案只在 ai_prompt_text 存一份, 不另造第二个取值点)。
+pub fn ai_prompt_text(locale: &str) -> String {
+    crate::render::strings::resolve_string_locale("ai_prompt_text", locale)
+}
+
+/// strings.xml 里格式示例块存字面 `\n`/`\t`(ICS DESCRIPTION 转义惯例同款,
+/// 非真换行/制表符), 画之前统一还原——对位用户定令步骤 2。
+fn unescape_example(text: &str) -> String {
+    text.replace("\\n", "\n").replace("\\t", "\t")
+}
+
+/// 等宽字号字体(示例块/AI Prompt 文本, labelSmall/bodySmall 字号走等宽族,
+/// 字色由调用方传入)。
+fn monospace_format(size: f32, color: Color32) -> egui::TextFormat {
+    let mut format = text_format(TypeToken::BodySmall);
+    format.font_id = egui::FontId::monospace(size);
+    format.color = color;
+    format
+}
+
+/// 格式详情弹窗帧动作(FormatDetailDialog, ImportSheet.kt:1195-1385)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatHelpDialogAction {
+    /// 点遮罩/Esc/「知道了」关闭(:1385 onDismissRequest), 只关弹窗不影响
+    /// 导入页在场(由调用方 Esc 返回链保证, 本函数只画与回传)。
+    Close,
+}
+
+const FORMAT_HELP_BODY_MAX_HEIGHT: f32 = 440.0;
+const FORMAT_HELP_ITEM_GAP: f32 = 12.0;
+const FORMAT_HELP_BULLET_GAP: f32 = 8.0;
+const FORMAT_HELP_EXAMPLE_PAD: f32 = 12.0;
+const FORMAT_HELP_SCRIM_ALPHA: f32 = 0.32;
+const FORMAT_HELP_CLOSE_BUTTON_H: f32 = 40.0;
+/// 经典圆角 medium(12dp)与玻璃折算值相同, 两支走同一字面量。
+const FORMAT_HELP_EXAMPLE_CORNER_DP: f32 = 12.0;
+/// PLAIN 专属 AI 提示词块(primaryContainer 底, 圆角 large: 经典 16/玻璃 26)。
+const AI_BLOCK_PAD: f32 = 14.0;
+const AI_BLOCK_GAP: f32 = 10.0;
+const AI_BLOCK_CORNER_CLASSIC_DP: f32 = 16.0;
+const AI_BLOCK_CORNER_GLASS_DP: f32 = 26.0;
+const AI_TEXT_PAD: f32 = 10.0;
+const AI_COPY_BUTTON_H: f32 = 48.0;
+const AI_COPY_ICON_SIZE: f32 = 16.0;
+const AI_COPY_ICON_GAP: f32 = 6.0;
+
+/// 格式详情弹窗(ImportSheet.kt:1195-1385 FormatDetailDialog): 标题(格式名,
+/// titleLarge onSurface) → 正文滚动区(最高 440, 子项间距 12: 适用场景
+/// format_*_when bodyMedium onSurfaceVariant → 「识别要求」小标题 → 逐条
+/// 要求(resolve_array format_*_spec, 圆点 primary 右距 8, bodySmall) →
+/// 「示例」小标题 → 等宽示例块) → PLAIN 专属 AI Prompt 块(:1213-1231 仅
+/// PLAIN 分支) → 右下「知道了」文字按钮。背景遮罩 + 点遮罩/Esc 关闭对位
+/// 桌面既有 Area+Frame 折算先例(show_jw_update_confirm clicked_elsewhere);
+/// Esc 本函数不读键盘, 由调用方 Esc 链在弹窗在场时拦截并调用本函数同款
+/// 关闭动作, 不下穿到导入页返回链(与 dismiss_jw_error_dialog_on_back 同口径)。
+pub fn show_format_help_dialog(
+    ctx: &egui::Context,
+    scheme: &WakeUpColorScheme,
+    format: crate::screens::import::format_card::ImportFormat,
+    glass: bool,
+    locale: &str,
+) -> Option<FormatHelpDialogAction> {
+    use crate::render::strings::resolve_string_locale;
+    use crate::render::strings_arrays::resolve_array;
+    use crate::screens::import::format_card::ImportFormat;
+
+    // 背景遮罩(M3 AlertDialog scrim, 桌面既有浮起遮罩同款 with_alpha 折算)。
+    ctx.layer_painter(egui::LayerId::new(
+        egui::Order::PanelResizeLine,
+        egui::Id::new("format_help_scrim"),
+    ))
+    .rect_filled(
+        ctx.screen_rect(),
+        0.0,
+        crate::render::theme::with_alpha(scheme.scrim, FORMAT_HELP_SCRIM_ALPHA),
+    );
+
+    let mut action = None;
+    let dialog_width = ctx
+        .viewport_rect()
+        .width()
+        .clamp(DIALOG_MIN_WIDTH_DP, DIALOG_MAX_WIDTH_DP);
+    let content_width = dialog_width - 2.0 * DIALOG_PADDING_DP;
+    let example_corner = if glass {
+        FORMAT_HELP_EXAMPLE_CORNER_DP
+    } else {
+        corner_radius(ShapeToken::Medium)
+    };
+    let ai_block_corner = if glass {
+        AI_BLOCK_CORNER_GLASS_DP
+    } else {
+        AI_BLOCK_CORNER_CLASSIC_DP
+    };
+
+    let area_response = egui::Area::new(egui::Id::unique("format_help_dialog"))
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(scheme.surface_container_high)
+                .corner_radius(corner_radius(ShapeToken::ExtraLarge))
+                .inner_margin(egui::Margin::same(DIALOG_PADDING_DP as i8))
+                .show(ui, |ui| {
+                    ui.set_width(content_width);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let title = resolve_string_locale(format.name_key(), locale);
+                    styled_label(ui, &title, TypeToken::TitleLarge, scheme.on_surface);
+                    ui.add_space(DIALOG_TITLE_BOTTOM_DP);
+                    egui::ScrollArea::vertical()
+                        .id_salt("format_help_body")
+                        .max_height(FORMAT_HELP_BODY_MAX_HEIGHT)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = FORMAT_HELP_ITEM_GAP;
+                            let when_text = resolve_string_locale(format.when_key(), locale);
+                            styled_label(
+                                ui,
+                                &when_text,
+                                TypeToken::BodyMedium,
+                                scheme.on_surface_variant,
+                            );
+                            paint_semibold_label(
+                                ui,
+                                &resolve_string_locale("format_help_spec", locale),
+                                scheme.on_surface,
+                            );
+                            // resolve_array 用短标签("zh"/"en"/"es"/"ja"/"zh-TW"),
+                            // 与 resolve_string_locale 内部 ui_locale_tag 同口径转换,
+                            // 调用方传入的偏好语言("zh-CN" 等)需先折算。
+                            let array_locale = crate::render::strings::ui_locale_tag(locale);
+                            let specs = resolve_array(format.spec_array_key(), array_locale)
+                                .unwrap_or_default();
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = FORMAT_HELP_BULLET_GAP;
+                                for item in &specs {
+                                    paint_help_bullet(ui, item, scheme);
+                                }
+                            });
+                            paint_semibold_label(
+                                ui,
+                                &resolve_string_locale("format_help_example", locale),
+                                scheme.on_surface,
+                            );
+                            let example = unescape_example(&resolve_string_locale(
+                                format.example_key(),
+                                locale,
+                            ));
+                            egui::Frame::new()
+                                .fill(scheme.surface_container)
+                                .corner_radius(example_corner)
+                                .inner_margin(egui::Margin::same(FORMAT_HELP_EXAMPLE_PAD as i8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    let job = egui::text::LayoutJob::single_section(
+                                        example,
+                                        monospace_format(
+                                            text_format(TypeToken::BodySmall).font_id.size,
+                                            scheme.on_surface,
+                                        ),
+                                    );
+                                    ui.add(egui::Label::new(job).wrap());
+                                });
+                            if format == ImportFormat::Plain {
+                                ui.add_space(0.0);
+                                paint_ai_prompt_block(ui, scheme, locale, ai_block_corner);
+                            }
+                        });
+                    ui.add_space(DIALOG_TEXT_BOTTOM_DP);
+                    let close_label = resolve_string_locale("format_help_close", locale);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if paint_text_button(
+                            ui,
+                            &close_label,
+                            scheme.primary,
+                            FORMAT_HELP_CLOSE_BUTTON_H,
+                        ) {
+                            action = Some(FormatHelpDialogAction::Close);
+                        }
+                    });
+                });
+        });
+    if action.is_none() && area_response.response.clicked_elsewhere() {
+        action = Some(FormatHelpDialogAction::Close);
+    }
+    action
+}
+
+/// 小标题(titleSmall 半粗 onSurface): format_help_spec/format_help_example/
+/// ai_prompt_title 共用同一字重折算(medium_family, 对位「半粗」)。
+fn paint_semibold_label(ui: &mut egui::Ui, text: &str, color: Color32) {
+    let mut format = text_format(TypeToken::TitleSmall);
+    format.font_id.family = medium_family();
+    format.color = color;
+    let job = egui::text::LayoutJob::single_section(text.to_string(), format);
+    ui.add(egui::Label::new(job));
+}
+
+/// 逐条要求行: 圆点 primary, 右距 8, 文字 bodySmall 可换行(对位用户定令
+/// 步骤 2 「每条前圆点 primary 右距 8，bodySmall」)。
+fn paint_help_bullet(ui: &mut egui::Ui, text: &str, scheme: &WakeUpColorScheme) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = FORMAT_HELP_BULLET_GAP;
+        let bullet_font = text_format(TypeToken::BodySmall).font_id;
+        ui.label(
+            egui::RichText::new("\u{2022}")
+                .font(bullet_font)
+                .color(scheme.primary),
+        );
+        styled_label(ui, text, TypeToken::BodySmall, scheme.on_surface);
+    });
+}
+
+/// 纯文本格式专属 AI 提示词块(ImportSheet.kt:1213-1231 仅 PLAIN 分支):
+/// primaryContainer 底、圆角 large(经典 16/玻璃 26)、内边距 14、子项间距 10;
+/// 标题/提示 onPrimaryContainer, 示例文本等宽 labelSmall surfaceContainer
+/// 底圆角 medium 内边距 10; 整宽 48 高 primary 复制按钮。
+fn paint_ai_prompt_block(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, locale: &str, corner: f32) {
+    use crate::render::strings::resolve_string_locale;
+    egui::Frame::new()
+        .fill(scheme.primary_container)
+        .corner_radius(corner)
+        .inner_margin(egui::Margin::same(AI_BLOCK_PAD as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = AI_BLOCK_GAP;
+            paint_semibold_label(
+                ui,
+                &resolve_string_locale("ai_prompt_title", locale),
+                scheme.on_primary_container,
+            );
+            styled_label(
+                ui,
+                &resolve_string_locale("ai_prompt_hint", locale),
+                TypeToken::BodySmall,
+                scheme.on_primary_container,
+            );
+            let prompt_text = ai_prompt_text(locale);
+            egui::Frame::new()
+                .fill(scheme.surface_container)
+                .corner_radius(corner_radius(ShapeToken::Medium))
+                .inner_margin(egui::Margin::same(AI_TEXT_PAD as i8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let job = egui::text::LayoutJob::single_section(
+                        prompt_text,
+                        monospace_format(
+                            text_format(TypeToken::LabelSmall).font_id.size,
+                            scheme.on_surface,
+                        ),
+                    );
+                    ui.add(egui::Label::new(job).wrap());
+                });
+            if paint_copy_prompt_button(ui, scheme, &resolve_string_locale("copy_prompt", locale)) {
+                ui.ctx().copy_text(ai_prompt_text(locale));
+            }
+        });
+}
+
+/// 整宽高 48 的 primary 复制按钮: CONTENT_COPY_OUTLINED 16 + 间距 6 +
+/// copy_prompt 文案(labelLarge onPrimary)。
+fn paint_copy_prompt_button(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, label: &str) -> bool {
+    let width = ui.available_width();
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, AI_COPY_BUTTON_H), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    ui.painter()
+        .rect_filled(rect, corner_radius(ShapeToken::Large), scheme.primary);
+    let label_w = measure_text_no_wrap(ui, label, TypeToken::LabelLarge);
+    let group_w = AI_COPY_ICON_SIZE + AI_COPY_ICON_GAP + label_w;
+    let start_x = rect.center().x - group_w / 2.0;
+    crate::render::icons::paint_icon(
+        ui.painter(),
+        &crate::render::icons::CONTENT_COPY_OUTLINED,
+        egui::Rect::from_center_size(
+            egui::pos2(start_x + AI_COPY_ICON_SIZE / 2.0, rect.center().y),
+            egui::vec2(AI_COPY_ICON_SIZE, AI_COPY_ICON_SIZE),
+        ),
+        scheme.on_primary,
+    );
+    ui.painter().text(
+        egui::pos2(
+            start_x + AI_COPY_ICON_SIZE + AI_COPY_ICON_GAP,
+            rect.center().y,
+        ),
+        egui::Align2::LEFT_CENTER,
+        label,
+        text_format(TypeToken::LabelLarge).font_id,
+        scheme.on_primary,
+    );
+    response.clicked()
+}
+
+/// 底部右侧文字按钮(format_help_close): primary 色, 高至少 40, 点击区整宽
+/// 不强制, 只保证命中区达标高度。
+fn paint_text_button(ui: &mut egui::Ui, label: &str, color: Color32, min_height: f32) -> bool {
+    let width = measure_text_no_wrap(ui, label, TypeToken::LabelLarge) + 24.0;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, min_height), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        text_format(TypeToken::LabelLarge).font_id,
+        color,
+    );
+    response.clicked()
+}
+
 /// Activity 级错误弹窗帧动作(JwImportActivity.kt:1476-1557)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JwErrorDialogAction {

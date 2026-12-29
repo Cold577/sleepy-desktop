@@ -120,9 +120,15 @@ pub(crate) fn paint_import_entry(
             sleepy_app::screens::import::entry::EntryKind::AiPrompt,
         ))
     {
-        ui.ctx().copy_text(resolve_string("ai_prompt_text"));
+        let locale = app.repo.prefs().get_language();
+        ui.ctx()
+            .copy_text(sleepy_app::render::import::ai_prompt_text(&locale));
         app.show_import_message(resolve_string("import_ai_copied"));
     }
+    // u13-draft 续: 支持格式卡信息按钮打开的格式详情弹窗(FormatDetailDialog
+    // ImportSheet.kt:1195-1385), 组合序在入口行点选之后、其余导入预览弹窗
+    // 之前(格式详情不依赖解析结果, 可随时在入口页打开/关闭)。
+    app.paint_format_help_dialog(ui, scheme);
     // u11r: 预览三路弹窗 + 勾选界面(基线 :598-764 分支序)。
     app.paint_import_dialogs(ui, scheme);
     // P2-4 (a): Activity 级错误弹窗(JwImportActivity.kt:1476-1557), 组合序

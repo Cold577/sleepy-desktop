@@ -1147,3 +1147,271 @@ fn format_card_narrow_width_text_does_not_overlap_button() {
         }
     }
 }
+
+// u13-draft 续: 格式详情弹窗(FormatDetailDialog, ImportSheet.kt:1195-1385)。
+#[test]
+fn format_help_dialog_requirement_count_matches_spec_array() {
+    use sleepy_app::render::import::show_format_help_dialog;
+    use sleepy_app::render::strings_arrays::resolve_array;
+    use sleepy_app::screens::import::format_card::ImportFormat;
+    let scheme = light_scheme();
+    for format in ImportFormat::ALL {
+        let shapes = probe(900.0, |ui| {
+            show_format_help_dialog(ui.ctx(), &scheme, format, false, "zh-CN");
+        });
+        let bullets = painted_texts(&shapes)
+            .into_iter()
+            .filter(|t| t.0 == "\u{2022}")
+            .count();
+        let want = resolve_array(format.spec_array_key(), "zh")
+            .expect("格式识别要求数组应存在")
+            .len();
+        assert_eq!(
+            bullets,
+            want,
+            "{:?} 行弹窗要求条数应等于 resolve_array 长度",
+            format.dbg_name()
+        );
+        assert!(
+            painted_texts(&shapes)
+                .iter()
+                .any(|t| t.0 == sleepy_app::render::strings::resolve_string(format.name_key())),
+            "{:?} 标题应上屏",
+            format.dbg_name()
+        );
+    }
+}
+
+// 示例块画前应把字面反斜杠 n/t 还原成真换行/制表符, 文案里不应再出现
+// 字面 "\n"/"\t" 两字符序列。
+#[test]
+fn format_help_dialog_example_has_no_literal_escape() {
+    use sleepy_app::render::import::show_format_help_dialog;
+    use sleepy_app::screens::import::format_card::ImportFormat;
+    let scheme = light_scheme();
+    for format in ImportFormat::ALL {
+        let shapes = probe(900.0, |ui| {
+            show_format_help_dialog(ui.ctx(), &scheme, format, false, "zh-CN");
+        });
+        for (text, ..) in painted_texts(&shapes) {
+            assert!(
+                !text.contains("\\n") && !text.contains("\\t"),
+                "{:?} 画面不应出现字面转义: {text:?}",
+                format.dbg_name()
+            );
+        }
+    }
+}
+
+// PLAIN 专属 AI Prompt 块复制按钮: 点击应把 ai_prompt_text 写入剪贴板,
+// 与入口页 AiPrompt 行复制同一个取值函数(ai_prompt_text)。非 PLAIN 格式
+// 不应画出复制按钮(copy_prompt 文案)。
+#[test]
+fn format_help_dialog_copy_button_only_on_plain() {
+    use sleepy_app::render::import::{ai_prompt_text, show_format_help_dialog};
+    use sleepy_app::render::strings::resolve_string;
+    use sleepy_app::screens::import::format_card::ImportFormat;
+    let scheme = light_scheme();
+    for format in ImportFormat::ALL {
+        let shapes = probe(900.0, |ui| {
+            show_format_help_dialog(ui.ctx(), &scheme, format, false, "zh-CN");
+        });
+        let has_copy_label = painted_texts(&shapes)
+            .iter()
+            .any(|t| t.0 == resolve_string("copy_prompt"));
+        assert_eq!(
+            has_copy_label,
+            format == ImportFormat::Plain,
+            "{:?} 复制按钮应仅出现在 PLAIN",
+            format.dbg_name()
+        );
+    }
+
+    // 点击复制按钮: 先空画两帧, 再按坐标点按钮。
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let base = || RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 1400.0),
+        )),
+        ..Default::default()
+    };
+    let mut button_rect_text_pos = None;
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(base(), |ui| {
+            show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Plain, false, "zh-CN");
+        });
+        out.textures_delta.clear();
+        let mut flat = Vec::new();
+        for clipped in &out.shapes {
+            flatten(&clipped.shape, &mut flat);
+        }
+        button_rect_text_pos = painted_texts(&flat)
+            .into_iter()
+            .find(|t| t.0 == resolve_string("copy_prompt"))
+            .map(|t| t.3);
+    }
+    let pos = button_rect_text_pos.expect("复制按钮文案应上屏");
+    let mut press = base();
+    press.events = vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+    ];
+    let mut out = ctx.run_ui(press, |ui| {
+        show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Plain, false, "zh-CN");
+    });
+    out.textures_delta.clear();
+    let mut release = base();
+    release.events = vec![egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    }];
+    let out = ctx.run_ui(release, |ui| {
+        show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Plain, false, "zh-CN");
+    });
+    let copied = out
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        });
+    assert_eq!(
+        copied,
+        Some(ai_prompt_text("zh-CN")),
+        "点击复制按钮应写入与 AiPrompt 行同口径的 ai_prompt_text"
+    );
+}
+
+// Esc 只关格式详情弹窗(导入页仍在): 通过点遮罩(clicked_elsewhere)验证
+// 同一条关闭路径——Esc 本身走 ShellApp 返回键链(main.rs 集成,
+// 本层只锁弹窗自身的「点外关闭」与返回 Close 动作, 对位需求「Esc 后弹窗
+// 关闭而导入页还在」的弹窗侧契约)。
+#[test]
+fn format_help_dialog_closes_on_click_outside() {
+    use sleepy_app::render::import::{show_format_help_dialog, FormatHelpDialogAction};
+    use sleepy_app::screens::import::format_card::ImportFormat;
+    let scheme = light_scheme();
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let base = || RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 1400.0),
+        )),
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(base(), |ui| {
+            show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Csv, false, "zh-CN");
+        });
+        out.textures_delta.clear();
+    }
+    // 弹窗居中, 点左上角空白(点遮罩/点外)。
+    let outside = egui::pos2(5.0, 5.0);
+    let mut press = base();
+    press.events = vec![
+        egui::Event::PointerMoved(outside),
+        egui::Event::PointerButton {
+            pos: outside,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: outside,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    let mut got = None;
+    let mut out = ctx.run_ui(press, |ui| {
+        if let Some(action) =
+            show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Csv, false, "zh-CN")
+        {
+            got = Some(action);
+        }
+    });
+    out.textures_delta.clear();
+    assert_eq!(got, Some(FormatHelpDialogAction::Close), "点遮罩应关闭弹窗");
+}
+
+// 「知道了」关闭按钮(format_help_close)点击应回传 Close。
+#[test]
+fn format_help_dialog_close_button_returns_close() {
+    use sleepy_app::render::import::{show_format_help_dialog, FormatHelpDialogAction};
+    use sleepy_app::render::strings::resolve_string;
+    use sleepy_app::screens::import::format_card::ImportFormat;
+    let scheme = light_scheme();
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let base = || RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 1400.0),
+        )),
+        ..Default::default()
+    };
+    let mut pos = None;
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(base(), |ui| {
+            show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Ics, false, "zh-CN");
+        });
+        out.textures_delta.clear();
+        let mut flat = Vec::new();
+        for clipped in &out.shapes {
+            flatten(&clipped.shape, &mut flat);
+        }
+        pos = painted_texts(&flat)
+            .into_iter()
+            .find(|t| t.0 == resolve_string("format_help_close"))
+            .map(|t| t.3 + egui::vec2(2.0, 2.0));
+    }
+    let pos = pos.expect("「知道了」按钮应上屏");
+    let mut press = base();
+    press.events = vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+    ];
+    let mut out = ctx.run_ui(press, |ui| {
+        show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Ics, false, "zh-CN");
+    });
+    out.textures_delta.clear();
+    let mut release = base();
+    release.events = vec![egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    }];
+    let mut got = None;
+    let mut out = ctx.run_ui(release, |ui| {
+        if let Some(action) =
+            show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Ics, false, "zh-CN")
+        {
+            got = Some(action);
+        }
+    });
+    out.textures_delta.clear();
+    assert_eq!(
+        got,
+        Some(FormatHelpDialogAction::Close),
+        "「知道了」应关闭弹窗"
+    );
+}

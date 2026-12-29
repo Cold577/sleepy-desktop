@@ -51,6 +51,45 @@ impl ImportFormat {
         }
     }
 
+    /// 适用场景文案键(strings.xml format_*_when, ImportSheet.kt:1195-1385
+    /// FormatDetailDialog 正文首段)。
+    pub fn when_key(self) -> &'static str {
+        match self {
+            ImportFormat::Plain => "format_plain_when",
+            ImportFormat::WakeupShare => "format_wakeup_share_when",
+            ImportFormat::WakeupJson => "format_wakeup_json_when",
+            ImportFormat::Ics => "format_ics_when",
+            ImportFormat::Csv => "format_csv_when",
+            ImportFormat::Html => "format_html_when",
+        }
+    }
+
+    /// 识别要求数组键(strings_arrays.rs format_*_spec, resolve_array 消费)。
+    pub fn spec_array_key(self) -> &'static str {
+        match self {
+            ImportFormat::Plain => "format_plain_spec",
+            ImportFormat::WakeupShare => "format_wakeup_share_spec",
+            ImportFormat::WakeupJson => "format_wakeup_json_spec",
+            ImportFormat::Ics => "format_ics_spec",
+            ImportFormat::Csv => "format_csv_spec",
+            ImportFormat::Html => "format_html_spec",
+        }
+    }
+
+    /// 示例块文案键(strings.xml format_*_example, desktop_new 自造键:
+    /// 基线只读依据无 res 字符串资源访问, 内容按格式语法自拟最小示例,
+    /// 待线上核验; 存字面 \n 转义, 画前经 unescape_example 还原)。
+    pub fn example_key(self) -> &'static str {
+        match self {
+            ImportFormat::Plain => "format_plain_example",
+            ImportFormat::WakeupShare => "format_wakeup_share_example",
+            ImportFormat::WakeupJson => "format_wakeup_json_example",
+            ImportFormat::Ics => "format_ics_example",
+            ImportFormat::Csv => "format_csv_example",
+            ImportFormat::Html => "format_html_example",
+        }
+    }
+
     /// dbgTag 后缀(:968-975 import_format#<name>, 安卓枚举常量名)。
     pub fn dbg_name(self) -> &'static str {
         match self {
