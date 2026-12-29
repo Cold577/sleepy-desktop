@@ -492,6 +492,9 @@ fn paint_option_switch_row(
         egui::vec2(row_width, row_height),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
+            // fix(import): 默认横向 item_spacing(8) 叠加在显式的
+            // switch_row_gap_dp(10) 之上, 让整行比弹窗内容宽 8, 清零避免叠加。
+            ui.spacing_mut().item_spacing.x = 0.0;
             ui.vertical(|ui| {
                 ui.set_width(text_width);
                 ui.spacing_mut().item_spacing.y = 0.0;

@@ -1880,3 +1880,59 @@ fn preview_diagnostics_row_click_trailing_blank_expands() {
         "点行尾空白处应触发展开"
     );
 }
+
+// fix(import): paint_option_switch_row 的 allocate_ui_with_layout 闭包未清零
+// 横向 item_spacing(8), 叠加在显式 switch_row_gap_dp(10) 上让整行比弹窗内容宽
+// 8。限定可用宽度 500, 画两帧后内容不应超出该宽度(容差 0.5), 两条开关(备份/
+// 追加冲突)都存在时也成立。
+#[test]
+fn preview_option_switch_rows_do_not_exceed_available_width() {
+    use sleepy_app::screens::import::preview_ui::PreviewDialogState;
+    let scheme = light_scheme();
+    let parsed = sleepy_core::format::schedule_parser::parse(
+        r#"{"name":"T","courses":[{"name":"C","day":1,"startNode":1,"step":1,"startWeek":1,"endWeek":2,"type":0}],"tableInfo":{"timeList":[{"node":1,"startTime":"08:00","endTime":"08:45"}],"nodesPerDay":1}}"#,
+        1,
+        "#FF6750A4",
+    )
+    .unwrap();
+    let preview =
+        sleepy_jw::pipeline::preview::create_import_preview(parsed, 1, "甲", &[], Vec::new(), "");
+    // target_table_id != 0 => pinned_actions 两条开关都在(backup/append)。
+    assert_eq!(
+        PreviewDialogState::new(1).pinned_actions(1).switches.len(),
+        2,
+        "本用例要求备份/追加冲突两条开关都存在"
+    );
+    let mut state = PreviewDialogState::new(1);
+
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let input = || RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 900.0),
+        )),
+        ..Default::default()
+    };
+    let content_width = std::cell::Cell::new(0.0f32);
+    let paint = |ui: &mut egui::Ui, state: &mut PreviewDialogState| {
+        let max_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(500.0, 800.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(max_rect), |ui| {
+            ui.set_width(500.0);
+            sleepy_app::render::import::show_import_preview(
+                ui, &scheme, &preview, state, "甲", None, true,
+            );
+            content_width.set(ui.min_rect().width());
+        });
+    };
+    let mut warm = ctx.run_ui(input(), |ui| paint(ui, &mut state));
+    warm.textures_delta.clear();
+    let mut out = ctx.run_ui(input(), |ui| paint(ui, &mut state));
+    out.textures_delta.clear();
+
+    assert!(
+        content_width.get() <= 500.5,
+        "开关行清零横向间距前会把内容撑宽到可用宽度之外: {}",
+        content_width.get()
+    );
+}
