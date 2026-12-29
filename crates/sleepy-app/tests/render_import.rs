@@ -2035,6 +2035,179 @@ fn preview_metric_cards_equal_width_and_label_above_value() {
     }
 }
 
+// fix(import): 分区卡补整宽(paint_preview_section frame.show 首行
+// ui.set_width), 否则分区底色矩形只贴着内容收窄。用两个不同宽度画同一个
+// Info 分区(container="surfaceContainer"), 宽度差应原样传导到分区底色
+// 矩形的宽度差上。
+#[test]
+fn preview_section_fill_rect_spans_full_available_width() {
+    use sleepy_app::screens::import::preview_ui::PreviewDialogState;
+    let scheme = light_scheme();
+    let parsed = sleepy_core::format::schedule_parser::parse(
+        r#"{"name":"T","courses":[{"name":"C","day":1,"startNode":1,"step":1,"startWeek":1,"endWeek":2,"type":0}],"tableInfo":{"timeList":[{"node":1,"startTime":"08:00","endTime":"08:45"}],"nodesPerDay":1}}"#,
+        1,
+        "#FF6750A4",
+    )
+    .unwrap();
+    let preview =
+        sleepy_jw::pipeline::preview::create_import_preview(parsed, 1, "甲", &[], Vec::new(), "");
+    let fill_width_at = |width: f32| {
+        let mut state = PreviewDialogState::new(1);
+        let shapes = probe(width, |ui| {
+            sleepy_app::render::import::show_import_preview(
+                ui, &scheme, &preview, &mut state, "甲", None, true,
+            );
+        });
+        painted_rects(&shapes)
+            .iter()
+            .find(|r| r.fill == scheme.surface_container)
+            .unwrap_or_else(|| panic!("Info 分区底色(surfaceContainer)应上屏, 宽度={width}"))
+            .rect
+            .width()
+    };
+    let narrow = fill_width_at(700.0);
+    let wide = fill_width_at(900.0);
+    assert!(
+        (wide - narrow - 200.0).abs() < 0.5,
+        "分区底色矩形宽度应随弹窗宽度等量增长(整宽): 窄={narrow} 宽={wide}, 差应为 200"
+    );
+}
+
+// fix(import) 续: 指标卡行改按卡内文字宽换行排版后, 窄宽下长文字换行,
+// 卡片应比单行基线更高, 且标签/数值的文字矩形都不越出各自卡片矩形。
+#[test]
+fn preview_metric_cards_wrap_grows_height_and_text_stays_inside_card() {
+    use sleepy_app::screens::import::preview_ui::PreviewDialogState;
+    let scheme = light_scheme();
+    let parsed = sleepy_core::format::schedule_parser::parse(
+        r#"{"name":"T","courses":[{"name":"C","day":1,"startNode":1,"step":1,"startWeek":1,"endWeek":2,"type":0}],"tableInfo":{"timeList":[{"node":1,"startTime":"08:00","endTime":"08:45"}],"nodesPerDay":1}}"#,
+        1,
+        "#FF6750A4",
+    )
+    .unwrap();
+    let preview =
+        sleepy_jw::pipeline::preview::create_import_preview(parsed, 1, "甲", &[], Vec::new(), "");
+    let mut wide_state = PreviewDialogState::new(1);
+    let wide_shapes = probe(900.0, |ui| {
+        sleepy_app::render::import::show_import_preview(
+            ui,
+            &scheme,
+            &preview,
+            &mut wide_state,
+            "甲",
+            None,
+            true,
+        );
+    });
+    let card_bgs = [
+        scheme.primary_container,
+        scheme.secondary_container,
+        scheme.tertiary_container,
+    ];
+    let wide_height = painted_rects(&wide_shapes)
+        .iter()
+        .find(|r| r.fill == card_bgs[0])
+        .expect("宽弹窗下指标卡应上屏")
+        .rect
+        .height();
+
+    // 窄到三张卡每张可用文字宽都远小于「导入课程/冲突课程/可追加」任一
+    // 标签的单行宽, 标签必然换行, 卡片应比宽弹窗下的单行基线更高。
+    let mut narrow_state = PreviewDialogState::new(1);
+    let narrow_shapes = probe(220.0, |ui| {
+        sleepy_app::render::import::show_import_preview(
+            ui,
+            &scheme,
+            &preview,
+            &mut narrow_state,
+            "甲",
+            None,
+            true,
+        );
+    });
+    let narrow_rects = painted_rects(&narrow_shapes);
+    let narrow_card_rects: Vec<RectShape> = card_bgs
+        .iter()
+        .map(|bg| {
+            narrow_rects
+                .iter()
+                .find(|r| r.fill == *bg)
+                .unwrap_or_else(|| panic!("窄弹窗下指标卡底色 {bg:?} 应上屏"))
+                .clone()
+        })
+        .collect();
+    let narrow_height = narrow_card_rects[0].rect.height();
+    assert!(
+        narrow_height > wide_height + 0.5,
+        "窄宽下标签换行应让卡片变高: 窄={narrow_height} 宽={wide_height}"
+    );
+
+    let narrow_text_rects = painted_text_rects(&narrow_shapes);
+    let labels = ["导入课程", "冲突课程", "可追加"];
+    let values = [
+        preview.incoming_count().to_string(),
+        preview.conflict_count().to_string(),
+        preview.clean_count().to_string(),
+    ];
+    for (idx, card_rect) in narrow_card_rects.iter().enumerate() {
+        let card_rect = card_rect.rect;
+        for text in [labels[idx], values[idx].as_str()] {
+            let (_, text_rect) = narrow_text_rects
+                .iter()
+                .find(|(t, r)| t == text && card_rect.contains(r.min))
+                .unwrap_or_else(|| panic!("卡{idx}内应能找到文字 {text}: {narrow_text_rects:?}"));
+            assert!(
+                text_rect.right() <= card_rect.right() + 0.5
+                    && text_rect.bottom() <= card_rect.bottom() + 0.5,
+                "卡{idx} 内文字 {text} 不应越出卡片: text={text_rect:?} card={card_rect:?}"
+            );
+        }
+    }
+}
+
+// fix(import) 续: 取消键(container=None)禁用时不应画底色矩形; 确认键
+// (container=Some)禁用时底色仍是 on_surface 12%。两态下的半径(全圆角 20)
+// 决定: 收集所有圆角 20 的填充矩形, 取消键禁用态不应新增一个。
+#[test]
+fn preview_decision_cancel_disabled_has_no_fill_but_apply_disabled_does() {
+    use sleepy_app::screens::import::preview_ui::PreviewDialogState;
+    let scheme = light_scheme();
+    let parsed = sleepy_core::format::schedule_parser::parse(
+        r#"{"name":"T","courses":[{"name":"C","day":1,"startNode":1,"step":1,"startWeek":1,"endWeek":2,"type":0}],"tableInfo":{"timeList":[{"node":1,"startTime":"08:00","endTime":"08:45"}],"nodesPerDay":1}}"#,
+        1,
+        "#FF6750A4",
+    )
+    .unwrap();
+    let preview =
+        sleepy_jw::pipeline::preview::create_import_preview(parsed, 1, "甲", &[], Vec::new(), "");
+    let mut state = PreviewDialogState::new(1);
+    // is_applying 时两键都禁用(preview_ui.rs decision_actions 口径), 但
+    // container 分别是 None(取消)/Some(primary, 确认)。
+    state.set_applying(true);
+    assert!(
+        state.is_applying(),
+        "set_applying(true) 后应处于 is_applying"
+    );
+    let shapes = probe(900.0, |ui| {
+        sleepy_app::render::import::show_import_preview(
+            ui, &scheme, &preview, &mut state, "甲", None, true,
+        );
+    });
+    let disabled_fill = sleepy_app::render::theme::with_alpha(scheme.on_surface, 0.12);
+    let fill_count = painted_rects(&shapes)
+        .iter()
+        .filter(|r| r.fill == disabled_fill && (r.rect.height() - 40.0).abs() < 0.5)
+        .count();
+    // 两键同禁用态: 若取消键(container=None)也补了一层底色, 这里会数到 2;
+    // 只有确认键(container=Some)该有底色, 预期恰好 1。
+    assert_eq!(
+        fill_count,
+        1,
+        "禁用态高 40 的 on_surface*0.12 填充矩形应恰好 1 个(只来自确认键), 实际 {fill_count}: {:?}",
+        painted_rects(&shapes)
+    );
+}
+
 // u14-draft 续: 诊断行改整宽整块可点按钮后, 点行尾空白
 // 处(文字右侧)也应触发展开; 点击拆移动/按下/抬起三帧,
 // 先清零 animation_time。

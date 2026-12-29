@@ -279,6 +279,7 @@ fn paint_preview_section(
         frame = frame.corner_radius(corner_radius(ShapeToken::Large));
     }
     frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
         ui.vertical(|ui| {
             let gap = match section.kind {
                 PreviewSectionKind::Info | PreviewSectionKind::Conflicts => {
@@ -294,7 +295,12 @@ fn paint_preview_section(
                 ui.add(egui::Label::new(job).wrap());
             }
             if let Some(hint) = &section.hint {
-                let mut format = text_format(TypeToken::BodySmall);
+                let hint_token = if is_parser_warning {
+                    TypeToken::BodyMedium
+                } else {
+                    TypeToken::BodySmall
+                };
+                let mut format = text_format(hint_token);
                 format.color = fg;
                 let job = egui::text::LayoutJob::single_section(hint.clone(), format);
                 ui.add(egui::Label::new(job).wrap());
@@ -346,7 +352,9 @@ fn paint_preview_section(
 /// 指标卡行(L1438 spacedBy 8; L1787 pad v12/h10 内 spacedBy 4): 几张卡等宽铺
 /// 满一行, 圆角 corner_radius(ShapeToken::Large); 标签(LabelSmall, 前景色 0.8
 /// 透明度 HIGH_CONTENT)在上, 数值(TitleLarge 加粗, bold_family, 全不透明前景色)
-/// 在下, 间距 metric_card_spacing_dp; 同一行各卡高度取最高那张。
+/// 在下, 间距 metric_card_spacing_dp。标签/数值都按卡内文字宽(card_width 减
+/// 两侧 pad_h)用 LayoutJob 换行排版, 不截断长文字; 每张卡按自身内容定高、
+/// 顶对齐, 整行占位取其中最高的一张。
 fn paint_metric_cards_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, preview: &ImportPreview) {
     let cards = preview_metrics(preview);
     if cards.is_empty() {
@@ -356,34 +364,53 @@ fn paint_metric_cards_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, preview
     let count = cards.len() as f32;
     let avail = ui.available_width();
     let card_width = ((avail - gap * (count - 1.0).max(0.0)) / count).max(0.0);
-    let mut label_format = text_format(TypeToken::LabelSmall);
+    let pad_h = LAYOUT.metric_card_padding_h_dp;
+    let pad_v = LAYOUT.metric_card_padding_v_dp;
+    let text_width = (card_width - pad_h * 2.0).max(0.0);
+
+    let label_format = text_format(TypeToken::LabelSmall);
     let mut value_format = text_format(TypeToken::TitleLarge);
     value_format.font_id.family = bold_family();
-    let label_height = ui
-        .painter()
-        .layout_no_wrap(
-            "Ag".to_string(),
-            label_format.font_id.clone(),
-            Color32::WHITE,
-        )
-        .size()
-        .y;
-    let value_height = ui
-        .painter()
-        .layout_no_wrap(
-            "Ag".to_string(),
-            value_format.font_id.clone(),
-            Color32::WHITE,
-        )
-        .size()
-        .y;
-    let row_height = LAYOUT.metric_card_padding_v_dp * 2.0
-        + label_height
-        + LAYOUT.metric_card_spacing_dp
-        + value_height;
+
+    // 逐卡先排版量高度(label/value 各自可能换多行), 行高取各卡里最高的
+    // 那一张; 每张卡的 galley 先算出来, 下面画面直接复用, 不重算。
+    struct CardLayout {
+        label_galley: std::sync::Arc<egui::Galley>,
+        value_galley: std::sync::Arc<egui::Galley>,
+        label_color: Color32,
+        value_color: Color32,
+    }
+    let mut layouts = Vec::with_capacity(cards.len());
+    let mut row_height = 0.0_f32;
+    for card in &cards {
+        let fg = preview_container_color(scheme, card.fg);
+        let label_color = with_alpha(fg, HIGH_CONTENT);
+        let mut this_label_format = label_format.clone();
+        this_label_format.color = label_color;
+        let mut this_value_format = value_format.clone();
+        this_value_format.color = fg;
+        let mut label_job =
+            egui::text::LayoutJob::single_section(card.label.clone(), this_label_format);
+        label_job.wrap.max_width = text_width;
+        let mut value_job =
+            egui::text::LayoutJob::single_section(card.value.clone(), this_value_format);
+        value_job.wrap.max_width = text_width;
+        let label_galley = ui.painter().layout_job(label_job);
+        let value_galley = ui.painter().layout_job(value_job);
+        let content_h =
+            label_galley.size().y + LAYOUT.metric_card_spacing_dp + value_galley.size().y;
+        row_height = row_height.max(pad_v * 2.0 + content_h);
+        layouts.push(CardLayout {
+            label_galley,
+            value_galley,
+            label_color,
+            value_color: fg,
+        });
+    }
+
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
-        for card in &cards {
+        for (card, layout) in cards.iter().zip(layouts.into_iter()) {
             let (rect, _response) =
                 ui.allocate_exact_size(egui::vec2(card_width, row_height), egui::Sense::hover());
             let painter = ui.painter();
@@ -392,30 +419,14 @@ fn paint_metric_cards_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, preview
                 corner_radius(ShapeToken::Large),
                 preview_container_color(scheme, card.bg),
             );
-            let fg = preview_container_color(scheme, card.fg);
-            let label_color = with_alpha(fg, HIGH_CONTENT);
-            let pad_h = LAYOUT.metric_card_padding_h_dp;
-            let pad_v = LAYOUT.metric_card_padding_v_dp;
-            label_format.color = label_color;
             let label_pos = egui::pos2(rect.min.x + pad_h, rect.min.y + pad_v);
-            painter.text(
-                label_pos,
-                egui::Align2::LEFT_TOP,
-                card.label.as_str(),
-                label_format.font_id.clone(),
-                label_color,
-            );
+            let label_h = layout.label_galley.size().y;
+            painter.galley(label_pos, layout.label_galley, layout.label_color);
             let value_pos = egui::pos2(
                 rect.min.x + pad_h,
-                label_pos.y + label_height + LAYOUT.metric_card_spacing_dp,
+                label_pos.y + label_h + LAYOUT.metric_card_spacing_dp,
             );
-            painter.text(
-                value_pos,
-                egui::Align2::LEFT_TOP,
-                &card.value,
-                value_format.font_id.clone(),
-                fg,
-            );
+            painter.galley(value_pos, layout.value_galley, layout.value_color);
         }
     });
 }
@@ -521,8 +532,10 @@ fn paint_option_switch_row(
 }
 
 /// 取消/确认整块可点按钮(不用默认 egui::Button): 高 40、全圆角(半径 20)、
-/// 文字 LabelLarge 居中; 禁用时底色 on_surface*0.12、文字 on_surface*0.38
-/// (两键同一禁用态口径, 同 jw_update_confirm.rs::DISABLED_CONTAINER_ALPHA)。
+/// 文字 LabelLarge 居中; 禁用时文字 on_surface*0.38(两键同一禁用态口径,
+/// 同 jw_update_confirm.rs::DISABLED_CONTAINER_ALPHA)。底色: container 为
+/// None(取消键)禁用时不画底色; container 为 Some(确认键)禁用时底色仍是
+/// on_surface*0.12。
 fn paint_decision_block_button(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -540,14 +553,18 @@ fn paint_decision_block_button(
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(width, DECISION_BUTTON_HEIGHT_DP), sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    // 禁用时: container 为 None(取消键)不画底色; container 为 Some 时底色仍是
+    // on_surface 的 12%(保留 None/Some 的有无, 不强行补一层底色)。
     let (fill, text_color) = if enabled {
         (container, content)
     } else {
         (
-            Some(crate::render::theme::with_alpha(
-                scheme.on_surface,
-                DECISION_BUTTON_DISABLED_CONTAINER_ALPHA,
-            )),
+            container.map(|_| {
+                crate::render::theme::with_alpha(
+                    scheme.on_surface,
+                    DECISION_BUTTON_DISABLED_CONTAINER_ALPHA,
+                )
+            }),
             crate::render::theme::with_alpha(
                 scheme.on_surface,
                 DECISION_BUTTON_DISABLED_CONTENT_ALPHA,
