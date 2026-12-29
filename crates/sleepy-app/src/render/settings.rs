@@ -240,7 +240,7 @@ fn bold_text_format(token: TypeToken) -> egui::TextFormat {
 }
 
 /// styled_label 的 Bold 版, 字阶见 bold_text_format。
-fn styled_bold_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32) {
+pub(crate) fn styled_bold_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: Color32) {
     formatted_label(ui, text, bold_text_format(token), color);
 }
 
