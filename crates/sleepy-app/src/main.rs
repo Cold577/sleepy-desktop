@@ -16553,6 +16553,254 @@ mod app_closeout_diag_host {
         app.pump_diag_dump();
         assert!(app.pending_diag_zip.is_none(), "取消后不装配");
     }
+
+    // u13-draft 续: 选课弹窗信息行逐条显示(CourseSelectionSheet.kt:104-245
+    // MetaLine, 版本 b356e2349f2faa35fb760a9d76a66e573ba207dc)。
+    #[test]
+    fn selection_sheet_shows_one_room_line_each_and_arrangement_count() {
+        let (mut app, _id) = diag_app();
+        app.selection_groups = vec![sleepy_jw::pipeline::selection::ImportCourseGroup {
+            id: "g1".to_owned(),
+            course_name: "高等数学".to_owned(),
+            teacher: "张三".to_owned(),
+            rooms: vec!["A101".to_owned(), "A102".to_owned()],
+            rows: vec![sleepy_core::model::Course::default(); 3],
+        }];
+        app.selection_selected = vec!["g1".to_owned()];
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let texts = frame_texts(|ui| app.paint_selection_sheet(ui, &scheme));
+        assert_eq!(
+            texts.iter().filter(|(t, _)| t == "A101").count(),
+            1,
+            "A101 应单独一行: {texts:?}"
+        );
+        assert_eq!(
+            texts.iter().filter(|(t, _)| t == "A102").count(),
+            1,
+            "A102 应单独一行: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|(t, _)| t == "A101 / A102"),
+            "教室不应再用「/」合并成一行: {texts:?}"
+        );
+        let arrangements = resolve_string("course_list_arrangements").replacen("%1$d", "3", 1);
+        assert!(
+            texts.iter().any(|(t, _)| t == &arrangements),
+            "应画出课节数文案 {arrangements:?}: {texts:?}"
+        );
+    }
+
+    fn selection_fixture_groups() -> Vec<sleepy_jw::pipeline::selection::ImportCourseGroup> {
+        vec![
+            sleepy_jw::pipeline::selection::ImportCourseGroup {
+                id: "g1".to_owned(),
+                course_name: "高等数学".to_owned(),
+                teacher: "张三".to_owned(),
+                rooms: vec!["A101".to_owned()],
+                rows: vec![sleepy_core::model::Course::default(); 2],
+            },
+            sleepy_jw::pipeline::selection::ImportCourseGroup {
+                id: "g2".to_owned(),
+                course_name: "大学物理".to_owned(),
+                teacher: "李四".to_owned(),
+                rooms: vec!["B202".to_owned()],
+                rows: vec![sleepy_core::model::Course::default()],
+            },
+        ]
+    }
+
+    /// Modal 首帧不可交互(area.show 首帧只登记位置), 点击前先空画两三帧
+    /// (与 format_help_dialog_modal_blocks_background_click 同款先例)。
+    fn warm_selection_sheet(
+        ctx: &egui::Context,
+        app: &mut ShellApp,
+        scheme: &WakeUpColorScheme,
+        width: f32,
+        height: f32,
+        frames: usize,
+    ) {
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(width, height),
+            )),
+            ..Default::default()
+        };
+        for _ in 0..frames {
+            let mut out = ctx.run_ui(input(), |ui| app.paint_selection_sheet(ui, scheme));
+            out.textures_delta.clear();
+        }
+    }
+
+    fn click_selection_sheet_at(
+        ctx: &egui::Context,
+        app: &mut ShellApp,
+        scheme: &WakeUpColorScheme,
+        width: f32,
+        height: f32,
+        pos: egui::Pos2,
+    ) {
+        let press = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(width, height),
+            )),
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(press, |ui| app.paint_selection_sheet(ui, scheme));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn selection_sheet_action_buttons_fit_narrow_window() {
+        // 窗口 400 宽时顶栏两个文字按钮(与返回键)都应完整落在窗口内。
+        let (mut app, id) = diag_app();
+        app.pending_selection_preview = Some(preview_for(&app, id));
+        app.selection_groups = selection_fixture_groups();
+        app.selection_selected = vec!["g1".to_owned(), "g2".to_owned()];
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        warm_selection_sheet(&ctx, &mut app, &scheme, 400.0, 900.0, 3);
+        for id in [
+            egui::Id::new("selection_back"),
+            egui::Id::new("selection_toggle_all"),
+            egui::Id::new("selection_confirm"),
+        ] {
+            let response = ctx
+                .read_response(id)
+                .unwrap_or_else(|| panic!("找不到按钮 {id:?}"));
+            assert!(
+                response.rect.min.x >= 0.0 && response.rect.max.x <= 400.0,
+                "按钮 {id:?} 应完全落在 400 宽窗口内: {:?}",
+                response.rect
+            );
+        }
+    }
+
+    #[test]
+    fn selection_sheet_back_clears_pending_preview() {
+        let (mut app, id) = diag_app();
+        app.pending_selection_preview = Some(preview_for(&app, id));
+        app.selection_groups = selection_fixture_groups();
+        app.selection_selected = vec!["g1".to_owned(), "g2".to_owned()];
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        warm_selection_sheet(&ctx, &mut app, &scheme, 900.0, 1400.0, 3);
+        let back_rect = ctx
+            .read_response(egui::Id::new("selection_back"))
+            .unwrap_or_else(|| panic!("找不到返回键"))
+            .rect;
+        click_selection_sheet_at(&ctx, &mut app, &scheme, 900.0, 1400.0, back_rect.center());
+        assert!(
+            app.pending_selection_preview.is_none(),
+            "点返回应关闭勾选弹窗(pending_selection_preview 应清空)"
+        );
+    }
+
+    #[test]
+    fn selection_sheet_confirm_disabled_when_nothing_selected() {
+        let (mut app, id) = diag_app();
+        app.pending_selection_preview = Some(preview_for(&app, id));
+        app.selection_groups = selection_fixture_groups();
+        app.selection_selected = Vec::new();
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        warm_selection_sheet(&ctx, &mut app, &scheme, 900.0, 1400.0, 3);
+        let confirm_rect = ctx
+            .read_response(egui::Id::new("selection_confirm"))
+            .unwrap_or_else(|| panic!("找不到确认按钮"))
+            .rect;
+        click_selection_sheet_at(
+            &ctx,
+            &mut app,
+            &scheme,
+            900.0,
+            1400.0,
+            confirm_rect.center(),
+        );
+        assert!(
+            app.pending_selection_preview.is_some(),
+            "未选中任何课程时点确认不应生效(pending_selection_preview 不应被消费)"
+        );
+    }
+
+    #[test]
+    fn selection_sheet_checkbox_toggles_but_course_name_does_not() {
+        let (mut app, id) = diag_app();
+        app.pending_selection_preview = Some(preview_for(&app, id));
+        app.selection_groups = selection_fixture_groups();
+        app.selection_selected = vec!["g1".to_owned(), "g2".to_owned()];
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        warm_selection_sheet(&ctx, &mut app, &scheme, 900.0, 1400.0, 3);
+
+        // 点课程名文字: 不应切换选中态。
+        let name_pos = {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(900.0, 1400.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.paint_selection_sheet(ui, &scheme));
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .find_map(|cl| match &cl.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == "高等数学" => {
+                        Some(t.pos + t.galley.size() / 2.0)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("找不到课程名文字「高等数学」"))
+        };
+        click_selection_sheet_at(&ctx, &mut app, &scheme, 900.0, 1400.0, name_pos);
+        assert_eq!(
+            vec!["g1".to_owned(), "g2".to_owned()],
+            app.selection_selected,
+            "点课程名不应切换选中态"
+        );
+
+        // 点勾选框: 应切换选中态。
+        let checkbox_id = egui::Id::new(("selection_checkbox", "g1".to_owned()));
+        let checkbox_rect = ctx
+            .read_response(checkbox_id)
+            .unwrap_or_else(|| panic!("找不到 g1 勾选框"))
+            .rect;
+        click_selection_sheet_at(
+            &ctx,
+            &mut app,
+            &scheme,
+            900.0,
+            1400.0,
+            checkbox_rect.center(),
+        );
+        assert_eq!(
+            vec!["g2".to_owned()],
+            app.selection_selected,
+            "点勾选框应切换该课程组选中态"
+        );
+    }
 }
 
 /// 批次 8 接线: main.rs 真正使用的生产 `ProductionBeforeClassEnv` (含
@@ -17305,254 +17553,6 @@ mod holiday_route_wiring {
         assert!(
             !dropdown_texts.iter().any(|t| t.starts_with("1/4")),
             "下拉候选不得混入真实联网才会拉到的 1/4 等日期(说明测试构建仍在联网); 实得 {dropdown_texts:?}"
-        );
-    }
-
-    // u13-draft 续: 选课弹窗信息行逐条显示(CourseSelectionSheet.kt:104-245
-    // MetaLine, 版本 b356e2349f2faa35fb760a9d76a66e573ba207dc)。
-    #[test]
-    fn selection_sheet_shows_one_room_line_each_and_arrangement_count() {
-        let (mut app, _id) = diag_app();
-        app.selection_groups = vec![sleepy_jw::pipeline::selection::ImportCourseGroup {
-            id: "g1".to_owned(),
-            course_name: "高等数学".to_owned(),
-            teacher: "张三".to_owned(),
-            rooms: vec!["A101".to_owned(), "A102".to_owned()],
-            rows: vec![sleepy_core::model::Course::default(); 3],
-        }];
-        app.selection_selected = vec!["g1".to_owned()];
-        let scheme = sleepy_app::theme::palette::light_scheme();
-        let texts = frame_texts(|ui| app.paint_selection_sheet(ui, &scheme));
-        assert_eq!(
-            texts.iter().filter(|(t, _)| t == "A101").count(),
-            1,
-            "A101 应单独一行: {texts:?}"
-        );
-        assert_eq!(
-            texts.iter().filter(|(t, _)| t == "A102").count(),
-            1,
-            "A102 应单独一行: {texts:?}"
-        );
-        assert!(
-            !texts.iter().any(|(t, _)| t == "A101 / A102"),
-            "教室不应再用「/」合并成一行: {texts:?}"
-        );
-        let arrangements = resolve_string("course_list_arrangements").replacen("%1$d", "3", 1);
-        assert!(
-            texts.iter().any(|(t, _)| t == &arrangements),
-            "应画出课节数文案 {arrangements:?}: {texts:?}"
-        );
-    }
-
-    fn selection_fixture_groups() -> Vec<sleepy_jw::pipeline::selection::ImportCourseGroup> {
-        vec![
-            sleepy_jw::pipeline::selection::ImportCourseGroup {
-                id: "g1".to_owned(),
-                course_name: "高等数学".to_owned(),
-                teacher: "张三".to_owned(),
-                rooms: vec!["A101".to_owned()],
-                rows: vec![sleepy_core::model::Course::default(); 2],
-            },
-            sleepy_jw::pipeline::selection::ImportCourseGroup {
-                id: "g2".to_owned(),
-                course_name: "大学物理".to_owned(),
-                teacher: "李四".to_owned(),
-                rooms: vec!["B202".to_owned()],
-                rows: vec![sleepy_core::model::Course::default()],
-            },
-        ]
-    }
-
-    /// Modal 首帧不可交互(area.show 首帧只登记位置), 点击前先空画两三帧
-    /// (与 format_help_dialog_modal_blocks_background_click 同款先例)。
-    fn warm_selection_sheet(
-        ctx: &egui::Context,
-        app: &mut ShellApp,
-        scheme: &WakeUpColorScheme,
-        width: f32,
-        height: f32,
-        frames: usize,
-    ) {
-        let input = || egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::pos2(0.0, 0.0),
-                egui::vec2(width, height),
-            )),
-            ..Default::default()
-        };
-        for _ in 0..frames {
-            let mut out = ctx.run_ui(input(), |ui| app.paint_selection_sheet(ui, scheme));
-            out.textures_delta.clear();
-        }
-    }
-
-    fn click_selection_sheet_at(
-        ctx: &egui::Context,
-        app: &mut ShellApp,
-        scheme: &WakeUpColorScheme,
-        width: f32,
-        height: f32,
-        pos: egui::Pos2,
-    ) {
-        let press = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::pos2(0.0, 0.0),
-                egui::vec2(width, height),
-            )),
-            events: vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::default(),
-                },
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::default(),
-                },
-            ],
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(press, |ui| app.paint_selection_sheet(ui, scheme));
-        out.textures_delta.clear();
-    }
-
-    #[test]
-    fn selection_sheet_action_buttons_fit_narrow_window() {
-        // 窗口 400 宽时顶栏两个文字按钮(与返回键)都应完整落在窗口内。
-        let (mut app, id) = diag_app();
-        app.pending_selection_preview = Some(preview_for(&app, id));
-        app.selection_groups = selection_fixture_groups();
-        app.selection_selected = vec!["g1".to_owned(), "g2".to_owned()];
-        let scheme = sleepy_app::theme::palette::light_scheme();
-        let ctx = egui::Context::default();
-        install_fonts(&ctx);
-        warm_selection_sheet(&ctx, &mut app, &scheme, 400.0, 900.0, 3);
-        for id in [
-            egui::Id::new("selection_back"),
-            egui::Id::new("selection_toggle_all"),
-            egui::Id::new("selection_confirm"),
-        ] {
-            let response = ctx
-                .read_response(id)
-                .unwrap_or_else(|| panic!("找不到按钮 {id:?}"));
-            assert!(
-                response.rect.min.x >= 0.0 && response.rect.max.x <= 400.0,
-                "按钮 {id:?} 应完全落在 400 宽窗口内: {:?}",
-                response.rect
-            );
-        }
-    }
-
-    #[test]
-    fn selection_sheet_back_clears_pending_preview() {
-        let (mut app, id) = diag_app();
-        app.pending_selection_preview = Some(preview_for(&app, id));
-        app.selection_groups = selection_fixture_groups();
-        app.selection_selected = vec!["g1".to_owned(), "g2".to_owned()];
-        let scheme = sleepy_app::theme::palette::light_scheme();
-        let ctx = egui::Context::default();
-        install_fonts(&ctx);
-        warm_selection_sheet(&ctx, &mut app, &scheme, 900.0, 1400.0, 3);
-        let back_rect = ctx
-            .read_response(egui::Id::new("selection_back"))
-            .unwrap_or_else(|| panic!("找不到返回键"))
-            .rect;
-        click_selection_sheet_at(&ctx, &mut app, &scheme, 900.0, 1400.0, back_rect.center());
-        assert!(
-            app.pending_selection_preview.is_none(),
-            "点返回应关闭勾选弹窗(pending_selection_preview 应清空)"
-        );
-    }
-
-    #[test]
-    fn selection_sheet_confirm_disabled_when_nothing_selected() {
-        let (mut app, id) = diag_app();
-        app.pending_selection_preview = Some(preview_for(&app, id));
-        app.selection_groups = selection_fixture_groups();
-        app.selection_selected = Vec::new();
-        let scheme = sleepy_app::theme::palette::light_scheme();
-        let ctx = egui::Context::default();
-        install_fonts(&ctx);
-        warm_selection_sheet(&ctx, &mut app, &scheme, 900.0, 1400.0, 3);
-        let confirm_rect = ctx
-            .read_response(egui::Id::new("selection_confirm"))
-            .unwrap_or_else(|| panic!("找不到确认按钮"))
-            .rect;
-        click_selection_sheet_at(
-            &ctx,
-            &mut app,
-            &scheme,
-            900.0,
-            1400.0,
-            confirm_rect.center(),
-        );
-        assert!(
-            app.pending_selection_preview.is_some(),
-            "未选中任何课程时点确认不应生效(pending_selection_preview 不应被消费)"
-        );
-    }
-
-    #[test]
-    fn selection_sheet_checkbox_toggles_but_course_name_does_not() {
-        let (mut app, id) = diag_app();
-        app.pending_selection_preview = Some(preview_for(&app, id));
-        app.selection_groups = selection_fixture_groups();
-        app.selection_selected = vec!["g1".to_owned(), "g2".to_owned()];
-        let scheme = sleepy_app::theme::palette::light_scheme();
-        let ctx = egui::Context::default();
-        install_fonts(&ctx);
-        warm_selection_sheet(&ctx, &mut app, &scheme, 900.0, 1400.0, 3);
-
-        // 点课程名文字: 不应切换选中态。
-        let name_pos = {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::pos2(0.0, 0.0),
-                    egui::vec2(900.0, 1400.0),
-                )),
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| app.paint_selection_sheet(ui, &scheme));
-            out.textures_delta.clear();
-            out.shapes
-                .iter()
-                .find_map(|cl| match &cl.shape {
-                    egui::Shape::Text(t) if t.galley.job.text == "高等数学" => {
-                        Some(t.pos + t.galley.size() / 2.0)
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("找不到课程名文字「高等数学」"))
-        };
-        click_selection_sheet_at(&ctx, &mut app, &scheme, 900.0, 1400.0, name_pos);
-        assert_eq!(
-            vec!["g1".to_owned(), "g2".to_owned()],
-            app.selection_selected,
-            "点课程名不应切换选中态"
-        );
-
-        // 点勾选框: 应切换选中态。
-        let checkbox_id = egui::Id::new(("selection_checkbox", "g1".to_owned()));
-        let checkbox_rect = ctx
-            .read_response(checkbox_id)
-            .unwrap_or_else(|| panic!("找不到 g1 勾选框"))
-            .rect;
-        click_selection_sheet_at(
-            &ctx,
-            &mut app,
-            &scheme,
-            900.0,
-            1400.0,
-            checkbox_rect.center(),
-        );
-        assert_eq!(
-            vec!["g2".to_owned()],
-            app.selection_selected,
-            "点勾选框应切换该课程组选中态"
         );
     }
 }
