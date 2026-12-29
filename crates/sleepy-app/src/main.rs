@@ -6172,6 +6172,9 @@ impl ShellApp {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.add_space(LIST_TOP_PAD);
                             ui.horizontal(|ui| {
+                                // fix(import): 默认横向 item_spacing(8) 让内容总宽变成
+                                // content_size.x + 8, Modal 居中后整页左移 4, 清零避免叠加。
+                                ui.spacing_mut().item_spacing.x = 0.0;
                                 ui.add_space(LIST_SIDE_PAD);
                                 ui.vertical(|ui| {
                                     ui.set_width(
