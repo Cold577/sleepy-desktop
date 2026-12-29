@@ -160,7 +160,7 @@ fn radio_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, selected: bool, labe
         let mut format = text_format(TypeToken::BodyLarge);
         format.color = scheme.on_surface;
         let job = egui::text::LayoutJob::single_section(label.to_string(), format);
-        let galley = ui.fonts(|f| f.layout_job(job));
+        let galley = ui.painter().layout_job(job);
         let text_pos = egui::pos2(
             rect.min.x + DOT_DIAMETER + DOT_TO_TEXT_GAP,
             rect.center().y - galley.size().y / 2.0,
@@ -245,7 +245,8 @@ fn edit_button(
         .corner_radius(corner_radius(ShapeToken::Large))
         .sense(sense)
         .min_size(egui::vec2(width, BUTTON_HEIGHT));
-    enabled && ui.add_sized([width, BUTTON_HEIGHT], button).clicked()
+    let clicked = ui.add_sized([width, BUTTON_HEIGHT], button).clicked();
+    enabled && clicked
 }
 
 const BUTTON_ROW_GAP_DP: f32 = 8.0;
@@ -265,30 +266,30 @@ fn classic_button_row(
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = BUTTON_ROW_GAP_DP;
         let (fill, text) = button_colors(scheme, ClickedButton::Save, save_enabled);
-        let save_width =
-            ui.fonts(|f| {
-                f.layout_no_wrap(
-                    save_label.to_string(),
-                    text_format(TypeToken::LabelLarge).font_id,
-                    text,
-                )
-            })
+        let save_width = ui
+            .painter()
+            .layout_no_wrap(
+                save_label.to_string(),
+                text_format(TypeToken::LabelLarge).font_id,
+                text,
+            )
             .size()
-            .x + 32.0;
+            .x
+            + 32.0;
         if edit_button(ui, save_label, fill, text, save_enabled, save_width) {
             clicked = Some(ClickedButton::Save);
         }
         let (fill, text) = button_colors(scheme, ClickedButton::Cancel, true);
-        let cancel_width =
-            ui.fonts(|f| {
-                f.layout_no_wrap(
-                    cancel_label.to_string(),
-                    text_format(TypeToken::LabelLarge).font_id,
-                    text,
-                )
-            })
+        let cancel_width = ui
+            .painter()
+            .layout_no_wrap(
+                cancel_label.to_string(),
+                text_format(TypeToken::LabelLarge).font_id,
+                text,
+            )
             .size()
-            .x + 32.0;
+            .x
+            + 32.0;
         if edit_button(ui, cancel_label, fill, text, true, cancel_width) {
             clicked = Some(ClickedButton::Cancel);
         }
@@ -341,7 +342,6 @@ fn glass_button_row(
 /// `dialog_shell` 的调用一致(`ui_style` 来自 prefs, `glass_tier` 来自
 /// `ShellApp::glass_tier`); 本函数自身不持有 `ShellApp`, 由调用处
 /// (`route_seam::mine_holiday::paint`) 传入。
-#[allow(clippy::too_many_arguments)]
 pub fn paint_holiday_edit_dialog(
     ctx: &egui::Context,
     scheme: &WakeUpColorScheme,
@@ -564,13 +564,15 @@ pub fn paint_holiday_edit_dialog(
     let mut popup = ctx.data(|d| d.get_temp::<DatePopup>(popup_id()));
     if let Some(mut p) = popup.take() {
         let mut keep_open = true;
-        egui::Window::new(string("holiday_name_label_date"))
+        let popup_response = egui::Window::new(string("holiday_name_label_date"))
             .id(popup_id())
             // 本批: 日期弹窗要显示在编辑弹窗之上且能点到——编辑弹窗的
             // 底框/挡板都是 `dialog_shell` 画在 `Order::Foreground` 的
             // `Area`, 这个 `Window` 若仍留在默认层级会被压在它们下面,
             // 显式提到同一层级并让它后画(`ctx.data` 回收在
-            // `dialog_shell` 调用之后), 保证能收到点击。
+            // `dialog_shell` 调用之后), 保证能收到点击。本批补: egui 会把
+            // 最后点过的区域提到同层最上面, 点过编辑弹窗或挡板之后这个
+            // `Window` 可能被压住, 每帧画完都显式 `move_to_top` 一次。
             .order(egui::Order::Foreground)
             .resizable(false)
             .collapsible(false)
@@ -595,6 +597,9 @@ pub fn paint_holiday_edit_dialog(
                     DatePickerOutcome::None => {}
                 }
             });
+        if let Some(r) = popup_response {
+            ctx.move_to_top(r.response.layer_id);
+        }
         if keep_open {
             ctx.data_mut(|d| d.insert_temp(popup_id(), p));
         } else {
@@ -903,8 +908,17 @@ mod tests {
                 d.insert_temp(bid, b);
             }
         });
-        let (action, _) = run_frame_styled(&ctx, classic(), UiStyle::Classic, &target, vec![]);
+        let (action, output) = run_frame_styled(&ctx, classic(), UiStyle::Classic, &target, vec![]);
         assert_eq!(action, None, "日期无效时不应产出任何动作(保存应被禁用)");
+        let scheme = crate::theme::palette::light_scheme();
+        let save_button_painted = output.shapes.iter().any(|c| match &c.shape {
+            egui::Shape::Rect(r) => r.fill == disabled_fill(&scheme),
+            _ => false,
+        });
+        assert!(
+            save_button_painted,
+            "禁用态保存按钮本身也应画出来(此前 enabled && ui.add_sized(...).clicked()              短路导致 enabled=false 时按钮完全不画), 不能只靠动作为 None 就判定通过"
+        );
     }
 
     #[test]
@@ -1002,5 +1016,160 @@ mod tests {
             !has_delete_fill,
             "玻璃样式新增弹窗不应有删除键(两键: 取消/保存)"
         );
+    }
+
+    /// 递归收集一帧图形里的文字图元及其外接矩形(`Shape::Text` 的
+    /// `pos` + `galley.rect.size()`), 对位 `render/date_time_pickers.rs`
+    /// 测试里同名写法, 本文件单独存一份避免跨模块暴露测试专用函数。
+    fn collect_text_rects(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for inner in shapes {
+                    collect_text_rects(inner, out);
+                }
+            }
+            egui::Shape::Text(text_shape) => {
+                let rect = egui::Rect::from_min_size(text_shape.pos, text_shape.galley.rect.size());
+                out.push((text_shape.galley.job.text.clone(), rect));
+            }
+            _ => {}
+        }
+    }
+
+    fn find_text_rect(texts: &[(String, egui::Rect)], label: &str) -> egui::Rect {
+        texts
+            .iter()
+            .find(|(text, _)| text.as_str() == label)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("未在绘制输出中找到文字 {label:?}"))
+    }
+
+    fn click_events(pos: egui::Pos2) -> Vec<Event> {
+        vec![
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    #[test]
+    fn save_button_disabled_colors_painted_for_both_styles() {
+        // 禁用态保存按钮在经典和玻璃两种样式下都应该真的画出来(填充色
+        // on_surface 12%、文字色 on_surface 38%), 不是只在经典样式下验证。
+        let scheme = crate::theme::palette::light_scheme();
+        for (settings_style, ui_style) in [
+            (classic(), UiStyle::Classic),
+            (glass_host(), UiStyle::LiquidGlass),
+        ] {
+            let ctx = new_ctx();
+            let mut target = existing_target("seg-disabled-colors");
+            target.range.end_date = target.range.start_date;
+            run_frame_styled(&ctx, settings_style, ui_style, &target, vec![]);
+            run_frame_styled(&ctx, settings_style, ui_style, &target, vec![]);
+            let bid = buffers_id();
+            ctx.data_mut(|d| {
+                if let Some(mut b) = d.get_temp::<DialogBuffers>(bid) {
+                    b.start_text = "2099-01-01".to_string();
+                    d.insert_temp(bid, b);
+                }
+            });
+            let (_, output) = run_frame_styled(&ctx, settings_style, ui_style, &target, vec![]);
+            let has_disabled_fill = output.shapes.iter().any(|c| match &c.shape {
+                egui::Shape::Rect(r) => r.fill == disabled_fill(&scheme),
+                _ => false,
+            });
+            assert!(
+                has_disabled_fill,
+                "{ui_style:?} 样式下禁用态保存按钮应画出 on_surface 12% 填充色"
+            );
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect_text_rects(&clipped.shape, &mut texts);
+            }
+            let has_disabled_text = texts.iter().any(|(text, _)| text == "save")
+                && output.shapes.iter().any(|c| match &c.shape {
+                    egui::Shape::Text(t) => {
+                        t.galley.job.text == "save"
+                            && t.galley
+                                .job
+                                .sections
+                                .iter()
+                                .any(|sec| sec.format.color == disabled_text(&scheme))
+                    }
+                    _ => false,
+                });
+            assert!(
+                has_disabled_text,
+                "{ui_style:?} 样式下保存文字应使用 on_surface 38% 禁用态文字色"
+            );
+        }
+    }
+
+    #[test]
+    fn clicking_edit_dialog_title_then_date_popup_cancel_closes_only_popup() {
+        // 先点编辑弹窗标题处(弹窗内部, 非"点外部"), 不应返回 Cancel, 日期
+        // 弹窗也不应被这次点击关掉或吞掉事件; 再点日期弹窗自己的"取消",
+        // 日期弹窗应关闭, 而编辑弹窗这次点击不应被当成 Cancel。
+        let ctx = new_ctx();
+        let target = existing_target("seg-popup-title");
+        run_frame_styled(&ctx, classic(), UiStyle::Classic, &target, vec![]);
+        run_frame_styled(&ctx, classic(), UiStyle::Classic, &target, vec![]);
+
+        // 点开始日期字段, 打开日期弹窗, 顺带从这一帧的输出里取标题与日期
+        // 弹窗"取消"按钮的外接矩形(日期弹窗与编辑弹窗同帧画出, 见本文件
+        // paint_holiday_edit_dialog 尾部的 ctx.data 同帧写入即读回)。
+        let field_pos = pos2(140.0, 110.0);
+        let (open_action, open_output) = run_frame_styled(
+            &ctx,
+            classic(),
+            UiStyle::Classic,
+            &target,
+            click_events(field_pos),
+        );
+        assert_ne!(open_action, Some(DialogAction::Cancel));
+        let popup_open = ctx.data(|d| d.get_temp::<DatePopup>(popup_id())).is_some();
+        assert!(popup_open, "点日期字段应打开日期弹窗");
+
+        let mut texts = Vec::new();
+        for clipped in &open_output.shapes {
+            collect_text_rects(&clipped.shape, &mut texts);
+        }
+        let title_rect = find_text_rect(&texts, "holiday_edit_title");
+        let popup_cancel_rect = find_text_rect(&texts, "取消");
+
+        // 点编辑弹窗标题处: 仍在面板内部, 不是"点外部", 不应返回 Cancel,
+        // 日期弹窗也不应因此被关闭。
+        let (title_action, _) = run_frame_styled(
+            &ctx,
+            classic(),
+            UiStyle::Classic,
+            &target,
+            click_events(title_rect.center()),
+        );
+        assert_ne!(title_action, Some(DialogAction::Cancel));
+        let popup_still_open = ctx.data(|d| d.get_temp::<DatePopup>(popup_id())).is_some();
+        assert!(popup_still_open, "点编辑弹窗标题不应关掉日期弹窗");
+
+        // 点日期弹窗自己的"取消": 日期弹窗应关闭, 编辑弹窗这次点击不应
+        // 被当成"点外部"而返回 Cancel。
+        let (cancel_action, _) = run_frame_styled(
+            &ctx,
+            classic(),
+            UiStyle::Classic,
+            &target,
+            click_events(popup_cancel_rect.center()),
+        );
+        assert_ne!(cancel_action, Some(DialogAction::Cancel));
+        let popup_closed = ctx.data(|d| d.get_temp::<DatePopup>(popup_id())).is_none();
+        assert!(popup_closed, "点日期弹窗的取消应关闭日期弹窗");
     }
 }
