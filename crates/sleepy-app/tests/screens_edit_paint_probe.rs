@@ -956,9 +956,11 @@ fn week_tile_click_emits_toggle_week_on_block() {
     ed.blocks[0].expanded = true;
     ed.blocks[0].week_type = 3;
     // 页面变长后默认 900 视口可能装不下周次格那一行, 且裸数字"8"理论上
-    // 可能撞到别处; 加高视口并把查找限定在"按周次"(week_custom 段)之后,
-    // 只认周次格区域里的"8"。
-    let actions = click_course_text_scoped(&c, &mut ed, 16, 3000.0, "按周次", "8");
+    // 可能撞到别处; 加高视口并把查找限定在"已选 0 周"(week_pick_summary,
+    // 周次格上方的小结文字, 单段整串绘制)之后, 只认周次格区域里的"8"。
+    // 不能再用"按周次"做地标: 该字样来自分段控件, 逐字符分别着色绘制
+    // (paint_char_colored_label), 画面里没有整串"按周次"的 Shape::Text。
+    let actions = click_course_text_scoped(&c, &mut ed, 16, 3000.0, "已选 0 周", "8");
     assert!(
         actions.contains(&CourseEditAction::ToggleWeekOnBlock(id, 8)),
         "点第 8 周格应发 ToggleWeekOnBlock: {actions:?}"
@@ -1546,9 +1548,11 @@ fn opening_editor_scrolls_target_block_to_top() {
         ..Default::default()
     };
     let title = "时段 3".to_string();
-    let mut title_y = None;
     // 空画几帧, 给 scroll_to_rect 的滚动动画(默认 0.1-0.3s)足够的时间走完;
-    // 显式推进 time, 不依赖真实墙钟速度。
+    // 显式推进 time, 不依赖真实墙钟速度。第 0 帧落地卡标题还在视口外(滚动
+    // 动画还没开始), 不产生图形, 每帧都查会在第 0 帧就崩; 改成只画帧、
+    // 保存最后一帧画面, 动画走完后再查一次。
+    let mut last_out = None;
     for frame in 0..8 {
         let input = RawInput {
             time: Some(frame as f64 * 0.1),
@@ -1573,9 +1577,10 @@ fn opening_editor_scrolls_target_block_to_top() {
                 });
         });
         out.textures_delta.clear();
-        title_y = Some(text_pos(&out, &title).y);
+        last_out = Some(out);
     }
-    let title_y = title_y.expect("应画出至少一帧");
+    let last_out = last_out.expect("应画出至少一帧");
+    let title_y = text_pos(&last_out, &title).y;
     // 贴顶: 标题文字应落在卡片顶内边距(14)附近, 留足够余量覆盖标题行自身
     // 高度的一半。落地卡展开后高度远超视口 400, 一定能滚到贴顶, 不再放行
     // "滚到底"分支(标题停在视口底部也会通过, 断言太松)。
@@ -1638,7 +1643,23 @@ fn manual_scroll_after_landing_is_not_pulled_back() {
     }
     assert_eq!(ed.pending_scroll_block_id, None, "落地滚动应已走完并清空");
 
-    // 用户手动把列表滚回顶部(鼠标滚轮, 正值表示内容往下移、显示更早的内容)。
+    // 落地后记下标题当前位置(滚回去之前的基准)。
+    let landed_title_y = {
+        let out = paint(
+            &c,
+            &mut ed,
+            RawInput {
+                time: Some(0.8),
+                predicted_dt: 0.1,
+                ..base.clone()
+            },
+        );
+        text_pos(&out, "时段 3").y
+    };
+
+    // 用户手动滚动(鼠标滚轮, 正值表示内容往下移、显示更早的内容); 用 60 点
+    // 的小幅滚动(而不是 2000 那种直接滚回页首的量), 只是要让标题移出贴顶
+    // 位置, 不是让它离开视口。
     let hover = egui::pos2(300.0, 200.0);
     let scroll_input = RawInput {
         time: Some(0.9),
@@ -1647,7 +1668,7 @@ fn manual_scroll_after_landing_is_not_pulled_back() {
             Event::PointerMoved(hover),
             Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, 2000.0),
+                delta: egui::vec2(0.0, 60.0),
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Unknown,
                 modifiers: Modifiers::default(),
@@ -1655,15 +1676,32 @@ fn manual_scroll_after_landing_is_not_pulled_back() {
         ],
         ..base.clone()
     };
-    let out = paint(&c, &mut ed, scroll_input);
+    paint(&c, &mut ed, scroll_input);
+    // 再画约 8 帧, 等平滑滚动(ScrollArea 自带的滚动动画)走完, 再取标题位置。
+    let mut after_scroll_top = landed_title_y;
+    for frame in 0..8 {
+        let out = paint(
+            &c,
+            &mut ed,
+            RawInput {
+                time: Some(1.0 + frame as f64 * 0.1),
+                predicted_dt: 0.1,
+                ..base.clone()
+            },
+        );
+        after_scroll_top = text_pos(&out, "时段 3").y;
+    }
     // 视口只有 400 高, 装不下三张卡(尤其展开的落地卡), 不能再假定
     // block_card_rects 能画出三张; 改用落地卡自己的标题文字("时段 3")
     // 定位, 它在视口里的位置不受前面卡有没有完整画出来的影响。
-    let after_scroll_top = text_pos(&out, "时段 3").y;
+    assert!(
+        (after_scroll_top - landed_title_y).abs() >= 30.0,
+        "手动滚动后标题位置应明显偏离落地位置(>=30): landed={landed_title_y} after_scroll={after_scroll_top}"
+    );
 
     // 再空画几帧: 不应再被拉回视口顶部, pending 已清空, 不会重新触发滚动。
     let mut last_top = after_scroll_top;
-    for frame in 10..14 {
+    for frame in 20..25 {
         let out = paint(
             &c,
             &mut ed,
