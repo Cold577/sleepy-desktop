@@ -368,8 +368,7 @@ fn glass_shell(
                 });
             panel_height = panel_response.response.rect.height();
             let outer_rect = panel_response.response.rect;
-            if let Some(material) = &material {
-                let density = ui.ctx().pixels_per_point();
+            if material.is_some() {
                 let rect_ok =
                     outer_rect.is_finite() && outer_rect.width() > 0.0 && outer_rect.height() > 0.0;
                 // 第一帧(尺寸测量帧, 外框宽/高为 0 或不是有限值)不加回调。
@@ -1274,9 +1273,7 @@ mod tests {
             "降级为经典形态后仍应画出与面板外框同尺寸的填充矩形"
         );
         assert!(
-            panel_rect_fills
-                .iter()
-                .any(|fill| *fill == scheme.surface_container_high),
+            panel_rect_fills.contains(&scheme.surface_container_high),
             "TintOnly 档降级为经典形态, 面板底色应回到 surface_container_high 不透明底"
         );
     }
