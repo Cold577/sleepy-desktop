@@ -16173,6 +16173,69 @@ mod app_closeout_diag_host {
         );
     }
 
+    // fix(import): 导入预览正文高度改按窗口计算——连画多帧, 高度不得逐帧
+    // 收窄到把诊断行/导出按钮裁掉(此前 .max_height(ui.available_height()
+    // - 140.0) 读的是 egui::Area 上一帧的实际高度, 越画越矮)。
+    #[test]
+    fn android_preview_export_button_stable_across_many_frames() {
+        let (mut app, id) = diag_app();
+        let school = app
+            .catalog
+            .iter()
+            .find(|s| s.name == "安徽第二医学院")
+            .expect("目录含 wisedu 校")
+            .clone();
+        {
+            let mut t = app.repo.get_table(id).unwrap();
+            t.jw_school_source_json =
+                sleepy_jw::draft::JwImportDraftCodec::to_school_source_json(&school);
+            t.jw_school_source_verified = true;
+            app.repo.update_table_row_for_test(&t);
+        }
+        app.reload_data();
+        app.start_jw_update(id);
+        let preview = preview_for(&app, id);
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(900.0, 1400.0),
+            )),
+            ..Default::default()
+        };
+        app.preview_dialog_state.toggle_diagnostics();
+        let export_y = |out: &egui::FullOutput| -> Option<f32> {
+            out.shapes.iter().find_map(|cl| match &cl.shape {
+                egui::Shape::Text(t) if t.galley.job.text == "导出排查全量包" => {
+                    Some(t.pos.y)
+                }
+                _ => None,
+            })
+        };
+        let mut frame3_y = None;
+        let mut frame8_y = None;
+        for frame in 1..=8 {
+            let mut out = ctx.run_ui(input(), |ui| {
+                app.paint_conflict_preview(ui, &scheme, &preview);
+            });
+            out.textures_delta.clear();
+            if frame == 3 {
+                frame3_y = export_y(&out);
+            }
+            if frame == 8 {
+                frame8_y = export_y(&out);
+            }
+        }
+        let frame3_y = frame3_y.expect("第 3 帧应画出「导出排查全量包」");
+        let frame8_y = frame8_y.expect("第 8 帧应画出「导出排查全量包」");
+        assert!(
+            (frame3_y - frame8_y).abs() <= 1.0,
+            "正文高度不应逐帧收缩: 第 3 帧 y={frame3_y}, 第 8 帧 y={frame8_y}",
+        );
+    }
+
     // :372-374 无记录早退: failed("无抓取记录") 文案, 不产 zip。
     #[test]
     fn android_export_no_record_sets_failed_toast() {

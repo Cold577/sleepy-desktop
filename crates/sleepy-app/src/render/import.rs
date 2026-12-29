@@ -156,8 +156,19 @@ pub fn show_import_preview(
     // 正文分区(滚动区; 分区序 = preview_sections_with_warning 单点)。
     let sections =
         crate::screens::import::preview_ui::preview_sections_with_warning(preview, parser_warning);
+    // 外层是 egui::Area, 其可用高度沿用上一帧弹窗的实际高度; 改按窗口
+    // 高度现算, 避免正文每帧更矮、裁掉诊断行与导出按钮(线上两条测试找不到
+    // 「导出排查全量包」)。
+    let header_used = ui.min_rect().height();
+    let scroll_limit = (ui.ctx().content_rect().height()
+        - PREVIEW_WINDOW_MARGIN_DP
+        - header_used
+        - PREVIEW_PINNED_ACTIONS_DP)
+        .max(120.0);
     egui::ScrollArea::vertical()
-        .max_height(ui.available_height() - 140.0)
+        .max_height(scroll_limit)
+        .min_scrolled_height(scroll_limit)
+        .auto_shrink([true, true])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = LAYOUT.body_spacing_dp;
             for section in &sections {
@@ -421,6 +432,12 @@ const GLASS_GROUP_PAD_V: i8 = 4;
 /// 页面外壳(:339-347): 左右 20、上下 8, 内容进竖向滚动区。
 const PAGE_PAD_H: i8 = 20;
 const PAGE_PAD_V: i8 = 8;
+
+/// 预览弹窗外的窗口留白: 上下各 24, 加弹窗 Frame 自身 inner_margin 上下各
+/// 20(main.rs paint_conflict_preview 的 Area+Frame)。
+const PREVIEW_WINDOW_MARGIN_DP: f32 = 88.0;
+/// 正文滚动区之下钉住的诊断折叠行/开关/导出导入按钮区预留高度(沿用原值)。
+const PREVIEW_PINNED_ACTIONS_DP: f32 = 140.0;
 
 /// 入口行图标(:1013/1023/1032/1041/1050/1059): 经典 Outlined / 玻璃 Rounded;
 /// PasteText 行同款双实体(:1004 Icons.Rounded.Description / Icons.Outlined.
