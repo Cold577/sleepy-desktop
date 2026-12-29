@@ -253,9 +253,7 @@ fn glass_shell(
     buttons: impl FnOnce(&mut egui::Ui, f32),
 ) -> egui::Response {
     let viewport_width = ctx.viewport_rect().width();
-    let outer_width = (viewport_width - 2.0 * GLASS_SIDE_MARGIN_DP)
-        .min(GLASS_MAX_WIDTH_DP)
-        .max(0.0);
+    let outer_width = (viewport_width - 2.0 * GLASS_SIDE_MARGIN_DP).clamp(0.0, GLASS_MAX_WIDTH_DP);
     let content_width = (outer_width - 2.0 * GLASS_CONTENT_PAD_LEFT_RIGHT as f32).max(0.0);
     let button_width = (outer_width - 2.0 * GLASS_BUTTON_PAD as f32).max(0.0);
     let body_max_height = body_max_height(ctx, dialog_id);
@@ -664,8 +662,8 @@ mod tests {
         );
     }
 
-    /// 玻璃外壳正文区(`inner_margin` 下边 4) 到按钮区(`inner_margin` 上边
-    /// 16)之间不应多出 egui 默认的竖向 `item_spacing`——外层 `Frame` 的
+    /// 玻璃外壳正文区(`inner_margin` 下边 4) 到按钮区(`inner_margin` 上边 16)
+    /// 之间不应多出 egui 默认的竖向 `item_spacing`——外层 `Frame` 的
     /// `ui.set_width(outer_width)` 之后要清零 `item_spacing.y`, 否则正文
     /// 区与按钮区这两个内层 `Frame` 之间会多出一截默认间距。
     #[test]
