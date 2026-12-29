@@ -11127,6 +11127,149 @@ mod host_tables_wiring {
         assert_eq!(app.subpages.last().copied(), Some(Subpage::PeriodEdit));
     }
 
+    fn paint_period_edit(c: &egui::Context, app: &mut ShellApp) -> egui::FullOutput {
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(900.0, 1400.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = c.run_ui(input, |ui| {
+            app.paint_subpage(ui, Subpage::PeriodEdit, &scheme, style);
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    /// 点击探针(编辑页子页承载, 与 host_share_wiring::click_at 同口径):
+    /// 按下+抬起两个事件各走一帧。
+    fn click_at_period_edit(c: &egui::Context, app: &mut ShellApp, pos: egui::Pos2) {
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let base = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(900.0, 1400.0),
+            )),
+            ..Default::default()
+        };
+        let press = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            ..base.clone()
+        };
+        let mut mid = c.run_ui(press, |ui| {
+            app.paint_subpage(ui, Subpage::PeriodEdit, &scheme, style);
+        });
+        mid.textures_delta.clear();
+        let release = egui::RawInput {
+            events: vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            ..base
+        };
+        let mut out = c.run_ui(release, |ui| {
+            app.paint_subpage(ui, Subpage::PeriodEdit, &scheme, style);
+        });
+        out.textures_delta.clear();
+    }
+
+    /// sheet_shell 外壳用 Rect(fill=surfaceContainerLow) 回标弹层外框,
+    /// 与 host_share_wiring::share_sheet_outer_rect 同口径。
+    fn period_share_sheet_outer_rect(out: &egui::FullOutput) -> egui::Rect {
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        host_topbar_icon_wiring::topbar_shapes(out)
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(r) if r.fill == scheme.surface_container_low => {
+                    Some((r.rect.area(), r.rect))
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, rect)| rect)
+            .expect("分享面板外框矩形")
+    }
+
+    /// C09g 第 5 步后续(底部面板外壳): 点遮罩(面板以外的点)关闭面板,
+    /// 编辑页仍在(sheet_shell 的 dismissed, 与 Esc/返回键同一结果)。
+    #[test]
+    fn period_edit_share_sheet_click_outside_closes_sheet_but_keeps_page() {
+        let (mut app, _a, _b) = two_table_app();
+        let period_id = app.repo.insert_period_table_stamped(PeriodTable {
+            name: "寅作息".to_owned(),
+            nodes_per_day: 8,
+            time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+            ..PeriodTable::default()
+        });
+        app.open_period_edit(period_id);
+        app.period_edit_request_share();
+        let c = egui::Context::default();
+        install_fonts(&c);
+        // 点击前先空画三帧, 等外壳(egui::Modal)落形。
+        paint_period_edit(&c, &mut app);
+        paint_period_edit(&c, &mut app);
+        let warm = paint_period_edit(&c, &mut app);
+        let outer = period_share_sheet_outer_rect(&warm);
+        let outside = egui::pos2((outer.min.x - 20.0).max(1.0), (outer.min.y - 20.0).max(1.0));
+        click_at_period_edit(&c, &mut app, outside);
+        assert!(
+            !app.period_edit.as_ref().unwrap().show_share_sheet,
+            "点遮罩应关闭分享面板"
+        );
+        assert!(app.period_edit.is_some(), "编辑页仍在, 不退出");
+        assert_eq!(app.subpages.last().copied(), Some(Subpage::PeriodEdit));
+    }
+
+    /// 点条目行最右侧空白处(整行可点, 面板内容左边缘到右边缘, 与课表
+    /// 分享面板同口径)应能生成待导出内容。
+    #[test]
+    fn period_edit_share_sheet_click_entry_rightmost_generates_pending_export() {
+        let (mut app, _a, _b) = two_table_app();
+        let period_id = app.repo.insert_period_table_stamped(PeriodTable {
+            name: "卯作息".to_owned(),
+            nodes_per_day: 8,
+            time_json: sleepy_core::time_table::DEFAULT_TIME_JSON.to_owned(),
+            ..PeriodTable::default()
+        });
+        app.open_period_edit(period_id);
+        app.period_edit_request_share();
+        let c = egui::Context::default();
+        install_fonts(&c);
+        paint_period_edit(&c, &mut app);
+        paint_period_edit(&c, &mut app);
+        let warm = paint_period_edit(&c, &mut app);
+        let outer = period_share_sheet_outer_rect(&warm);
+        let text_pos = host_topbar_icon_wiring::topbar_shapes(&warm)
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(t) if t.galley.job.text == "Sleepy 原生格式" => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .expect("找不到「Sleepy 原生格式」文字");
+        let blank = egui::pos2(outer.max.x - 4.0, text_pos.y);
+        click_at_period_edit(&c, &mut app, blank);
+        assert!(
+            app.period_edit.as_ref().unwrap().share_pending.is_some(),
+            "点条目最右侧空白处应生成待导出内容"
+        );
+    }
+
     /// C09g 第 4 步: 列表入口复制成功——留在列表页, 新行落库且内容与源表
     /// 一致(名字换新)。
     #[test]

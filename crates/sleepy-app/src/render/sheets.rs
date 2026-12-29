@@ -380,9 +380,24 @@ pub fn show_share_sheet(
         let title = resolve_string(entry.title_key);
         let subtitle = resolve_string(entry.subtitle_key);
         let clicked = if settings_style.is_glasmio() {
-            paint_share_entry_glasmio(ui, scheme, entry.format, index, &title, &subtitle)
+            paint_share_entry_glasmio(
+                ui,
+                scheme,
+                share_entry_icon(entry.format),
+                index,
+                &title,
+                &subtitle,
+            )
         } else {
-            paint_share_entry_classic(ui, scheme, style, entry.format, index, &title, &subtitle)
+            paint_share_entry_classic(
+                ui,
+                scheme,
+                style,
+                share_entry_icon(entry.format),
+                index,
+                &title,
+                &subtitle,
+            )
         };
         if clicked {
             picked = Some(entry.format);
@@ -395,11 +410,13 @@ pub fn show_share_sheet(
 /// ExportItem classic(ExportScreen.kt:603-629): pad 16/14, 44dp 图标盒
 /// primaryContainer 内 24dp 图标 tint onPrimaryContainer(资源批已接真源),
 /// controlGap 12, title titleSmall / subtitle bodySmall, 行距 descriptionGap 4。
-fn paint_share_entry_classic(
+/// `pub(crate)`: 作息表分享面板(`render::period_edit::draw_period_share_sheet`)
+/// 复用同一份绘制, 图标由调用方传入(不再从 `ShareFormat` 派生)。
+pub(crate) fn paint_share_entry_classic(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     style: UiStyle,
-    format: ShareFormat,
+    icon: &'static crate::render::icons::Icon,
     index: usize,
     title: &str,
     subtitle: &str,
@@ -430,7 +447,7 @@ fn paint_share_entry_classic(
                     );
                     crate::render::icons::paint_icon(
                         ui.painter(),
-                        share_entry_icon(format),
+                        icon,
                         icon_rect,
                         scheme.on_primary_container,
                     );
@@ -466,10 +483,11 @@ fn paint_share_entry_classic(
 /// (ExportScreen.kt:595); glasmio accent 未移植, primary 兜底(与
 /// render/settings.rs:139 同记档口径)。leading 盒水平 pad 4 + Spacer 12
 /// (SettingsLayout.kt:484-487)。
-fn paint_share_entry_glasmio(
+/// `pub(crate)`: 同 classic, 供作息表分享面板复用, 图标由调用方传入。
+pub(crate) fn paint_share_entry_glasmio(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
-    format: ShareFormat,
+    icon: &'static crate::render::icons::Icon,
     index: usize,
     title: &str,
     subtitle: &str,
@@ -489,7 +507,7 @@ fn paint_share_entry_glasmio(
             );
             crate::render::icons::paint_icon(
                 ui.painter(),
-                share_entry_icon(format),
+                icon,
                 icon_rect,
                 scheme.primary, // glasmio accent 未移植, primary 兜底记档
             );
