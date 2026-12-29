@@ -1,0 +1,454 @@
+//! dialog_shell 批: 三个教务弹窗(jw_catalog_notice / jw_update_confirm /
+//! jw_shsmu_start_date)共用的弹窗外壳, 拆出经典/玻璃两条几何与配色分支。
+//! 安卓依据(只读, 冻结参照树 `parity100/chk`):
+//! - `GlassOverlayContent.kt:160-216` `NativeGlassAlertContent`(玻璃弹窗
+//!   内容区: 320dp 顶宽, 左右30/上22/下4 内边距, 标题到正文 7dp, 标题
+//!   17sp/21 行高/SemiBold, 正文 16sp/19 行高, 均左对齐)。
+//! - `GlassOverlays.kt:55-90` `nativeGlassModalDimAmount`(变暗: 浅色
+//!   0.2、深色 0.48, 这只改变周围场景的 `Window.dimAmount`, 不是光学
+//!   遮罩本身的颜色值)。
+//! - `GlassOverlays.kt:140-215` `GlassAlertDialog`(经典走
+//!   `MaterialAlertDialog` 默认几何, 玻璃走 `Dialog`+
+//!   `NativeGlassAlertContent` 两条分支, 本文件对位拆成
+//!   `classic_shell`/`glass_shell`)。
+//!
+//! 本批只拆外壳几何/配色, 不接玻璃材质采样——两种主题的底色都仍画
+//! `surface_container_high`(不是半透明纯色冒充玻璃, 材质接背景采样是
+//! 下一步的事)。挡板点击不关闭弹窗、不穿透; 弹窗各自是否支持点外部
+//! 关闭不在这一步改, 沿用调用方既有的 `clicked_elsewhere` 写法。
+
+use egui::{
+    Align2, Area, Color32, FontFamily, FontId, Frame, Id, Margin, Order, Sense, TextFormat,
+};
+
+use crate::shell::nav::UiStyle;
+use crate::theme::fonts::bold_family;
+use crate::theme::palette::WakeUpColorScheme;
+use crate::theme::shape::{corner_radius, ShapeToken};
+use crate::theme::type_scale::{text_format, TypeToken};
+
+/// `NativeGlassAlertContent.kt:177` `widthIn(max = 320.dp).fillMaxWidth()`。
+const GLASS_MAX_WIDTH_DP: f32 = 320.0;
+/// 窗口比 320+32 更窄时左右各留的呼吸边距; 安卓手机屏幕没有这个夹紧场景,
+/// 桌面窗口可比移动端窄, 这里是本批补的经验值, 未在安卓侧找到对应数值。
+const GLASS_SIDE_MARGIN_DP: f32 = 16.0;
+/// `GlassOverlays.kt:109` `FlClashGlassShape(34f)`。
+const GLASS_CORNER_RADIUS_DP: f32 = 34.0;
+/// `NativeGlassAlertContent.kt:179` `padding(start = 30.dp, end = 30.dp, top = 22.dp, bottom = 4.dp)`。
+const GLASS_CONTENT_PAD_LEFT_RIGHT: i8 = 30;
+const GLASS_CONTENT_PAD_TOP: i8 = 22;
+const GLASS_CONTENT_PAD_BOTTOM: i8 = 4;
+/// `NativeGlassAlertContent.kt:189` 标题前 `Spacer(Modifier.height(7.dp))`。
+const GLASS_TITLE_BODY_GAP_DP: f32 = 7.0;
+/// 按钮区(`NativeGlassAlertActionGroup`)四周内边距, 与内容区的 30/22/4
+/// 分开计(安卓按钮组是独立 slot, 不共享内容区内边距)。
+const GLASS_BUTTON_PAD: i8 = 16;
+
+/// `GlassOverlays.kt:19-20` `NativeLightModalDimAmount`/`NativeDarkModalDimAmount`。
+const GLASS_LIGHT_SCRIM_ALPHA: f32 = 0.2;
+const GLASS_DARK_SCRIM_ALPHA: f32 = 0.48;
+
+const CLASSIC_MIN_WIDTH_DP: f32 = 280.0;
+const CLASSIC_MAX_WIDTH_DP: f32 = 560.0;
+const CLASSIC_PADDING_DP: f32 = 24.0;
+const CLASSIC_TITLE_BOTTOM_DP: f32 = 16.0;
+/// 正文接按钮行的间距, 与改造前三个文件里的 `DIALOG_BUTTON_TOP_DP` 同值
+/// 同口径(安卓同一个 `AlertDialog` 的 `contentPadding`, 不额外叠加)。
+const CLASSIC_BODY_BUTTON_GAP_DP: f32 = 24.0;
+/// 经典主题挡板: 仓库既有 `egui::Modal` 默认值(`egui-0.38.0`
+/// `containers/modal.rs::Modal::new` 的 `backdrop_color`)。安卓经典走
+/// 平台 `Window` 默认 `dimAmount`, 这个数值本批未逐值核实。
+const CLASSIC_SCRIM: Color32 = Color32::from_black_alpha(100);
+
+fn scrim_color(ui_style: UiStyle, dark: bool) -> Color32 {
+    match ui_style {
+        UiStyle::LiquidGlass => {
+            let alpha = if dark {
+                GLASS_DARK_SCRIM_ALPHA
+            } else {
+                GLASS_LIGHT_SCRIM_ALPHA
+            };
+            Color32::from_black_alpha((alpha * 255.0).round() as u8)
+        }
+        UiStyle::Classic => CLASSIC_SCRIM,
+    }
+}
+
+/// `titleMedium.copy(fontSize = 17.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)`——
+/// 字阶表里没有 17/21 这一档, 这里按安卓数值直接拼 `TextFormat`,
+/// 不借道 `TypeToken`(避免为单个弹窗外壳新增一个只用一次的全局字阶档)。
+/// `FontWeight.SemiBold` 用仓库已有的 Bold 字族折算(无 SemiBold 字重)。
+fn glass_title_format(color: Color32) -> TextFormat {
+    TextFormat {
+        font_id: FontId::new(17.0, bold_family()),
+        line_height: Some(21.0),
+        color,
+        ..Default::default()
+    }
+}
+
+/// `bodyMedium.copy(fontSize = 16.sp, lineHeight = 19.sp)`。
+fn glass_body_format(color: Color32) -> TextFormat {
+    TextFormat {
+        font_id: FontId::new(16.0, FontFamily::Proportional),
+        line_height: Some(19.0),
+        color,
+        ..Default::default()
+    }
+}
+
+fn styled_label(ui: &mut egui::Ui, text: &str, format: TextFormat) {
+    let job = egui::text::LayoutJob::single_section(text.to_string(), format);
+    ui.add(egui::Label::new(job));
+}
+
+/// 玻璃主题下标题的绘制入口, 供 `glass_shell` 调用; 经典主题标题走
+/// `text_format(TypeToken::HeadlineSmall)`, 两套都在各自分支内联,
+/// 不强行拼成一个参数化函数。
+fn glass_title_label(ui: &mut egui::Ui, title: &str, color: Color32) {
+    styled_label(ui, title, glass_title_format(color));
+}
+
+/// `styled_label`+`glass_body_format` 对外开放, 供 `dialog_shell` 的
+/// 调用方在玻璃主题正文里复用同款字号(例如三个弹窗各自的正文行)。
+/// 经典主题调用方请继续用自己模块里已有的 `styled_label`+
+/// `TypeToken::BodyMedium`(外壳不替调用方管正文内部的分段/高亮)。
+pub fn glass_body_label(ui: &mut egui::Ui, text: &str, color: Color32) {
+    styled_label(ui, text, glass_body_format(color));
+}
+
+/// 按 `ui_style` 分流的正文行: 玻璃走 16sp/19 行高(本文件 `glass_body_format`),
+/// 经典走既有 `TypeToken::BodyMedium`(14sp/20 行高)。三个弹窗的正文/追加行
+/// 都走这一个入口, 不在各自文件里各判一次。
+pub fn dialog_body_label(ui: &mut egui::Ui, ui_style: UiStyle, text: &str, color: Color32) {
+    match ui_style {
+        UiStyle::LiquidGlass => glass_body_label(ui, text, color),
+        UiStyle::Classic => {
+            let mut format = crate::theme::type_scale::text_format(
+                crate::theme::type_scale::TypeToken::BodyMedium,
+            );
+            format.color = color;
+            styled_label(ui, text, format);
+        }
+    }
+}
+
+fn classic_shell(
+    ctx: &egui::Context,
+    scheme: &WakeUpColorScheme,
+    dialog_id: &str,
+    title: &str,
+    body: impl FnOnce(&mut egui::Ui, f32),
+    buttons: impl FnOnce(&mut egui::Ui, f32),
+) -> egui::Response {
+    let dialog_width = ctx
+        .viewport_rect()
+        .width()
+        .clamp(CLASSIC_MIN_WIDTH_DP, CLASSIC_MAX_WIDTH_DP);
+    let content_width = dialog_width - 2.0 * CLASSIC_PADDING_DP;
+    Area::new(Id::new((dialog_id, "panel")))
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(scheme.surface_container_high)
+                .corner_radius(corner_radius(ShapeToken::ExtraLarge))
+                .inner_margin(Margin::same(CLASSIC_PADDING_DP as i8))
+                .show(ui, |ui| {
+                    ui.set_width(content_width);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let mut title_format = text_format(TypeToken::HeadlineSmall);
+                    title_format.color = scheme.on_surface;
+                    styled_label(ui, title, title_format);
+                    ui.add_space(CLASSIC_TITLE_BOTTOM_DP);
+                    body(ui, content_width);
+                    ui.add_space(CLASSIC_BODY_BUTTON_GAP_DP);
+                    buttons(ui, content_width);
+                });
+        })
+        .response
+}
+
+fn glass_shell(
+    ctx: &egui::Context,
+    scheme: &WakeUpColorScheme,
+    dialog_id: &str,
+    title: &str,
+    body: impl FnOnce(&mut egui::Ui, f32),
+    buttons: impl FnOnce(&mut egui::Ui, f32),
+) -> egui::Response {
+    let viewport_width = ctx.viewport_rect().width();
+    let outer_width = (viewport_width - 2.0 * GLASS_SIDE_MARGIN_DP)
+        .min(GLASS_MAX_WIDTH_DP)
+        .max(0.0);
+    let content_width = (outer_width - 2.0 * GLASS_CONTENT_PAD_LEFT_RIGHT as f32).max(0.0);
+    let button_width = (outer_width - 2.0 * GLASS_BUTTON_PAD as f32).max(0.0);
+    Area::new(Id::new((dialog_id, "panel")))
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(scheme.surface_container_high)
+                .corner_radius(GLASS_CORNER_RADIUS_DP)
+                .show(ui, |ui| {
+                    ui.set_width(outer_width);
+                    Frame::new()
+                        .inner_margin(Margin {
+                            left: GLASS_CONTENT_PAD_LEFT_RIGHT,
+                            right: GLASS_CONTENT_PAD_LEFT_RIGHT,
+                            top: GLASS_CONTENT_PAD_TOP,
+                            bottom: GLASS_CONTENT_PAD_BOTTOM,
+                        })
+                        .show(ui, |ui| {
+                            ui.set_width(content_width);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            glass_title_label(ui, title, scheme.on_surface);
+                            ui.add_space(GLASS_TITLE_BODY_GAP_DP);
+                            body(ui, content_width);
+                        });
+                    Frame::new()
+                        .inner_margin(Margin::same(GLASS_BUTTON_PAD))
+                        .show(ui, |ui| {
+                            ui.set_width(button_width);
+                            buttons(ui, button_width);
+                        });
+                });
+        })
+        .response
+}
+
+/// 共用外壳。先画挡板(铺满视口, `Order::Foreground`, 挡住下面内容的点击,
+/// 自身点击不关闭弹窗、不穿透), 再画弹窗本体(另一个同层 `Area`, 在挡板
+/// 之后显示, 居中)。`body`/`buttons` 分别画正文区与按钮区, 都收到可用
+/// 内容宽度; 两个闭包里对动作/错误态等跨帧字段的赋值由调用方按改造前
+/// 既有写法自行捕获外部 `&mut` 局部变量, 本函数不引入返回值类型参数。
+pub fn dialog_shell(
+    ctx: &egui::Context,
+    scheme: &WakeUpColorScheme,
+    ui_style: UiStyle,
+    dark: bool,
+    dialog_id: &str,
+    title: &str,
+    body: impl FnOnce(&mut egui::Ui, f32),
+    buttons: impl FnOnce(&mut egui::Ui, f32),
+) -> egui::Response {
+    let viewport = ctx.viewport_rect();
+    Area::new(Id::new((dialog_id, "scrim")))
+        .order(Order::Foreground)
+        .fixed_pos(viewport.min)
+        .show(ctx, |ui| {
+            ui.allocate_rect(viewport, Sense::click_and_drag());
+            ui.painter()
+                .rect_filled(viewport, 0.0, scrim_color(ui_style, dark));
+        });
+
+    match ui_style {
+        UiStyle::LiquidGlass => glass_shell(ctx, scheme, dialog_id, title, body, buttons),
+        UiStyle::Classic => classic_shell(ctx, scheme, dialog_id, title, body, buttons),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Context, Event, Modifiers, PointerButton, RawInput, Shape};
+
+    fn scheme() -> WakeUpColorScheme {
+        crate::theme::palette::light_scheme()
+    }
+
+    fn app_ctx() -> Context {
+        let ctx = Context::default();
+        crate::theme::fonts::install_fonts(&ctx);
+        // 关动画, 与仓库其余 Area 测试同款手法: egui 0.38 无
+        // `Context::style()`/`style_mut`, 用 `all_styles_mut` 一把清零。
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        ctx
+    }
+
+    fn base_input(width: f32, height: f32) -> RawInput {
+        RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(width, height),
+            )),
+            ..Default::default()
+        }
+    }
+
+    fn click_at(pos: egui::Pos2, width: f32, height: f32) -> RawInput {
+        RawInput {
+            events: vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::default(),
+                },
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::default(),
+                },
+            ],
+            ..base_input(width, height)
+        }
+    }
+
+    /// 从一帧 `FullOutput` 的图形里, 找填充色等于 `scheme.surface_container_high`
+    /// 的 `RectShape`, 取它的矩形尺寸/圆角。
+    fn panel_rect_shape(
+        output: &egui::FullOutput,
+        fill: Color32,
+    ) -> (egui::Rect, egui::CornerRadius) {
+        output
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Rect(r) if r.fill == fill => Some((r.rect, r.corner_radius)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("应画出填充色为 {fill:?} 的弹窗底框"))
+    }
+
+    fn run_dialog(
+        ctx: &Context,
+        ui_style: UiStyle,
+        dark: bool,
+        width: f32,
+        height: f32,
+    ) -> egui::FullOutput {
+        let scheme = scheme();
+        let mut out = ctx.run_ui(base_input(width, height), |ui| {
+            dialog_shell(
+                ui.ctx(),
+                &scheme,
+                ui_style,
+                dark,
+                "dialog_shell_test",
+                "标题",
+                |ui, _w| {
+                    ui.label("正文");
+                },
+                |ui, _w| {
+                    let _ = ui.button("确定");
+                },
+            );
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    #[test]
+    fn glass_panel_width_and_corner_radius() {
+        let ctx = app_ctx();
+        // 垫一帧量尺寸帧, 真实几何要到下一帧才稳定(与仓库其余 Area 测试
+        // 同一手法)。
+        let _ = run_dialog(&ctx, UiStyle::LiquidGlass, false, 900.0, 700.0);
+        let frame1 = run_dialog(&ctx, UiStyle::LiquidGlass, false, 900.0, 700.0);
+        let scheme = scheme();
+        let (rect, corner) = panel_rect_shape(&frame1, scheme.surface_container_high);
+        assert!((rect.width() - GLASS_MAX_WIDTH_DP).abs() < 0.5);
+        assert_eq!(
+            corner,
+            egui::CornerRadius::same(GLASS_CORNER_RADIUS_DP as u8)
+        );
+    }
+
+    #[test]
+    fn classic_panel_width_and_corner_radius() {
+        let ctx = app_ctx();
+        let _ = run_dialog(&ctx, UiStyle::Classic, false, 900.0, 700.0);
+        let frame1 = run_dialog(&ctx, UiStyle::Classic, false, 900.0, 700.0);
+        let scheme = scheme();
+        let (rect, corner) = panel_rect_shape(&frame1, scheme.surface_container_high);
+        assert!((rect.width() - CLASSIC_MAX_WIDTH_DP).abs() < 0.5);
+        assert_eq!(
+            corner,
+            egui::CornerRadius::same(corner_radius(ShapeToken::ExtraLarge) as u8)
+        );
+    }
+
+    fn scrim_rect_shape(output: &egui::FullOutput, fill: Color32) -> bool {
+        output.shapes.iter().any(|c| match &c.shape {
+            Shape::Rect(r) => r.fill == fill,
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn scrim_color_glass_light() {
+        let ctx = app_ctx();
+        let _ = run_dialog(&ctx, UiStyle::LiquidGlass, false, 900.0, 700.0);
+        let frame1 = run_dialog(&ctx, UiStyle::LiquidGlass, false, 900.0, 700.0);
+        let expected = Color32::from_black_alpha((GLASS_LIGHT_SCRIM_ALPHA * 255.0).round() as u8);
+        assert!(scrim_rect_shape(&frame1, expected));
+    }
+
+    #[test]
+    fn scrim_color_glass_dark() {
+        let ctx = app_ctx();
+        let _ = run_dialog(&ctx, UiStyle::LiquidGlass, true, 900.0, 700.0);
+        let frame1 = run_dialog(&ctx, UiStyle::LiquidGlass, true, 900.0, 700.0);
+        let expected = Color32::from_black_alpha((GLASS_DARK_SCRIM_ALPHA * 255.0).round() as u8);
+        assert!(scrim_rect_shape(&frame1, expected));
+    }
+
+    #[test]
+    fn scrim_color_classic() {
+        let ctx = app_ctx();
+        let _ = run_dialog(&ctx, UiStyle::Classic, false, 900.0, 700.0);
+        let frame1 = run_dialog(&ctx, UiStyle::Classic, false, 900.0, 700.0);
+        assert!(scrim_rect_shape(&frame1, CLASSIC_SCRIM));
+    }
+
+    /// 弹窗打开时点挡板下面的按钮不应响应——挡板盖在 `Order::Foreground`,
+    /// 挡住中间层内容的点击。先空画两帧再点击(Area 第一帧量尺寸、不可
+    /// 交互), 第三帧才落点击。
+    #[test]
+    fn scrim_blocks_click_to_content_below() {
+        let ctx = app_ctx();
+        let clicked = std::cell::Cell::new(false);
+        let width = 900.0_f32;
+        let height = 700.0_f32;
+        // 中间层按钮放在屏幕左上角, 必然落在挡板矩形内、弹窗矩形外。
+        let button_pos = egui::pos2(40.0, 40.0);
+
+        let run_frame = |input: RawInput| {
+            let scheme = scheme();
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::Area::new(egui::Id::new("below_content"))
+                    .order(egui::Order::Middle)
+                    .fixed_pos(egui::pos2(20.0, 20.0))
+                    .show(ui.ctx(), |ui| {
+                        if ui.button("下层按钮").clicked() {
+                            clicked.set(true);
+                        }
+                    });
+                dialog_shell(
+                    ui.ctx(),
+                    &scheme,
+                    UiStyle::Classic,
+                    false,
+                    "dialog_shell_scrim_test",
+                    "标题",
+                    |ui, _w| {
+                        ui.label("正文");
+                    },
+                    |ui, _w| {
+                        let _ = ui.button("确定");
+                    },
+                );
+            });
+            out.textures_delta.clear();
+        };
+
+        run_frame(base_input(width, height));
+        run_frame(base_input(width, height));
+        run_frame(click_at(button_pos, width, height));
+
+        assert!(!clicked.get(), "挡板下面的按钮不应接收到点击");
+    }
+}

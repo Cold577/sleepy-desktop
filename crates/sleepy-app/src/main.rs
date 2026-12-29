@@ -3762,7 +3762,14 @@ impl eframe::App for ShellApp {
                 // 义务 3: 子页全屏覆盖 = 课表页离开组合作用域, 会话态重置。
                 self.sync_schedule_session_lifecycle(false);
                 if let Some(page) = self.subpages.last().copied() {
-                    self.paint_subpage(ui, page, scheme, settings_style);
+                    self.paint_subpage(
+                        ui,
+                        page,
+                        scheme,
+                        settings_style,
+                        sleepy_app::host::prefs_bridge::to_shell_ui_style(ui_style),
+                        dark,
+                    );
                 }
             }
             ShellFrameDecision::Main {
@@ -4304,6 +4311,8 @@ impl ShellApp {
         page: Subpage,
         scheme: &WakeUpColorScheme,
         settings_style: SettingsStyle,
+        ui_style: sleepy_app::shell::nav::UiStyle,
+        dark: bool,
     ) {
         let scroll = match page {
             Subpage::WidgetEdit(id) => egui::ScrollArea::vertical().id_salt(("widget_edit", id)),
@@ -4348,15 +4357,20 @@ impl ShellApp {
             }
             match page {
                 Subpage::Mine(route) => self.paint_mine_route(ui, route, scheme, settings_style),
-                Subpage::ImportEntry => self.paint_import_entry(ui, scheme),
+                Subpage::ImportEntry => self.paint_import_entry(ui, scheme, ui_style, dark),
                 Subpage::EditTable => route_seam::edit_table::paint(self, ui, scheme),
                 Subpage::WidgetManagement => route_seam::widget_management::paint(self, ui, scheme),
                 Subpage::WidgetEdit(id) => route_seam::widget_edit::paint(self, ui, scheme, id),
                 Subpage::WidgetGallery => self.paint_widget_gallery(ui, scheme),
                 Subpage::CourseEdit => self.paint_course_edit(ui, scheme),
-                Subpage::SchoolSelect => {
-                    route_seam::school_select::paint(self, ui, scheme, settings_style)
-                }
+                Subpage::SchoolSelect => route_seam::school_select::paint(
+                    self,
+                    ui,
+                    scheme,
+                    settings_style,
+                    ui_style,
+                    dark,
+                ),
                 Subpage::Export => route_seam::export::paint(self, ui, scheme),
                 Subpage::TableReminder => route_seam::table_reminder::paint(self, ui, scheme),
                 Subpage::Holiday => {
@@ -4405,7 +4419,7 @@ impl ShellApp {
             // `NeedsStartDate` 落地时仍停在 `JwWebViewLogin` 子页(窗口已随
             // host 一起丢弃, 本行只管弹框), 取消后才会跳回选校页, 跳转后
             // 本字段已清空不会再画。
-            self.paint_jw_shsmu_start_date(ui, scheme);
+            self.paint_jw_shsmu_start_date(ui, scheme, ui_style, dark);
         });
     }
 
@@ -4536,8 +4550,14 @@ impl ShellApp {
         }
     }
 
-    fn paint_import_entry(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
-        route_seam::import_entry::paint_import_entry(self, ui, scheme)
+    fn paint_import_entry(
+        &mut self,
+        ui: &mut egui::Ui,
+        scheme: &WakeUpColorScheme,
+        ui_style: sleepy_app::shell::nav::UiStyle,
+        dark: bool,
+    ) {
+        route_seam::import_entry::paint_import_entry(self, ui, scheme, ui_style, dark)
     }
 
     /// C05a 续批(断点 A/B): 选校页排队的登录窗口打开请求消费点——装配
@@ -4648,7 +4668,13 @@ impl ShellApp {
     /// 取消: 清掉待确认字段, 按登录窗静默返回选校页处理(同
     /// `JwLoginOutcomeAction::ReturnToSchoolSelectSilently`, 对位安卓
     /// `reply(null)` 分支——没有 errorMsg, 不该凭空造一条提示)。
-    fn paint_jw_shsmu_start_date(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+    fn paint_jw_shsmu_start_date(
+        &mut self,
+        ui: &mut egui::Ui,
+        scheme: &WakeUpColorScheme,
+        ui_style: sleepy_app::shell::nav::UiStyle,
+        dark: bool,
+    ) {
         let Some(pending) = self.jw_shsmu_start_date.as_mut() else {
             return;
         };
@@ -4656,6 +4682,8 @@ impl ShellApp {
         let action = sleepy_app::render::jw_shsmu_start_date::show_jw_shsmu_start_date(
             ui.ctx(),
             scheme,
+            ui_style,
+            dark,
             &mut pending.text,
             &mut pending.is_error,
             &locale,
@@ -4795,7 +4823,13 @@ impl ShellApp {
     /// 落点相同)。「仍要尝试」(:1334-1340, 仅 may_try 时可能产生)=
     /// 复用 `login_shell_config_for` 直接装配登录窗口配置, 走与准入通过
     /// 相同的开窗请求, 不经 `decide_school_select_outcome` 重新判定。
-    fn paint_jw_catalog_notice(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+    fn paint_jw_catalog_notice(
+        &mut self,
+        ui: &mut egui::Ui,
+        scheme: &WakeUpColorScheme,
+        ui_style: sleepy_app::shell::nav::UiStyle,
+        dark: bool,
+    ) {
         let Some(notice) = self.jw_catalog_notice.as_ref() else {
             return;
         };
@@ -4806,6 +4840,8 @@ impl ShellApp {
         let action = sleepy_app::render::jw_catalog_notice::show_jw_catalog_notice(
             ui.ctx(),
             scheme,
+            ui_style,
+            dark,
             &school_name,
             message_key,
             may_try,
@@ -4978,9 +5014,15 @@ impl ShellApp {
     /// u11r 弹窗分发(:598-764): 纯作息命名框 → 新建确认框 → 加课冲突框;
     /// pendingSelection 勾选界面独立于 preview。桌面经典形态 Area+Frame,
     /// 玻璃光学分支归 CI(与复制弹窗同款折算)。
-    fn paint_import_dialogs(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+    fn paint_import_dialogs(
+        &mut self,
+        ui: &mut egui::Ui,
+        scheme: &WakeUpColorScheme,
+        ui_style: sleepy_app::shell::nav::UiStyle,
+        dark: bool,
+    ) {
         if self.pending_jw_update_confirm.is_some() {
-            self.paint_jw_update_confirm_dialog(ui, scheme);
+            self.paint_jw_update_confirm_dialog(ui, scheme, ui_style, dark);
             return;
         }
         if self.pending_selection_preview.is_some() {
@@ -5004,7 +5046,13 @@ impl ShellApp {
     /// 教务更新确认弹窗(对位 `JwImportActivity.kt:760-790`): 画
     /// `render::jw_update_confirm::show_jw_update_confirm`, 确认/取消/
     /// 点外部分别落到 `handle_jw_update_confirm`/`handle_jw_update_cancel`。
-    fn paint_jw_update_confirm_dialog(&mut self, ui: &mut egui::Ui, scheme: &WakeUpColorScheme) {
+    fn paint_jw_update_confirm_dialog(
+        &mut self,
+        ui: &mut egui::Ui,
+        scheme: &WakeUpColorScheme,
+        ui_style: sleepy_app::shell::nav::UiStyle,
+        dark: bool,
+    ) {
         let Some(pending) = self.pending_jw_update_confirm.as_ref() else {
             return;
         };
@@ -5014,6 +5062,8 @@ impl ShellApp {
         let action = sleepy_app::render::jw_update_confirm::show_jw_update_confirm(
             ui.ctx(),
             scheme,
+            ui_style,
+            dark,
             &diff,
             is_applying,
             &locale,
@@ -11513,7 +11563,14 @@ mod host_edit_save_wiring {
                 ..Default::default()
             };
             let mut out = c.run_ui(input, |ui| {
-                app.paint_subpage(ui, Subpage::EditTable, &scheme, style);
+                app.paint_subpage(
+                    ui,
+                    Subpage::EditTable,
+                    &scheme,
+                    style,
+                    sleepy_app::shell::nav::UiStyle::Classic,
+                    false,
+                );
             });
             out.textures_delta.clear();
         };
@@ -11692,7 +11749,9 @@ mod host_import_preview_wiring {
                 events,
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(input, |ui| app.paint_import_entry(ui, &scheme));
+            let mut out = ctx.run_ui(input, |ui| {
+                app.paint_import_entry(ui, &scheme, sleepy_app::shell::nav::UiStyle::Classic, false)
+            });
             out.textures_delta.clear();
             out
         };
@@ -13803,7 +13862,14 @@ mod app_closeout_delete_entry {
             ..Default::default()
         };
         let mut out = c.run_ui(input, |ui| {
-            app.paint_subpage(ui, Subpage::EditTable, &scheme, style);
+            app.paint_subpage(
+                ui,
+                Subpage::EditTable,
+                &scheme,
+                style,
+                sleepy_app::shell::nav::UiStyle::Classic,
+                false,
+            );
         });
         out.textures_delta.clear();
         out
@@ -13846,7 +13912,14 @@ mod app_closeout_delete_entry {
             ..base.clone()
         };
         let mut mid = c.run_ui(press, |ui| {
-            app.paint_subpage(ui, Subpage::EditTable, &scheme, style);
+            app.paint_subpage(
+                ui,
+                Subpage::EditTable,
+                &scheme,
+                style,
+                sleepy_app::shell::nav::UiStyle::Classic,
+                false,
+            );
         });
         mid.textures_delta.clear();
         let release = egui::RawInput {
@@ -13859,7 +13932,14 @@ mod app_closeout_delete_entry {
             ..base
         };
         let mut out = c.run_ui(release, |ui| {
-            app.paint_subpage(ui, Subpage::EditTable, &scheme, style);
+            app.paint_subpage(
+                ui,
+                Subpage::EditTable,
+                &scheme,
+                style,
+                sleepy_app::shell::nav::UiStyle::Classic,
+                false,
+            );
         });
         out.textures_delta.clear();
     }
@@ -13950,7 +14030,14 @@ mod app_closeout_edit_toast {
             ..Default::default()
         };
         let mut out = c.run_ui(input, |ui| {
-            app.paint_subpage(ui, Subpage::EditTable, &scheme, style);
+            app.paint_subpage(
+                ui,
+                Subpage::EditTable,
+                &scheme,
+                style,
+                sleepy_app::shell::nav::UiStyle::Classic,
+                false,
+            );
         });
         out.textures_delta.clear();
         out
@@ -14337,7 +14424,14 @@ mod app_closeout_pending_new {
             ..Default::default()
         };
         let mut out = c.run_ui(input, |ui| {
-            app.paint_subpage(ui, Subpage::EditTable, &scheme, style);
+            app.paint_subpage(
+                ui,
+                Subpage::EditTable,
+                &scheme,
+                style,
+                sleepy_app::shell::nav::UiStyle::Classic,
+                false,
+            );
         });
         out.textures_delta.clear();
         let text = resolve_string("edit_table_delete");
@@ -14943,7 +15037,14 @@ mod app_closeout_a11y {
         let scheme = sleepy_app::theme::palette::light_scheme();
         let style = app.settings_style(UiStyle::Classic);
         let mut out = c.run_ui(a11y_input(), |ui| {
-            app.paint_subpage(ui, Subpage::EditTable, &scheme, style);
+            app.paint_subpage(
+                ui,
+                Subpage::EditTable,
+                &scheme,
+                style,
+                sleepy_app::shell::nav::UiStyle::Classic,
+                false,
+            );
         });
         clear_textures(&mut out);
         let labels = node_labels(&out);
@@ -15506,7 +15607,9 @@ mod app_closeout_diag_host {
             .as_mut()
             .unwrap()
             .report_raw_error("解析失败：未找到课表");
-        let texts = frame_texts(|ui| app.paint_import_entry(ui, &scheme));
+        let texts = frame_texts(|ui| {
+            app.paint_import_entry(ui, &scheme, sleepy_app::shell::nav::UiStyle::Classic, false)
+        });
         let hits: Vec<&(String, egui::Color32)> = texts
             .iter()
             .filter(|t| t.0 == "解析失败：未找到课表")
@@ -15535,7 +15638,9 @@ mod app_closeout_diag_host {
             .as_mut()
             .unwrap()
             .report_raw_error("坏数据");
-        let texts = frame_texts(|ui| app.paint_import_entry(ui, &scheme));
+        let texts = frame_texts(|ui| {
+            app.paint_import_entry(ui, &scheme, sleepy_app::shell::nav::UiStyle::Classic, false)
+        });
         assert!(
             texts.iter().any(|t| t.0 == "坏数据" && t.1 == scheme.error),
             "入口内联红字; 实得 {texts:?}"
@@ -15561,7 +15666,9 @@ mod app_closeout_diag_host {
                 steps_done: 0,
             },
         );
-        let texts = frame_texts(|ui| app.paint_import_entry(ui, &scheme));
+        let texts = frame_texts(|ui| {
+            app.paint_import_entry(ui, &scheme, sleepy_app::shell::nav::UiStyle::Classic, false)
+        });
         for label in ["步骤 1 / 9", "打包排查全量包…", "0%"] {
             assert!(
                 texts.iter().any(|t| t.0 == label),
@@ -15690,7 +15797,9 @@ mod app_closeout_diag_host {
             ..Default::default()
         };
         let frame = |app: &mut ShellApp| -> Vec<String> {
-            let mut out = ctx.run_ui(input(), |ui| app.paint_import_entry(ui, &scheme));
+            let mut out = ctx.run_ui(input(), |ui| {
+                app.paint_import_entry(ui, &scheme, sleepy_app::shell::nav::UiStyle::Classic, false)
+            });
             out.textures_delta.clear();
             out.shapes
                 .iter()
@@ -16287,7 +16396,14 @@ mod holiday_route_wiring {
         let scheme = sleepy_app::theme::palette::light_scheme();
         let style = app.settings_style(UiStyle::Classic);
         let mut out = ctx.run_ui(subpage_input(), |ui| {
-            app.paint_subpage(ui, page, &scheme, style);
+            app.paint_subpage(
+                ui,
+                page,
+                &scheme,
+                style,
+                sleepy_app::shell::nav::UiStyle::Classic,
+                false,
+            );
         });
         out.textures_delta.clear();
         out.shapes
@@ -16312,7 +16428,14 @@ mod holiday_route_wiring {
         let scheme = sleepy_app::theme::palette::light_scheme();
         let style = app.settings_style(UiStyle::Classic);
         let mut layout = ctx.run_ui(subpage_input(), |ui| {
-            app.paint_subpage(ui, page, &scheme, style);
+            app.paint_subpage(
+                ui,
+                page,
+                &scheme,
+                style,
+                sleepy_app::shell::nav::UiStyle::Classic,
+                false,
+            );
         });
         layout.textures_delta.clear();
         let pos = layout
@@ -16339,7 +16462,14 @@ mod holiday_route_wiring {
             ..subpage_input()
         };
         let mut mid = ctx.run_ui(press, |ui| {
-            app.paint_subpage(ui, page, &scheme, style);
+            app.paint_subpage(
+                ui,
+                page,
+                &scheme,
+                style,
+                sleepy_app::shell::nav::UiStyle::Classic,
+                false,
+            );
         });
         mid.textures_delta.clear();
         let release = egui::RawInput {
@@ -16352,7 +16482,14 @@ mod holiday_route_wiring {
             ..subpage_input()
         };
         let mut out = ctx.run_ui(release, |ui| {
-            app.paint_subpage(ui, page, &scheme, style);
+            app.paint_subpage(
+                ui,
+                page,
+                &scheme,
+                style,
+                sleepy_app::shell::nav::UiStyle::Classic,
+                false,
+            );
         });
         out.textures_delta.clear();
     }
