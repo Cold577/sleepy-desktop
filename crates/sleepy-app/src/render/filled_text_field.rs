@@ -833,6 +833,7 @@ mod tests {
         };
         let mut outer_rect = Rect::NOTHING;
         let mut output = ctx.run_ui(input, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             let before = ui.next_widget_position();
             filled_text_field(
                 ui,
@@ -876,6 +877,7 @@ mod tests {
         };
         let mut outer_rect = Rect::NOTHING;
         let mut output = ctx.run_ui(input, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             let before = ui.next_widget_position();
             filled_text_field(
                 ui,
