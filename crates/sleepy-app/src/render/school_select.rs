@@ -59,7 +59,7 @@ fn school_endpoint_line(school: &School) -> Option<String> {
 
 /// `SchoolStatusBadge` 直译(:1188-1222): `supported` 直接 `return`(:1196),
 /// 判定按 status 字面值分支(`_ => return` 的隐含分支覆盖 `unverified`/
-/// `grad_unverified`, 2026-10-18 用户定令 unverified 列表静默, 与
+/// `grad_unverified`, unverified 在列表中不显示, 与
 /// `is_unverified()` 等价但避免误把 `grad_supported` 一并挡掉——
 /// `is_supported()` 把 `grad_supported` 算作"受支持", 口径与这里的徽章
 /// 分支不同, 不能共用)。返回文案与色对(bg, fg), 色对取自
@@ -197,64 +197,73 @@ fn show_classic_school_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, school
             .map_or(0.0, |galley| galley.size().y);
     let row_height = text_height.max(ICON_BOX);
 
-    let row_response = egui::Frame::new()
-        .inner_margin(Margin::symmetric(ROW_PAD_H as i8, ROW_PAD_V as i8))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.set_min_height(row_height);
-                ui.spacing_mut().item_spacing.x = 0.0;
-                let (box_rect, _) = ui.allocate_exact_size(Vec2::splat(ICON_BOX), Sense::hover());
-                ui.painter().rect_filled(
-                    box_rect,
-                    corner_radius(ShapeToken::Small),
-                    scheme.primary_container,
-                );
-                paint_icon(
-                    ui.painter(),
-                    &SCHOOL_OUTLINED,
-                    Rect::from_center_size(box_rect.center(), Vec2::splat(ICON_SIZE)),
-                    scheme.on_primary_container,
-                );
-                ui.add_space(ICON_GAP);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(text_width, text_height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_width(text_width);
-                        ui.horizontal(|ui| {
-                            ui.set_min_height(first_line_height);
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            if let Some((label, bg, fg)) = &badge {
-                                show_status_badge_chip(ui, label, *bg, *fg);
-                                ui.add_space(BADGE_GAP);
+    // 整行连同行下发丝线包进同一个零纵向间距的 scope: egui 默认
+    // `item_spacing.y` 会插在 Frame 与紧随其后的发丝线矩形之间, 这里不能
+    // 借用外层列表的间距(由调用方按分组/列表项口径单独设), 必须自己清零。
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let row_response = egui::Frame::new()
+            .inner_margin(Margin::symmetric(ROW_PAD_H as i8, ROW_PAD_V as i8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(row_height);
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let (box_rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(ICON_BOX), Sense::hover());
+                    ui.painter().rect_filled(
+                        box_rect,
+                        corner_radius(ShapeToken::Small),
+                        scheme.primary_container,
+                    );
+                    paint_icon(
+                        ui.painter(),
+                        &SCHOOL_OUTLINED,
+                        Rect::from_center_size(box_rect.center(), Vec2::splat(ICON_SIZE)),
+                        scheme.on_primary_container,
+                    );
+                    ui.add_space(ICON_GAP);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(text_width, text_height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(text_width);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.horizontal(|ui| {
+                                ui.set_min_height(first_line_height);
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                if let Some((label, bg, fg)) = &badge {
+                                    show_status_badge_chip(ui, label, *bg, *fg);
+                                    ui.add_space(BADGE_GAP);
+                                }
+                                ui.add(egui::Label::new(name_galley.clone()));
+                            });
+                            if let Some(galley) = endpoint_galley {
+                                ui.add(egui::Label::new(galley));
                             }
-                            ui.add(egui::Label::new(name_galley.clone()));
-                        });
-                        if let Some(galley) = endpoint_galley {
-                            ui.add(egui::Label::new(galley));
-                        }
-                    },
-                );
-            });
-        })
-        .response;
+                        },
+                    );
+                });
+            })
+            .response;
 
-    let interact = ui.interact(
-        row_response.rect,
-        ui.scope_id()
-            .with(("classic_school_row", school.stable_key())),
-        Sense::click(),
-    );
+        let interact = ui.interact(
+            row_response.rect,
+            ui.scope_id()
+                .with(("classic_school_row", school.stable_key())),
+            Sense::click(),
+        );
 
-    let (divider_rect, _) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(
-        divider_rect,
-        0.0,
-        with_alpha(scheme.outline_variant, alpha::HAIRLINE),
-    );
+        let (divider_rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().rect_filled(
+            divider_rect,
+            0.0,
+            with_alpha(scheme.outline_variant, alpha::HAIRLINE),
+        );
 
-    interact.clicked()
+        interact.clicked()
+    })
+    .inner
 }
 
 /// `SchoolRow` 玻璃分支直译(:1098-1113), 与 `RecentSchoolsCard` 玻璃分支里
@@ -332,6 +341,9 @@ fn show_classic_recent_card(
         .corner_radius(group_corner_dp(style))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
+            // 标题与说明之间、说明到首行学校(经 add_space(4.0))之间、及
+            // 逐所学校之间, 安卓 Column 都没有额外纵向间距, 这里清零。
+            ui.spacing_mut().item_spacing.y = 0.0;
             let mut title_format = text_format(TypeToken::TitleMedium);
             title_format.color = scheme.primary;
             ui.add(egui::Label::new(egui::text::LayoutJob::single_section(
@@ -370,6 +382,9 @@ fn show_glasmio_recent_card(
     recent: &[School],
 ) -> Option<SchoolSelectAction> {
     let mut action = None;
+    // 标题 Frame 与说明 Frame 是两次独立 `Frame::show`, 中间的纵向间距
+    // 由这个函数自己的 `ui` 控制, 这里清零, 两者之间按安卓 Column 无间距。
+    ui.spacing_mut().item_spacing.y = 0.0;
     ui.add_space(8.0);
     egui::Frame::new()
         .inner_margin(Margin {
@@ -490,53 +505,61 @@ fn show_classic_custom_url_entry_row(ui: &mut egui::Ui, scheme: &WakeUpColorSche
     let text_height = title_galley.size().y + subtitle_galley.size().y;
     let row_height = text_height.max(ICON_BOX);
 
-    let row_response = egui::Frame::new()
-        .inner_margin(Margin::symmetric(ROW_PAD_H as i8, ROW_PAD_V as i8))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.set_min_height(row_height);
-                ui.spacing_mut().item_spacing.x = 0.0;
-                let (box_rect, _) = ui.allocate_exact_size(Vec2::splat(ICON_BOX), Sense::hover());
-                ui.painter().rect_filled(
-                    box_rect,
-                    corner_radius(ShapeToken::Small),
-                    scheme.primary,
-                );
-                paint_icon(
-                    ui.painter(),
-                    &LINK_OUTLINED,
-                    Rect::from_center_size(box_rect.center(), Vec2::splat(ICON_SIZE)),
-                    scheme.on_primary,
-                );
-                ui.add_space(ICON_GAP);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(text_width, text_height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_width(text_width);
-                        ui.add(egui::Label::new(title_galley.clone()));
-                        ui.add(egui::Label::new(subtitle_galley.clone()));
-                    },
-                );
-            });
-        })
-        .response;
+    // 同 `show_classic_school_row`: 整行与行下发丝线包进零纵向间距的
+    // scope, 标题与副标题之间也清零(安卓 Column 无间距)。
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let row_response = egui::Frame::new()
+            .inner_margin(Margin::symmetric(ROW_PAD_H as i8, ROW_PAD_V as i8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(row_height);
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let (box_rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(ICON_BOX), Sense::hover());
+                    ui.painter().rect_filled(
+                        box_rect,
+                        corner_radius(ShapeToken::Small),
+                        scheme.primary,
+                    );
+                    paint_icon(
+                        ui.painter(),
+                        &LINK_OUTLINED,
+                        Rect::from_center_size(box_rect.center(), Vec2::splat(ICON_SIZE)),
+                        scheme.on_primary,
+                    );
+                    ui.add_space(ICON_GAP);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(text_width, text_height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(text_width);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.add(egui::Label::new(title_galley.clone()));
+                            ui.add(egui::Label::new(subtitle_galley.clone()));
+                        },
+                    );
+                });
+            })
+            .response;
 
-    let interact = ui.interact(
-        row_response.rect,
-        ui.scope_id().with("classic_custom_url_entry_row"),
-        Sense::click(),
-    );
+        let interact = ui.interact(
+            row_response.rect,
+            ui.scope_id().with("classic_custom_url_entry_row"),
+            Sense::click(),
+        );
 
-    let (divider_rect, _) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(
-        divider_rect,
-        0.0,
-        with_alpha(scheme.outline_variant, alpha::HAIRLINE),
-    );
+        let (divider_rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().rect_filled(
+            divider_rect,
+            0.0,
+            with_alpha(scheme.outline_variant, alpha::HAIRLINE),
+        );
 
-    interact.clicked()
+        interact.clicked()
+    })
+    .inner
 }
 
 /// `SectionHeader` 直译(:1010-1028): 外边距上下 8、左右 4; 字母用
@@ -659,9 +682,9 @@ fn show_alphabet_index_bar(
     }
 }
 
-/// 选校页主绘制函数。返回 `Some(SchoolSelectAction)` 当且仅当用户点中
-/// 一所 `can_import()` 为真的学校 (对位安卓 "点击仍发生, Activity 层
-/// 把关实际导航" 的语义)。
+/// 选校页主绘制函数。经典主题下点中任意一行学校都返回
+/// `Some(SchoolSelectAction)`, 是否真的可导入由路由层把关(对位安卓
+/// "点击仍发生, Activity 层把关实际导航" 的语义)。
 pub fn show_school_select(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -807,6 +830,13 @@ pub fn show_school_select(
                     // (ScrollArea 内容布局坐标恒定, 不随滚动偏移重算)。
                     let content_top = ui.cursor().top();
 
+                    // 列表项之间的间距(安卓 LazyColumn :455 `spacedBy`):
+                    // 经典 2、玻璃 0。同一分组内的分组标题与它名下的学校、
+                    // 以及学校彼此之间算同一个列表项, 间距清零; 各列表项
+                    // (最近学校卡/自定义教务入口行/各分组)之间才用这个值。
+                    let item_gap = if style.is_glasmio() { 0.0 } else { 2.0 };
+                    ui.spacing_mut().item_spacing.y = item_gap;
+
                     // `showRecentSchools = query.isBlank() && recentSchools.isNotEmpty()`。
                     if query_blank {
                         let recent = recent_schools(recent_keys, schools);
@@ -822,6 +852,7 @@ pub fn show_school_select(
                         }
                     }
 
+                    ui.spacing_mut().item_spacing.y = item_gap;
                     // 自定义教务链接入口行(school-select-look-custom-url 批):
                     // 最近学校卡后、首个字母分组前恒显示, 有无搜索词都显示
                     // (:477-491)。点击只把焦点交给搜索框, 不产生
@@ -832,8 +863,10 @@ pub fn show_school_select(
                     }
 
                     for section in &sections {
+                        ui.spacing_mut().item_spacing.y = item_gap;
                         let header_top = show_section_header(ui, scheme, &section.letter);
                         new_offsets.push((section.letter.clone(), header_top - content_top));
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         for (index, school) in section.schools.iter().enumerate() {
                             if show_school_row(ui, scheme, style, school, index > 0, false) {
                                 action = Some(SchoolSelectAction::SchoolSelected(school.clone()));
@@ -1104,6 +1137,21 @@ mod tests {
         shapes.iter().find_map(|cs| walk(&cs.shape, text))
     }
 
+    /// 同 `find_text_pos`, 但额外返回 galley 尺寸, 拼成完整矩形(顶边=
+    /// `pos.y`, 底边=`pos.y + size.y`), 供校验"某行文字底边与另一行文字
+    /// 顶边贴合"一类断言用。
+    fn find_text_rect(shapes: &[egui::epaint::ClippedShape], text: &str) -> Option<egui::Rect> {
+        fn walk(shape: &egui::Shape, text: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Text(ts) => (ts.galley.text() == text)
+                    .then(|| egui::Rect::from_min_size(ts.pos, ts.galley.size())),
+                egui::Shape::Vec(nested) => nested.iter().find_map(|s| walk(s, text)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|cs| walk(&cs.shape, text))
+    }
+
     /// 二十二所学校各占一个首字母(A..V), 分组数大于二十, 用于校验超出
     /// 视口时索引栏仍能把最后一组滚进可见区域。
     fn many_section_schools() -> Vec<School> {
@@ -1261,6 +1309,22 @@ mod tests {
             }
         }
         shapes.iter().any(|cs| walk(&cs.shape, color))
+    }
+
+    /// 同 `find_rect_with_fill`, 但返回匹配到的矩形本身(而不只是
+    /// 是否存在), 供校验矩形边界位置用。
+    fn find_rect_with_fill_rect(
+        shapes: &[egui::epaint::ClippedShape],
+        color: egui::Color32,
+    ) -> Option<egui::Rect> {
+        fn walk(shape: &egui::Shape, color: egui::Color32) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Rect(r) => (r.fill == color).then_some(r.rect),
+                egui::Shape::Vec(nested) => nested.iter().find_map(|s| walk(s, color)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|cs| walk(&cs.shape, color))
     }
 
     #[test]
@@ -1484,6 +1548,60 @@ mod tests {
         assert_eq!(
             state.query, "z",
             "点击入口后搜索框应获得焦点, 发 Event::Text 应能写进 query"
+        );
+    }
+
+    #[test]
+    fn classic_school_row_name_and_url_lines_touch_with_no_gap() {
+        // 经典主题下一所有网址的学校(无徽章, 简化为单纯测两行文字间距):
+        // 校名(第一行)与协议·网址(第二行)之间不应再带 egui 默认纵向
+        // item_spacing, 发丝线也应紧贴行底(用图标盒的底边 + 行下内边距
+        // ROW_PAD_V 14.0 还原出行交互矩形的理论下边, 与发丝线顶边比较)。
+        let s = scheme();
+        let sc = school("aaurl", "有网址大学", "https://x.example");
+        let ctx = egui::Context::default();
+
+        // 画两帧让字体/布局状态稳定, 再捕获第三帧的形状。
+        for _ in 0..2 {
+            run_frame(&ctx, 480.0, 200.0, vec![], |ui| {
+                show_classic_school_row(ui, &s, &sc);
+            });
+        }
+        let output = run_frame_capture(&ctx, 480.0, 200.0, vec![], |ui| {
+            show_classic_school_row(ui, &s, &sc);
+        });
+
+        let name_rect =
+            find_text_rect(&output.shapes, &sc.name).expect("应能找到校名文字, 取其矩形");
+        let url_text =
+            find_text_containing(&output.shapes, "x.example").expect("应能找到网址文字内容");
+        let url_rect = find_text_rect(&output.shapes, &url_text).expect("应能找到网址文字矩形");
+        assert!(
+            (url_rect.top() - name_rect.bottom()).abs() < 0.5,
+            "网址文字顶边应贴合校名文字底边(误差 0.5 内): name_bottom={}, url_top={}",
+            name_rect.bottom(),
+            url_rect.top()
+        );
+
+        // 图标盒(primary_container 底色)在这所学校(无徽章、文字两行高度
+        // 小于 36 见方图标盒)下与行内容区等高, 其底边 + 行下内边距
+        // ROW_PAD_V(14.0, 对位 `show_classic_school_row` 内同名常量)即
+        // 行交互矩形的理论下边。
+        const ROW_PAD_V: f32 = 14.0;
+        let icon_box_rect = find_rect_with_fill_rect(&output.shapes, s.primary_container)
+            .expect("应能找到图标盒底色矩形");
+        let expected_row_bottom = icon_box_rect.bottom() + ROW_PAD_V;
+
+        let divider_rect = find_rect_with_fill_rect(
+            &output.shapes,
+            with_alpha(s.outline_variant, alpha::HAIRLINE),
+        )
+        .expect("应能找到行下发丝线矩形");
+        assert!(
+            (divider_rect.top() - expected_row_bottom).abs() < 0.5,
+            "发丝线顶边应等于行交互矩形底边(误差 0.5 内): row_bottom={}, divider_top={}",
+            expected_row_bottom,
+            divider_rect.top()
         );
     }
 }
