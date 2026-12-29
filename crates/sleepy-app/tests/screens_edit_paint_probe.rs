@@ -9,6 +9,7 @@ use egui::{Context, Event, Key, Modifiers, PointerButton, RawInput, Shape};
 use sleepy_app::render::edit_paint::{
     show_course_editor, show_occurrence_editor, CourseEditAction, OccurrenceEditAction,
 };
+use sleepy_app::render::strings::resolve_string;
 use sleepy_app::screens::edit::course_editor::CourseEditor;
 use sleepy_app::screens::edit::course_occurrence::CourseOccurrence;
 use sleepy_app::screens::edit::occurrence_editor::OccurrenceEditor;
@@ -475,6 +476,25 @@ fn course_week_thumb_centers(out: &egui::FullOutput, primary: egui::Color32) -> 
     centers
 }
 
+/// 周次范围卡的轨道段("周次范围"标题之后 120 内、`fill` 底色、高 16 的矩
+/// 形): 终点<最大周时右侧轨道段(seg3)一定会画出来, 取其中最靠右的那个的
+/// 右边缘, 用来精确反推真实 track_width, 不靠"两拇指间距只在终点=最大周
+/// 时才等于轨道宽"的假设。
+fn course_week_track_segment_right(out: &egui::FullOutput, fill: egui::Color32) -> Option<f32> {
+    let title_y = text_pos(out, "周次范围").y;
+    out.shapes
+        .iter()
+        .filter_map(|cl| match &cl.shape {
+            Shape::Rect(r) if r.fill == fill && (r.rect.height() - 16.0).abs() < 0.5 => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .filter(|r| r.center().y > title_y && r.center().y < title_y + 120.0)
+        .map(|r| r.right())
+        .max_by(|a, b| a.partial_cmp(b).unwrap())
+}
+
 /// 和生产代码 `range_thumb_x` 同一套公式(本地复制一份, 不碰私有函数): 端点
 /// 落在 左边+2/右边-2, 中间档位在轨道两端各收口 8 再线性插值。
 fn test_range_thumb_x(left: f32, track_width: f32, min: i32, max: i32, v: i32) -> f32 {
@@ -721,35 +741,44 @@ fn glass_week_slider_drag_start_changes_value() {
     assert_eq!((ed.start_week, ed.end_week), (1, 16));
     let scheme = light_scheme();
     let base = base_input();
-    let mut warm = c.run_ui(base.clone(), |ui| {
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                show_course_editor(
-                    ui,
-                    &scheme,
-                    &mut ed,
-                    true,
-                    false,
-                    "",
-                    DEFAULT_TIME_JSON,
-                    16,
-                    true,
-                );
-            });
-    });
-    warm.textures_delta.clear();
+    let paint = |c: &Context, ed: &mut CourseEditor, input: RawInput| -> egui::FullOutput {
+        let mut out = c.run_ui(input, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    show_course_editor(
+                        ui,
+                        &scheme,
+                        ed,
+                        true,
+                        false,
+                        "",
+                        DEFAULT_TIME_JSON,
+                        16,
+                        true,
+                    );
+                });
+        });
+        out.textures_delta.clear();
+        out
+    };
+    let warm = paint(&c, &mut ed, base.clone());
     let thumbs = glass_week_thumb_rects(&warm);
     assert_eq!(thumbs.len(), 2, "应恰好两个周次滑杆玻璃拇指: {thumbs:?}");
     let left = thumbs[0].center().x - INSET;
     let width = (thumbs[1].center().x - thumbs[0].center().x) + 2.0 * INSET;
     let target_x = test_glass_thumb_x(left, width, INSET, 1, 16, 10);
-    let pos = egui::pos2(target_x, thumbs[0].center().y);
+    let start_pos = thumbs[0].center();
+
+    // 目标周 10 的落点(比例 0.6)比起点(比例 0)更靠近终点(比例 1)那一侧的
+    // 中点, 若直接在目标位置单击, 生产代码"按下时离哪只拇指近就拾取哪只"
+    // 的判据会拾取终点而不是起点。按真实拖拽手势: 先按在起点拇指当前位置
+    // 上(保证拾取 Start), 小幅移动确认进入拖拽, 再拖到目标位置, 松开。
     let press = RawInput {
         events: vec![
-            Event::PointerMoved(pos),
+            Event::PointerMoved(start_pos),
             Event::PointerButton {
-                pos,
+                pos: start_pos,
                 button: PointerButton::Primary,
                 pressed: true,
                 modifiers: Modifiers::default(),
@@ -757,51 +786,29 @@ fn glass_week_slider_drag_start_changes_value() {
         ],
         ..base.clone()
     };
-    let mut mid = c.run_ui(press, |ui| {
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                show_course_editor(
-                    ui,
-                    &scheme,
-                    &mut ed,
-                    true,
-                    false,
-                    "",
-                    DEFAULT_TIME_JSON,
-                    16,
-                    true,
-                );
-            });
-    });
-    mid.textures_delta.clear();
+    paint(&c, &mut ed, press);
+    let nudge_pos = egui::pos2(start_pos.x + 1.0, start_pos.y);
+    let nudge = RawInput {
+        events: vec![Event::PointerMoved(nudge_pos)],
+        ..base.clone()
+    };
+    paint(&c, &mut ed, nudge);
+    let drag_pos = egui::pos2(target_x, start_pos.y);
+    let drag = RawInput {
+        events: vec![Event::PointerMoved(drag_pos)],
+        ..base.clone()
+    };
+    paint(&c, &mut ed, drag);
     let release = RawInput {
         events: vec![Event::PointerButton {
-            pos,
+            pos: drag_pos,
             button: PointerButton::Primary,
             pressed: false,
             modifiers: Modifiers::default(),
         }],
         ..base
     };
-    let mut out = c.run_ui(release, |ui| {
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                show_course_editor(
-                    ui,
-                    &scheme,
-                    &mut ed,
-                    true,
-                    false,
-                    "",
-                    DEFAULT_TIME_JSON,
-                    16,
-                    true,
-                );
-            });
-    });
-    out.textures_delta.clear();
+    paint(&c, &mut ed, release);
     assert_eq!(ed.start_week, 10, "拖动起点拇指应改写课程起始周");
 }
 
@@ -1047,22 +1054,34 @@ fn mesh_centers(out: &egui::FullOutput) -> Vec<egui::Pos2> {
     centers
 }
 
-/// 三帧点击(与 `click_course_text` 同口径), 点 `mesh_index` 命中的图标网格
-/// (按 y 再按 x 排序, 卡头顺序不变量保证"删除叉在箭头左边"): 卡头图标(删除叉/
-/// 箭头)是矢量网格而非文字, 找不到 `text_pos` 可命中的文本, 改按网格中心定位。
-fn click_course_icon(
+/// 三帧点击(与 `click_course_text` 同口径), 点 `landmark` 标题同一行里除最
+/// 右侧(折叠箭头)之外的那个图标网格(删除叉): 卡头图标(删除叉/箭头)是矢量
+/// 网格而非文字, 找不到 `text_pos` 可命中的文本, 改按网格中心定位; 不再假定
+/// 全页网格的绝对下标, 只在标题所在行(y 与标题文字 y 接近)内按 x 排序取
+/// 次右侧的一个(最右侧是折叠箭头), 页面别处新增网格不受影响。
+fn click_course_icon_excluding_rightmost(
     c: &Context,
     ed: &mut CourseEditor,
     max_week: i32,
-    mesh_index: usize,
+    landmark: &str,
 ) -> Vec<CourseEditAction> {
     let base = base_input();
     let (mut warm, _) = course_editor_paint(c, base.clone(), ed, max_week);
     warm.textures_delta.clear();
     let (mut first, _) = course_editor_paint(c, base.clone(), ed, max_week);
     first.textures_delta.clear();
-    let centers = mesh_centers(&first);
-    let pos = centers[mesh_index];
+    let landmark_y = text_pos(&first, landmark).y;
+    let mut row: Vec<egui::Pos2> = mesh_centers(&first)
+        .into_iter()
+        .filter(|p| (p.y - landmark_y).abs() < 30.0)
+        .collect();
+    row.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
+    assert!(
+        row.len() >= 2,
+        "标题 {landmark} 所在行应至少有删除叉与折叠箭头两个图标网格: {row:?}"
+    );
+    row.pop(); // 去掉最右侧的折叠箭头, 剩下最靠右的就是删除叉。
+    let pos = *row.last().expect("应剩下删除叉所在的网格中心");
     let press = RawInput {
         events: vec![
             Event::PointerMoved(pos),
@@ -1122,7 +1141,7 @@ fn delete_icon_click_emits_only_remove_block() {
     let mut second = ed.blocks[0].clone();
     second.id = first_id + 1;
     ed.blocks.push(second); // 两张卡才有删除叉(can_remove)。
-    let actions = click_course_icon(&c, &mut ed, 16, 0);
+    let actions = click_course_icon_excluding_rightmost(&c, &mut ed, 16, "时段 1");
     assert_eq!(
         actions,
         vec![CourseEditAction::RemoveBlock(first_id)],
@@ -1142,7 +1161,16 @@ fn click_course_text_with_can_save(
     text: &str,
 ) -> Vec<CourseEditAction> {
     let scheme = light_scheme();
-    let base = base_input();
+    // 页面变长后默认 900 视口装不下"创建课程"按钮(位于页面底部), 找不到
+    // 文字; 加高视口到 3000(同 switch_click_emits_action_exactly_once 的
+    // 写法)。
+    let base = RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(600.0, 3000.0),
+        )),
+        ..Default::default()
+    };
     let paint = |input: RawInput, ed: &mut CourseEditor, actions: &mut Vec<CourseEditAction>| {
         c.run_ui(input, |ui| {
             egui::ScrollArea::vertical()
@@ -1507,6 +1535,9 @@ fn opening_editor_scrolls_target_block_to_top() {
     );
     assert!(ed.blocks[2].expanded, "落地卡应展开");
 
+    // 视口只有 400 高, 装不下三张卡(展开的落地卡本身就远超 400), 不能再
+    // 假定 block_card_rects 能一次画出三张; 改用目标卡自己的标题文字
+    // ("时段 3")定位, 它在视口里的位置不受前面卡有没有画出来的影响。
     let base = RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::pos2(0.0, 0.0),
@@ -1514,7 +1545,8 @@ fn opening_editor_scrolls_target_block_to_top() {
         )),
         ..Default::default()
     };
-    let mut rects = Vec::new();
+    let title = "时段 3".to_string();
+    let mut title_y = None;
     // 空画几帧, 给 scroll_to_rect 的滚动动画(默认 0.1-0.3s)足够的时间走完;
     // 显式推进 time, 不依赖真实墙钟速度。
     for frame in 0..8 {
@@ -1541,14 +1573,17 @@ fn opening_editor_scrolls_target_block_to_top() {
                 });
         });
         out.textures_delta.clear();
-        rects = block_card_rects(&out, scheme.surface_container_high);
+        title_y = Some(text_pos(&out, &title).y);
     }
-    assert_eq!(rects.len(), 3, "应画出三张时段卡: {rects:?}");
-    let third_top = rects[2].top();
-    let scrolled_to_bottom = (rects[2].bottom() - 400.0).abs() <= 2.0;
+    let title_y = title_y.expect("应画出至少一帧");
+    // 贴顶: 标题文字应落在卡片顶内边距(14)附近, 留足够余量覆盖标题行自身
+    // 高度的一半。滚到底: 内容不够长时 scroll_to_rect 会被夹到最大偏移,
+    // 落地卡标题就落在靠近视口底部而不是顶部。
+    let near_top = title_y <= 40.0;
+    let near_bottom = title_y >= 400.0 - 40.0;
     assert!(
-        third_top.abs() <= 2.0 || scrolled_to_bottom,
-        "第三张卡顶边应贴视口顶部(误差2以内), 或内容不够长时滚到底: top={third_top} rects={rects:?}"
+        near_top || near_bottom,
+        "落地卡标题应贴视口顶部(誤差40以内), 或内容不够长时滚到底: title_y={title_y}"
     );
     assert_eq!(
         ed.pending_scroll_block_id, None,
@@ -1623,7 +1658,10 @@ fn manual_scroll_after_landing_is_not_pulled_back() {
         ..base.clone()
     };
     let out = paint(&c, &mut ed, scroll_input);
-    let after_scroll_top = block_card_rects(&out, scheme.surface_container_high)[2].top();
+    // 视口只有 400 高, 装不下三张卡(尤其展开的落地卡), 不能再假定
+    // block_card_rects 能画出三张; 改用落地卡自己的标题文字("时段 3")
+    // 定位, 它在视口里的位置不受前面卡有没有完整画出来的影响。
+    let after_scroll_top = text_pos(&out, "时段 3").y;
 
     // 再空画几帧: 不应再被拉回视口顶部, pending 已清空, 不会重新触发滚动。
     let mut last_top = after_scroll_top;
@@ -1637,7 +1675,7 @@ fn manual_scroll_after_landing_is_not_pulled_back() {
                 ..base.clone()
             },
         );
-        last_top = block_card_rects(&out, scheme.surface_container_high)[2].top();
+        last_top = text_pos(&out, "时段 3").y;
     }
     assert!(
         (last_top - after_scroll_top).abs() <= 2.0,
@@ -1678,9 +1716,42 @@ fn new_course_has_no_pending_scroll_and_offset_stays_zero() {
     out.textures_delta.clear();
     let rects = block_card_rects(&out, scheme.surface_container_high);
     assert_eq!(rects.len(), 1, "新建课程只有一张默认时段卡: {rects:?}");
+
+    // 页面标题(heading)之前现在还有基础信息卡/周次范围卡, 时段卡本就不在
+    // 内容顶部, rects[0].top() 不该拿来跟 0 比。改成跟另一个从未触发过
+    // land() 滚动逻辑的独立 Context/编辑器画出的同一张页面比, 用页面
+    // 第一行文字(标题)的位置是否一致, 验证"没有发生滚动"(ScrollArea 偏移
+    // 为 0)这件事, 不再假定时段卡贴在内容顶部。
+    let title_text = resolve_string("create_course");
+    let landed_title_y = text_pos(&out, &title_text).y;
+
+    let c2 = ctx();
+    c2.all_styles_mut(|style| style.animation_time = 0.0);
+    let mut ed2 = CourseEditor::new(None, None, None, 12);
+    // 不调用 land(), 作为"从未发生滚动"的基线。
+    let mut baseline = c2.run_ui(base_input(), |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                show_course_editor(
+                    ui,
+                    &scheme,
+                    &mut ed2,
+                    true,
+                    false,
+                    "",
+                    DEFAULT_TIME_JSON,
+                    16,
+                    false,
+                );
+            });
+    });
+    baseline.textures_delta.clear();
+    let baseline_title_y = text_pos(&baseline, &title_text).y;
+
     assert!(
-        rects[0].top().abs() <= 2.0,
-        "新建课程未发生任何滚动, 唯一一张卡应仍在视口顶部附近: {rects:?}"
+        (landed_title_y - baseline_title_y).abs() <= 0.5,
+        "新建课程未发生任何滚动, 标题位置应与未触发 land() 滚动逻辑的基线一致: landed={landed_title_y} baseline={baseline_title_y}"
     );
 }
 
@@ -1721,8 +1792,16 @@ fn course_week_slider_dragging_start_past_end_clamps_to_end() {
     let warm = paint(&c, &mut ed, base.clone());
     let centers = course_week_thumb_centers(&warm, scheme.primary);
     assert_eq!(centers.len(), 2, "应恰好两个周次滑杆柄: {centers:?}");
+    // centers[1].x - centers[0].x 只有终点等于最大周(f=1, 生产代码
+    // range_thumb_x 的插值分段不再做内部点的 -16/+8 调整)时才等于真实轨道
+    // 宽度; 这里 end_week=10 < max_week=16, 终点落在内部点, 不能这样反推。
+    // 改成直接读轨道右侧那一段(secondary_container 底、高 16, 终点<max时
+    // 一定会画出来)的右边缘, 与 left(由起点拇指在 f=0 处精确推出, 不受
+    // 调整影响)一起算出真实 track_width。
     let left = centers[0].x - 2.0;
-    let track_width = centers[1].x - centers[0].x;
+    let track_right = course_week_track_segment_right(&warm, scheme.secondary_container)
+        .expect("end_week < max_week 时应画出终点右侧的轨道段");
+    let track_width = track_right - left - 2.0;
     let start_pos = egui::pos2(centers[0].x, centers[0].y);
 
     // 按下在起点拇指上, 拾取 Start。
@@ -1844,7 +1923,15 @@ fn slot_modal_rect(output: &egui::FullOutput, scheme: &WakeUpColorScheme) -> egu
         .shapes
         .iter()
         .find_map(|cl| match &cl.shape {
-            Shape::Rect(r) if r.fill == scheme.surface_container_high => Some(r.rect),
+            // 时段卡外壳(block_card_rects)现在也用 surface_container_high
+            // 底(课程编辑页第 1 步外观改动), 光按底色找会先命中背后的时段
+            // 卡; course_edit_modal 用圆角 28(ShapeToken::ExtraLarge), 时段
+            // 卡用圆角 16(ShapeToken::Large), 加上圆角过滤区分开。
+            Shape::Rect(r)
+                if r.fill == scheme.surface_container_high && r.corner_radius.nw == 28 =>
+            {
+                Some(r.rect)
+            }
             _ => None,
         })
         .expect("弹窗已打开, 应能找到弹窗底色矩形")
@@ -2028,8 +2115,16 @@ fn edge_candidate_row_click_on_blank_area_emits_action() {
 fn slot_dialog_open_blocks_clicks_to_page_behind() {
     let c = ctx();
     let mut ed = course_editor_for_slot_dialogs();
-    // 先不开弹窗, 找到背后"新增一个上课时段"按钮的位置。
-    let base = base_input();
+    // 先不开弹窗, 找到背后"新增一个上课时段"按钮的位置。页面变长后默认
+    // 900 视口装不下这个按钮(位于时段卡列表之后), 加高视口到 3000(同
+    // switch_click_emits_action_exactly_once 的写法)。
+    let base = RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(600.0, 3000.0),
+        )),
+        ..Default::default()
+    };
     let before = paint_course_editor(&c, &mut ed, base.clone()).0;
     let add_slot_pos = text_pos(&before, "新增一个上课时段");
     ed.edge_pick_target = Some(1);
