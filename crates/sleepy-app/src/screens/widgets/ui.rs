@@ -1738,7 +1738,8 @@ mod appearance_toggle_tests {
         });
         probe.textures_delta.clear();
 
-        // 两个开关轨道同形状, 第二个(胶囊)紧随课程色标记开关之后。
+        // 三条开关行同形状: 课程色标记、剩余课程胶囊、滚动三条开关行
+        // (滚动分区同样有一个开关轨道, WidgetEditScrollSection 安卓源码同理)。
         let mut hits = Vec::new();
         for c in &probe.shapes {
             if let Shape::Rect(r) = &c.shape {
@@ -1750,7 +1751,8 @@ mod appearance_toggle_tests {
                 }
             }
         }
-        assert_eq!(hits.len(), 2, "标准预览族应画出两条开关行");
+        hits.sort_by(|a, b| a.y.partial_cmp(&b.y).unwrap());
+        assert_eq!(hits.len(), 3, "课程色标记、剩余课程胶囊、滚动三条开关行");
         let pos = hits[1];
         click(&ctx, &scheme, &state, pos);
         let action = release(&ctx, &scheme, &state, pos);
