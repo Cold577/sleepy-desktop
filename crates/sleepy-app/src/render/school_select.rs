@@ -5,12 +5,14 @@
 //! school-select-look 批: 补齐搜索框/计数行/分组标题/字母索引栏的像素面
 //! (:230-300 索引栏显示条件与换算、:350-400 搜索框与计数行、:430-540 列表
 //! 与索引栏横排、:1010-1090 SectionHeader/AlphabetIndexBar)。本批固定范围:
-//! 不碰同城推荐卡、自定义教务网址入口与学校行外观——这三块仍留给后续批次。
+//! 不碰同城推荐卡、自定义教务网址入口与学校行外观——后两块已分别在
+//! school-select-look-row 批与网址直连批补齐, 同城推荐卡仍留给后续批次。
 //!
 //! school-select-look-row 批: 补学校行外观与最近学校卡(:556-586
 //! RecentSchoolsCard、:1095-1172 SchoolRow、:1188-1222 SchoolStatusBadge、
 //! :507-525 分组/索引栏列表外壳)、修点击拦截(对位 `isClickable` 语义)。
-//! 仍不碰: 同城推荐卡、自定义教务网址入口。
+//! 自定义教务网址入口已在之后的网址直连批补齐(见 show_classic_url_direct_row)。
+//! 仍不碰: 同城推荐卡。
 
 use egui::{Color32, FontId, Margin, Rect, Sense, Vec2};
 
@@ -642,11 +644,12 @@ fn show_classic_url_direct_row(
         let mut format = text_format(TypeToken::BodyLarge);
         format.font_id.family = medium_family();
         format.color = scheme.primary;
-        ui.painter().layout_no_wrap(
-            resolve_string("url_direct_login"),
-            format.font_id,
-            format.color,
-        )
+        let mut job =
+            egui::text::LayoutJob::single_section(resolve_string("url_direct_login"), format);
+        job.wrap.max_width = text_width;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        ui.painter().layout_job(job)
     };
     let url_galley = {
         let mut format = text_format(TypeToken::BodySmall);
@@ -1946,6 +1949,39 @@ mod tests {
             }
             other => panic!("点击网址直连行应返回自定义教务条目, 网址为补全后的值: {other:?}"),
         }
+    }
+
+    #[test]
+    fn url_direct_row_title_truncates_instead_of_overflowing_row() {
+        const ROW_PAD_H: f32 = 4.0;
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let schools = five_section_schools();
+        let ctx = egui::Context::default();
+        let mut state = SchoolSelectState::new();
+        // 很长的网址: 行很窄时标题("直接用此 URL 登录")本身也要跟着截断,
+        // 不能像 layout_no_wrap 那样直接画出行内容区右边。
+        state.query =
+            "https://totally-unknown-xyz-with-a-very-long-hostname-for-this-test.example.org/path"
+                .to_string();
+
+        let total_width = 120.0;
+        for _ in 0..2 {
+            run_frame(&ctx, total_width, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+        let title = resolve_string("url_direct_login");
+        let output = run_frame_capture(&ctx, total_width, 600.0, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+        });
+        let title_rect = find_text_rect(&output.shapes, &title).expect("应能找到网址直连标题");
+        let content_right = total_width - ROW_PAD_H;
+        assert!(
+            title_rect.right() <= content_right + 0.5,
+            "标题文字右边({})不应超出行内容区右边({content_right})",
+            title_rect.right()
+        );
     }
 
     #[test]

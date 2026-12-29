@@ -186,7 +186,7 @@ fn unverified_sibling_cannot_redirect_to_supported_undergraduate_entry() {
         match_school(&undergraduate.url, &catalog),
         Some(undergraduate.clone())
     );
-    assert!(match_school(&graduate.url, &[graduate.clone()]).is_none());
+    assert!(match_school(&graduate.url, std::slice::from_ref(&graduate)).is_none());
 }
 
 #[test]
@@ -278,6 +278,9 @@ fn typed_custom_unknown_url_and_supported_portal_fallback_remain_available() {
     assert!(custom[0].can_import());
 
     let known = school("T", "大学", "https://jw.example.edu.cn/", Some("qz"));
-    let matched = select("https://portal.example.edu.cn/", &[known.clone()]);
+    let matched = select(
+        "https://portal.example.edu.cn/",
+        std::slice::from_ref(&known),
+    );
     assert_eq!(matched, vec![known]);
 }
