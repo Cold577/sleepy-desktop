@@ -114,13 +114,14 @@ pub fn show_import_preview(
     has_export_hook: bool,
 ) -> Option<PreviewPaintAction> {
     let mut action = None;
-    // 标题列(L1410 spacedBy 6): preview_title + subtitle。
+    // 标题列(ImportSheet.kt:1388-1803 新量): preview_title + subtitle,
+    // 标题字阶改 TitleLarge, 列后间距改 16。
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = LAYOUT.title_spacing_dp;
         styled_label(
             ui,
             preview_title(),
-            TypeToken::TitleMedium,
+            TypeToken::TitleLarge,
             scheme.on_surface,
         );
         let (subtitle, is_new) = preview_subtitle(preview.target_table_id, target_table_name);
@@ -131,7 +132,7 @@ pub fn show_import_preview(
         };
         styled_label(ui, &subtitle, TypeToken::BodySmall, subtitle_color);
     });
-    ui.add_space(LAYOUT.body_spacing_dp);
+    ui.add_space(PREVIEW_TITLE_BOTTOM_DP);
     // 指标卡行(L1438 spacedBy 8; L1787 pad v12/h10 内 spacedBy 4)。
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = LAYOUT.metric_row_gap_dp;
@@ -156,14 +157,19 @@ pub fn show_import_preview(
     // 正文分区(滚动区; 分区序 = preview_sections_with_warning 单点)。
     let sections =
         crate::screens::import::preview_ui::preview_sections_with_warning(preview, parser_warning);
-    // 外层是 egui::Area, 其可用高度沿用上一帧弹窗的实际高度; 改按窗口
+    // 钉住动作区提前取值(L1657-1743): 开关个数决定钉住区预留高度,
+    // 必须在算滚动区可用高度之前拿到, 否则预留高度仍是旧的固定值。
+    let pinned = state.pinned_actions(preview.target_table_id);
+    let pinned_actions_height =
+        PREVIEW_PINNED_ACTIONS_BASE_DP + pinned.switches.len() as f32 * PREVIEW_SWITCH_ROW_DP;
+    // 外层是 egui::Modal, 其可用高度沿用上一帧弹窗的实际高度; 改按窗口
     // 高度现算, 避免正文每帧更矮、裁掉诊断行与导出按钮(线上两条测试找不到
     // 「导出排查全量包」)。
     let header_used = ui.min_rect().height();
     let scroll_limit = (ui.ctx().content_rect().height()
         - PREVIEW_WINDOW_MARGIN_DP
         - header_used
-        - PREVIEW_PINNED_ACTIONS_DP)
+        - pinned_actions_height)
         .max(120.0);
     egui::ScrollArea::vertical()
         .max_height(scroll_limit)
@@ -247,53 +253,46 @@ pub fn show_import_preview(
     // P2-4 (b): 基线 ImportPreviewDialog(ImportSheet.kt:1388)无 dumpProgress 入参, 导出经
     // onExportDiagnostics 回到 Activity, 进度卡只在 Activity 级弹窗内
     // (JwImportActivity.kt:1426-1442/:1508-1551); 本弹窗不画进度卡。
-    // 钉住动作区(L1657-1743): 恒在滚动区外, 开关组 + 取消/确认。
-    let pinned = state.pinned_actions(preview.target_table_id);
-    ui.add_space(LAYOUT.action_column_gap_dp);
+    // 钉住动作区(L1657-1743): 恒在滚动区外, 开关组 + 取消/确认; 正文滚动区
+    // 之后、动作区之前的间距改 24。
+    ui.add_space(PREVIEW_ACTIONS_TOP_DP);
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = LAYOUT.action_column_gap_dp;
         for switch in &pinned.switches {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = LAYOUT.switch_row_gap_dp;
-                let mut checked = switch.checked;
-                ui.add_enabled(switch.enabled, egui::Checkbox::new(&mut checked, ""));
-                ui.vertical(|ui| {
-                    styled_label(ui, switch.title, TypeToken::BodyMedium, scheme.on_surface);
-                    styled_label(
-                        ui,
-                        switch.subtitle,
-                        TypeToken::BodySmall,
-                        scheme.on_surface_variant,
-                    );
-                });
-                if checked != switch.checked {
-                    action = Some(match switch.id {
-                        "backup" => PreviewPaintAction::ToggleBackup(checked),
-                        _ => PreviewPaintAction::ToggleAppend(checked),
-                    });
-                }
-            });
+            paint_option_switch_row(ui, scheme, switch, &mut action);
         }
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = LAYOUT.action_row_gap_dp;
+            use crate::render::strings::resolve_string;
+            ui.spacing_mut().item_spacing.x = DECISION_BUTTON_GAP_DP;
+            let available = ui.available_width();
+            let button_width = ((available - DECISION_BUTTON_GAP_DP) / 2.0).max(0.0);
             for button in &pinned.buttons {
                 match button {
                     PreviewAction::Cancel => {
-                        if ui
-                            .add_enabled(pinned.cancel_enabled, egui::Button::new("取消"))
-                            .clicked()
-                        {
+                        let label = resolve_string("cancel");
+                        if paint_decision_block_button(
+                            ui,
+                            scheme,
+                            button_width,
+                            &label,
+                            None,
+                            scheme.on_surface_variant,
+                            pinned.cancel_enabled,
+                        ) {
                             action = Some(PreviewPaintAction::Cancel);
                         }
                     }
                     PreviewAction::Apply => {
-                        if ui
-                            .add_enabled(
-                                pinned.apply_enabled,
-                                egui::Button::new("确认").fill(scheme.primary),
-                            )
-                            .clicked()
-                        {
+                        let label = resolve_string("import_confirm");
+                        if paint_decision_block_button(
+                            ui,
+                            scheme,
+                            button_width,
+                            &label,
+                            Some(scheme.primary),
+                            scheme.on_primary,
+                            pinned.apply_enabled,
+                        ) {
                             if let Some((backup, append)) = state.apply() {
                                 action = Some(PreviewPaintAction::Apply {
                                     backup_original: backup,
@@ -307,6 +306,111 @@ pub fn show_import_preview(
         });
     });
     action
+}
+
+/// 开关行(ImportSheet.kt:1388-1803 新量 ImportOptionSwitch): 左文字列/右
+/// 开关, 垂直居中, 间距 10; 标题 bodyLarge onSurface, 副标题 bodySmall
+/// onSurfaceVariant, 两行间距 0; 文字列宽 = 行宽 - 开关宽 52 - 间距 10,
+/// 过长换行; 开关用 render/settings.rs::material_switch, 禁用时
+/// add_enabled_ui 只包住开关本身。先量文字高度再定行高, 用
+/// allocate_ui_with_layout, 不用 horizontal 套 vertical。
+fn paint_option_switch_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    switch: &crate::screens::import::preview_ui::OptionSwitch,
+    action: &mut Option<PreviewPaintAction>,
+) {
+    use crate::render::settings::{material_switch, SWITCH_TRACK_H_DP, SWITCH_TRACK_W_DP};
+    let row_width = ui.available_width();
+    let text_width = (row_width - SWITCH_TRACK_W_DP - LAYOUT.switch_row_gap_dp).max(0.0);
+    let mut title_format = text_format(TypeToken::BodyLarge);
+    title_format.color = scheme.on_surface;
+    let mut title_job =
+        egui::text::LayoutJob::single_section(switch.title.to_string(), title_format);
+    title_job.wrap.max_width = text_width;
+    let mut subtitle_format = text_format(TypeToken::BodySmall);
+    subtitle_format.color = scheme.on_surface_variant;
+    let mut subtitle_job =
+        egui::text::LayoutJob::single_section(switch.subtitle.to_string(), subtitle_format);
+    subtitle_job.wrap.max_width = text_width;
+    let title_height = ui.painter().layout_job(title_job.clone()).size().y;
+    let subtitle_height = ui.painter().layout_job(subtitle_job.clone()).size().y;
+    let row_height = (title_height + subtitle_height).max(SWITCH_TRACK_H_DP);
+    ui.allocate_ui_with_layout(
+        egui::vec2(row_width, row_height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(text_width);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add(egui::Label::new(title_job));
+                ui.add(egui::Label::new(subtitle_job));
+            });
+            ui.add_space(LAYOUT.switch_row_gap_dp);
+            let mut checked = switch.checked;
+            if switch.enabled {
+                material_switch(ui, scheme, &mut checked);
+            } else {
+                ui.add_enabled_ui(false, |ui| {
+                    material_switch(ui, scheme, &mut checked);
+                });
+            }
+            if checked != switch.checked {
+                *action = Some(match switch.id {
+                    "backup" => PreviewPaintAction::ToggleBackup(checked),
+                    _ => PreviewPaintAction::ToggleAppend(checked),
+                });
+            }
+        },
+    );
+}
+
+/// 取消/确认整块可点按钮(不用默认 egui::Button): 高 40、全圆角(半径 20)、
+/// 文字 LabelLarge 居中; 禁用时底色 on_surface*0.12、文字 on_surface*0.38
+/// (两键同一禁用态口径, 同 jw_update_confirm.rs::DISABLED_CONTAINER_ALPHA)。
+fn paint_decision_block_button(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    width: f32,
+    label: &str,
+    container: Option<Color32>,
+    content: Color32,
+    enabled: bool,
+) -> bool {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, DECISION_BUTTON_HEIGHT_DP), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let (fill, text_color) = if enabled {
+        (container, content)
+    } else {
+        (
+            Some(crate::render::theme::with_alpha(
+                scheme.on_surface,
+                DECISION_BUTTON_DISABLED_CONTAINER_ALPHA,
+            )),
+            crate::render::theme::with_alpha(
+                scheme.on_surface,
+                DECISION_BUTTON_DISABLED_CONTENT_ALPHA,
+            ),
+        )
+    };
+    if let Some(fill) = fill {
+        ui.painter()
+            .rect_filled(rect, DECISION_BUTTON_HEIGHT_DP / 2.0, fill);
+    }
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        text_format(TypeToken::LabelLarge).font_id,
+        text_color,
+    );
+    enabled && response.clicked()
 }
 
 /// P3-1 进度卡组件单点(控制器裁决 a/d): 错误弹窗卡规格逐值对位
@@ -433,11 +537,25 @@ const GLASS_GROUP_PAD_V: i8 = 4;
 const PAGE_PAD_H: i8 = 20;
 const PAGE_PAD_V: i8 = 8;
 
-/// 预览弹窗外的窗口留白: 上下各 24, 加弹窗 Frame 自身 inner_margin 上下各
-/// 20(main.rs paint_conflict_preview 的 Area+Frame)。
-const PREVIEW_WINDOW_MARGIN_DP: f32 = 88.0;
-/// 正文滚动区之下钉住的诊断折叠行/开关/导出导入按钮区预留高度(沿用原值)。
-const PREVIEW_PINNED_ACTIONS_DP: f32 = 140.0;
+/// 预览弹窗外的窗口留白: 上下各 24, 加弹窗 egui::Modal frame 自身
+/// inner_margin 上下各 24(main.rs paint_conflict_preview)。
+const PREVIEW_WINDOW_MARGIN_DP: f32 = 96.0;
+/// 标题列之后的间距(ImportSheet.kt:1388-1803 新量)。
+const PREVIEW_TITLE_BOTTOM_DP: f32 = 16.0;
+/// 滚动正文之后、动作区之前的间距(ImportSheet.kt:1388-1803 新量)。
+const PREVIEW_ACTIONS_TOP_DP: f32 = 24.0;
+/// 钉住动作区预留高度按内容算的基数: 滚动区到按钮行的间距 24 + 按钮行高 40。
+const PREVIEW_PINNED_ACTIONS_BASE_DP: f32 = 64.0;
+/// 每条开关行预留高度(行间距 12 + 开关轨道高 32 左右量出的整数近似值)。
+const PREVIEW_SWITCH_ROW_DP: f32 = 76.0;
+/// 取消/确认两键间距。
+const DECISION_BUTTON_GAP_DP: f32 = 8.0;
+/// 取消/确认两键高度。
+const DECISION_BUTTON_HEIGHT_DP: f32 = 40.0;
+/// 禁用态底色乘数(on_surface, 同 jw_update_confirm.rs::DISABLED_CONTAINER_ALPHA)。
+const DECISION_BUTTON_DISABLED_CONTAINER_ALPHA: f32 = 0.12;
+/// 禁用态文字乘数(on_surface, 同 jw_update_confirm.rs::DISABLED_CONTENT_ALPHA)。
+const DECISION_BUTTON_DISABLED_CONTENT_ALPHA: f32 = 0.38;
 
 /// 入口行图标(:1013/1023/1032/1041/1050/1059): 经典 Outlined / 玻璃 Rounded;
 /// PasteText 行同款双实体(:1004 Icons.Rounded.Description / Icons.Outlined.

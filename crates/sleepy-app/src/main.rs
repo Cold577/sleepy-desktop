@@ -5720,28 +5720,39 @@ impl ShellApp {
             &self.repo.prefs().get_language(),
         );
         let mut action = None;
-        egui::Area::new(egui::Id::unique("import_preview_dialog"))
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        // u13-draft 续: 裸 Area+Frame 换 egui::Modal(与
+        // show_format_help_dialog/jw_update_confirm 同款), 挡板点击/Esc
+        // 经 should_close() 归并到既有 Cancel 分支, 正在导入时
+        // preview_dialog_state.dismiss() 吞掉、弹窗保留, 行为不变。
+        let window_width = ui.ctx().content_rect().width();
+        let dialog_width = (window_width - 48.0).clamp(280.0, 560.0);
+        let content_width = (dialog_width - 48.0).max(0.0);
+        let frame = egui::Frame::new()
+            .fill(scheme.surface_container_high)
+            .corner_radius(sleepy_app::theme::shape::corner_radius(
+                sleepy_app::theme::shape::ShapeToken::ExtraLarge,
+            ))
+            .inner_margin(egui::Margin::same(24));
+        let modal_response = egui::Modal::new(egui::Id::unique("import_preview_dialog"))
+            .frame(frame)
             .show(ui.ctx(), |ui| {
-                egui::Frame::new()
-                    .fill(scheme.surface_container)
-                    .corner_radius(16.0)
-                    .inner_margin(egui::Margin::same(20))
-                    .show(ui, |ui| {
-                        action = sleepy_app::render::import::show_import_preview(
-                            ui,
-                            scheme,
-                            preview,
-                            &mut self.preview_dialog_state,
-                            &target_name,
-                            parser_warning.as_deref(),
-                            // P1-4: 钩子按来源 — ImportSheet 路 false(:719/:1394),
-                            // WebView Activity 路恒挂(:825)。P2-4 (b): 进度卡
-                            // 撤出预览弹窗, 宿主改 Activity 级错误弹窗。
-                            self.import_from_jw_activity,
-                        );
-                    });
+                ui.set_width(content_width);
+                action = sleepy_app::render::import::show_import_preview(
+                    ui,
+                    scheme,
+                    preview,
+                    &mut self.preview_dialog_state,
+                    &target_name,
+                    parser_warning.as_deref(),
+                    // P1-4: 钩子按来源 — ImportSheet 路 false(:719/:1394),
+                    // WebView Activity 路恒挂(:825)。P2-4 (b): 进度卡
+                    // 撤出预览弹窗, 宿主改 Activity 级错误弹窗。
+                    self.import_from_jw_activity,
+                );
             });
+        if action.is_none() && modal_response.should_close() {
+            action = Some(sleepy_app::render::import::PreviewPaintAction::Cancel);
+        }
         match action {
             Some(PreviewPaintAction::Apply {
                 backup_original,
@@ -16524,6 +16535,176 @@ mod app_closeout_diag_host {
                 .iter()
                 .any(|t| t == "步骤 1 / 9" || t == "打包排查全量包…"),
             "预览弹窗不画进度卡; 实得 {texts:?}",
+        );
+    }
+
+    // u13-draft 续: 裸 Area+Frame 换 egui::Modal, 点弹窗外的挡板应等同
+    // 取消, 走 PreviewPaintAction::Cancel → dismiss() → import_preview 清空
+    // (与 format_help_dialog_modal_blocks_background_click 同款先例: 点击
+    // 拆移动/按下/抬起三帧, 断言前先清零 animation_time 并空画几帧)。
+    #[test]
+    fn android_preview_backdrop_click_dismisses_dialog() {
+        let (mut app, id) = diag_app();
+        app.import_preview = Some(preview_for(&app, id));
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let base = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(900.0, 1400.0),
+            )),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let preview = app.import_preview.clone().unwrap();
+            let mut out = ctx.run_ui(base(), |ui| {
+                app.paint_conflict_preview(ui, &scheme, &preview);
+            });
+            out.textures_delta.clear();
+        }
+        // 弹窗居中(900 宽时限宽 560), 左上角空白处点一次应命中挡板。
+        let outside = egui::pos2(5.0, 5.0);
+        let mut press = base();
+        press.events = vec![
+            egui::Event::PointerMoved(outside),
+            egui::Event::PointerButton {
+                pos: outside,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+            egui::Event::PointerButton {
+                pos: outside,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            },
+        ];
+        let preview = app.import_preview.clone().unwrap();
+        let mut out = ctx.run_ui(press, |ui| {
+            app.paint_conflict_preview(ui, &scheme, &preview);
+        });
+        out.textures_delta.clear();
+        assert!(app.import_preview.is_none(), "点挡板应等同取消, 预览应清空");
+    }
+
+    // 正在导入时点挡板不应关闭: PreviewDialogState::dismiss() 在
+    // is_applying 时返回 None, 弹窗保留(:1388 ImportPreviewDialog 无
+    // onDismissRequest 在应用中生效的分支)。
+    #[test]
+    fn android_preview_backdrop_click_does_not_dismiss_while_applying() {
+        let (mut app, id) = diag_app();
+        app.import_preview = Some(preview_for(&app, id));
+        app.preview_dialog_state.set_applying(true);
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let base = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(900.0, 1400.0),
+            )),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let preview = app.import_preview.clone().unwrap();
+            let mut out = ctx.run_ui(base(), |ui| {
+                app.paint_conflict_preview(ui, &scheme, &preview);
+            });
+            out.textures_delta.clear();
+        }
+        let outside = egui::pos2(5.0, 5.0);
+        let mut press = base();
+        press.events = vec![
+            egui::Event::PointerMoved(outside),
+            egui::Event::PointerButton {
+                pos: outside,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+            egui::Event::PointerButton {
+                pos: outside,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            },
+        ];
+        let preview = app.import_preview.clone().unwrap();
+        let mut out = ctx.run_ui(press, |ui| {
+            app.paint_conflict_preview(ui, &scheme, &preview);
+        });
+        out.textures_delta.clear();
+        assert!(app.import_preview.is_some(), "正在导入时点挡板不应清空预览");
+    }
+
+    // 取消/确认两块等宽, 确认在右(:1722 Row 取消先/确认后, 间距 8, 高 40)。
+    // 确认键有底色(primary)可直接量出矩形; 取消键无底色, 按「紧邻确认键
+    // 左侧、间距 8、宽度与确认键相同」反推期望区间, 核对取消文字落在其中。
+    #[test]
+    fn android_preview_cancel_and_confirm_buttons_equal_width_confirm_on_right() {
+        let (mut app, id) = diag_app();
+        let preview = preview_for(&app, id);
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(900.0, 1400.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = egui::FullOutput::default();
+        for _ in 0..3 {
+            out = ctx.run_ui(input(), |ui| {
+                app.paint_conflict_preview(ui, &scheme, &preview);
+            });
+            out.textures_delta.clear();
+        }
+        let confirm_rect = out
+            .shapes
+            .iter()
+            .find_map(|cl| match &cl.shape {
+                egui::Shape::Rect(r)
+                    if r.fill == scheme.primary && (r.rect.height() - 40.0).abs() < 1.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("确认键矩形(primary 底, 高 40)应上屏"));
+        let cancel_label = sleepy_app::render::strings::resolve_string("cancel");
+        let confirm_label = sleepy_app::render::strings::resolve_string("import_confirm");
+        let find_text_center = |label: &str| -> egui::Pos2 {
+            out.shapes
+                .iter()
+                .find_map(|cl| match &cl.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == label => {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label} 文字应上屏"))
+        };
+        let cancel_center = find_text_center(&cancel_label);
+        let confirm_center = find_text_center(&confirm_label);
+        assert!(
+            confirm_center.x > cancel_center.x,
+            "确认按钮应落在取消右侧: 取消中心={cancel_center:?} 确认中心={confirm_center:?}"
+        );
+        // 取消键紧邻确认键左侧、间距 8、宽度与确认键相同(同一 button_width
+        // 变量), 期望取消键矩形左右边界如下, 文字中心应落在其中。
+        const GAP: f32 = 8.0;
+        let expected_cancel_right = confirm_rect.left() - GAP;
+        let expected_cancel_left = expected_cancel_right - confirm_rect.width();
+        assert!(
+            cancel_center.x >= expected_cancel_left - 1.0 && cancel_center.x <= expected_cancel_right + 1.0,
+            "取消键应与确认键等宽且紧邻左侧: 期望区间=[{expected_cancel_left}, {expected_cancel_right}] 取消中心={cancel_center:?}"
         );
     }
 
