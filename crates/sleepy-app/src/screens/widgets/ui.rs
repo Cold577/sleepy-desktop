@@ -31,8 +31,8 @@ use crate::screens::widgets::edit::{
     EditSection, EditState, ScrollToggleDecision,
 };
 use crate::screens::widgets::gallery::{
-    card_enabled, gallery_click, GalleryClickOutcome, GalleryInteraction, GalleryRow,
-    GALLERY_COLUMNS,
+    card_enabled, gallery_click, press_begin, press_end, GalleryClickOutcome, GalleryInteraction,
+    GalleryRow, GALLERY_COLUMNS,
 };
 use crate::screens::widgets::management::{
     build_management_page, ManagementAction, ManagementRowKind,
