@@ -379,6 +379,7 @@ fn paint_metric_cards_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, preview
         value_galley: std::sync::Arc<egui::Galley>,
         label_color: Color32,
         value_color: Color32,
+        card_height: f32,
     }
     let mut layouts = Vec::with_capacity(cards.len());
     let mut row_height = 0.0_f32;
@@ -399,20 +400,27 @@ fn paint_metric_cards_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, preview
         let value_galley = ui.painter().layout_job(value_job);
         let content_h =
             label_galley.size().y + LAYOUT.metric_card_spacing_dp + value_galley.size().y;
-        row_height = row_height.max(pad_v * 2.0 + content_h);
+        let card_height = pad_v * 2.0 + content_h;
+        row_height = row_height.max(card_height);
         layouts.push(CardLayout {
             label_galley,
             value_galley,
             label_color,
             value_color: fg,
+            card_height,
         });
     }
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
         for (card, layout) in cards.iter().zip(layouts.into_iter()) {
-            let (rect, _response) =
+            // 占位按整行最高的一张分配(card_width × row_height), 保证横排
+            // 不错位; 底色矩形只画这张卡自己的高度(card_width × card_height)
+            // 并与占位顶边对齐, 矮的卡不跟着拉伸底色。
+            let (slot, _response) =
                 ui.allocate_exact_size(egui::vec2(card_width, row_height), egui::Sense::hover());
+            let rect =
+                egui::Rect::from_min_size(slot.min, egui::vec2(card_width, layout.card_height));
             let painter = ui.painter();
             painter.rect_filled(
                 rect,

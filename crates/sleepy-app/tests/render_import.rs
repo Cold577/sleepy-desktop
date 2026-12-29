@@ -2547,3 +2547,83 @@ fn format_help_dialog_bullet_text_uses_on_surface_variant() {
         .expect("圆点文字应上屏");
     assert_eq!(bullet_glyph.1, scheme.primary, "圆点颜色应保持 primary");
 }
+// 指标卡行(717cc2c 要求各卡按自身内容定高、顶对齐, 实际仍整行拉伸到
+// row_height, 本用例锁回正确行为): 窄宽下用超大课程数撑大 incoming 卡的
+// 数值位数, 让它换行; 冲突/可追加卡 conflict_count=0 恒单行不换行。
+// 三张卡底色矩形(圆角 ShapeToken::Large=16)顶边应相同, incoming 卡更高。
+#[test]
+fn preview_metric_cards_each_sized_to_own_content_top_aligned() {
+    use sleepy_app::screens::import::preview_ui::PreviewDialogState;
+    let scheme = light_scheme();
+    let parsed = sleepy_core::format::schedule_parser::parse(
+        r#"{"name":"T","courses":[{"name":"C","day":1,"startNode":1,"step":1,"startWeek":1,"endWeek":2,"type":0}],"tableInfo":{"timeList":[{"node":1,"startTime":"08:00","endTime":"08:45"}],"nodesPerDay":1}}"#,
+        1,
+        "#FF6750A4",
+    )
+    .unwrap();
+    let mut preview =
+        sleepy_jw::pipeline::preview::create_import_preview(parsed, 1, "甲", &[], Vec::new(), "");
+    // 没有既存课程, conflict_count 恒为 0; 把 incoming 课程数灌到六位数,
+    // 让 incoming 卡的数值文字在窄卡宽下必须换行, 另外两张卡数值仍是 "0"。
+    let one = preview.parse_result.courses[0].clone();
+    preview.parse_result.courses = std::iter::repeat(one).take(100_000).collect();
+    let mut state = PreviewDialogState::new(1);
+
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let input = || RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 900.0),
+        )),
+        ..Default::default()
+    };
+    // 窄宽(260)下三卡等宽均摊, 每张卡宽远小于 100000 的数字不换行所需宽度。
+    let paint = |ui: &mut egui::Ui, state: &mut PreviewDialogState| {
+        let max_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(260.0, 800.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(max_rect), |ui| {
+            ui.set_width(260.0);
+            sleepy_app::render::import::show_import_preview(
+                ui, &scheme, &preview, state, "甲", None, true,
+            );
+        });
+    };
+    let mut warm = ctx.run_ui(input(), |ui| paint(ui, &mut state));
+    warm.textures_delta.clear();
+    let mut out = ctx.run_ui(input(), |ui| paint(ui, &mut state));
+    out.textures_delta.clear();
+    let mut flat = Vec::new();
+    for clipped in &out.shapes {
+        flatten(&clipped.shape, &mut flat);
+    }
+    let cards: Vec<RectShape> = painted_rects(&flat)
+        .into_iter()
+        .filter(|r| r.corner_radius == CornerRadius::same(16))
+        .collect();
+    assert_eq!(cards.len(), 3, "应画出三张指标卡底色矩形: {cards:?}");
+    let mut by_x = cards;
+    by_x.sort_by(|a, b| a.rect.min.x.partial_cmp(&b.rect.min.x).unwrap());
+    let incoming = &by_x[0];
+    let conflict = &by_x[1];
+    let appendable = &by_x[2];
+    assert!(
+        (incoming.rect.min.y - conflict.rect.min.y).abs() < 0.5
+            && (incoming.rect.min.y - appendable.rect.min.y).abs() < 0.5,
+        "三张卡顶边应对齐: incoming={:?} conflict={:?} appendable={:?}",
+        incoming.rect,
+        conflict.rect,
+        appendable.rect
+    );
+    assert!(
+        incoming.rect.height() > conflict.rect.height() + 1.0,
+        "incoming 卡数值换行后应比未换行的 conflict 卡更高: incoming={} conflict={}",
+        incoming.rect.height(),
+        conflict.rect.height()
+    );
+    assert!(
+        (conflict.rect.height() - appendable.rect.height()).abs() < 0.5,
+        "都未换行的 conflict/appendable 两卡高度应相同: conflict={} appendable={}",
+        conflict.rect.height(),
+        appendable.rect.height()
+    );
+}
