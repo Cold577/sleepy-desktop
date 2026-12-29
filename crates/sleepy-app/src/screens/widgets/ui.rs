@@ -493,8 +493,12 @@ fn gallery_card_size(ui: &egui::Ui, variants: &[WidgetVariantInfo], index: usize
     egui::vec2(width, width / ratio_at(&ratios, index))
 }
 
-/// 禁用态淡化系数(既有单点口径, 卡片画面图+字统一消费同一值)。
-const GALLERY_CARD_DISABLED_ALPHA: f32 = 0.38;
+/// 按压态整体缩放系数(基线 WidgetGalleryScreen.kt:541-640 按压反馈: 图+标题
+/// 整块绕卡片矩形中心缩小, 没有过渡动画, 松手/取消立即回 1.0)。
+const GALLERY_CARD_PRESS_SCALE: f32 = 0.98;
+/// 按住移动超过这个距离(px)就取消本次按压, 松手不算点击(基线 :169-185
+/// tryBeginCardPress 互斥 + onDragStart 取消口径)。
+const GALLERY_CARD_PRESS_MOVE_CANCEL_DP: f32 = 8.0;
 
 /// 展开指示箭头外框(dp)。Classic AccordionChevron 固定 24dp 图标盒
 /// (render/expandable_card.rs:138-155 toggle_affordance RotatingChevron
@@ -537,10 +541,20 @@ fn fit_image_rect(container: egui::Rect, image_aspect: f32) -> egui::Rect {
     }
 }
 
+/// 单卡按压起点坐标的临时存储键(跨帧持久, 不进 GalleryInteraction 决策结构:
+/// 这是纯几何缓存, 不是互斥/冷却决策状态)。
+fn gallery_card_press_origin_id(card_key: &str) -> egui::Id {
+    egui::Id::unique(("gallery_card_press_origin", card_key))
+}
+
 /// 画廊卡片: 预览图(占满卡宽, Fit 居中) + 8dp 间距 + 居中两行省略标题
 /// (折叠卡标题带多尺寸后缀时标题右侧加 AccordionChevron, 与标题同一行
 /// 整体居中, 基线 WidgetGalleryScreen.kt:405-413)。整块(图+标题)可点,
-/// 禁用时图与字一起按同一淡化系数变淡(卡片原有占位块口径延续)。
+/// 按下时整块绕卡片中心缩到 GALLERY_CARD_PRESS_SCALE(无过渡动画); 同一时刻
+/// 全画廊只有一张卡能按压(互斥态在 GalleryInteraction 里), 按住移动超过
+/// GALLERY_CARD_PRESS_MOVE_CANCEL_DP 就作废本次按压, 松手不算点击; 冷却期间
+/// (enabled=false)外观不变淡, 仅禁止点击。
+#[allow(clippy::too_many_arguments)]
 fn gallery_card(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -549,14 +563,11 @@ fn gallery_card(
     show_chevron: bool,
     enabled: bool,
     box_size: egui::Vec2,
+    card_key: &str,
+    interaction: &mut GalleryInteraction,
 ) -> bool {
     let resolved_title = crate::render::strings::resolve_string(title);
-    let alpha = if enabled {
-        1.0
-    } else {
-        GALLERY_CARD_DISABLED_ALPHA
-    };
-    let text_color = scheme.on_surface.gamma_multiply(alpha);
+    let text_color = scheme.on_surface;
 
     // 标题(+可选箭头)整体居中两行省略: 先排版文字(wrap 留出箭头位), 取实际
     // 占用宽高后, 再把「文字+间距+箭头」整块按卡宽居中(对位 Android
@@ -589,54 +600,108 @@ fn gallery_card(
         box_size.y + GALLERY_TITLE_GAP_DP + title_row_height,
     );
     let (rect, resp) = ui.allocate_exact_size(total_size, egui::Sense::click());
-    if ui.is_rect_visible(rect) {
-        let image_rect = egui::Rect::from_min_size(rect.min, box_size);
-        if let Some(handle) =
-            crate::render::widget_preview_images::preview_texture(ui.ctx(), preview_image_res)
-        {
-            let fitted = fit_image_rect(image_rect, handle.aspect_ratio());
-            let tint = egui::Color32::WHITE.gamma_multiply(alpha);
-            // TextureHandle::size_vec2 已弃用(epaint-0.38.0 src/texture_handle.rs:108,
-            // 改名 resolution_vec2, 返回类型仍是 Vec2, 纯改名)。
-            egui::Image::new((handle.id(), handle.resolution_vec2()))
-                .tint(tint)
-                .paint_at(ui, fitted);
-        } else {
-            // 预览图缺失/解码失败兜底: 维持原卡片底色块, 不留空白。
-            ui.painter()
-                .rect_filled(image_rect, 20.0f32, scheme.surface_container_high);
-        }
 
-        let title_top = rect.min.y + box_size.y + GALLERY_TITLE_GAP_DP;
-        let block_width = text_size.x + if show_chevron { chevron_reserve } else { 0.0 };
-        let block_left = rect.min.x + (box_size.x - block_width).max(0.0) * 0.5;
-        // job.halign = Center 时 epaint 每行的横向范围是 pos.x 的 -宽/2..宽/2
-        // (galley 以锚点为行中心排版, 不是行左), 绘制锚点必须给文字块中心,
-        // 不能直接给 block_left(那是整块左边界, 会让标题整体左偏半个文字宽)。
-        // 箭头位置不受影响, 仍按 block_left + 文字宽 + 间距 算(块布局几何本身
-        // 没变, 只是 galley 的绘制锚点语义不同)。
-        let text_pos = egui::pos2(
-            block_left + text_size.x * 0.5,
-            title_top + (title_row_height - text_size.y) * 0.5,
-        );
-        ui.painter().galley(text_pos, galley, text_color);
-        if show_chevron {
-            let chevron_rect = egui::Rect::from_min_size(
-                egui::pos2(
-                    block_left + text_size.x + GALLERY_CHEVRON_GAP_DP,
-                    title_top + (title_row_height - GALLERY_CHEVRON_SIZE_DP) * 0.5,
-                ),
-                egui::vec2(GALLERY_CHEVRON_SIZE_DP, GALLERY_CHEVRON_SIZE_DP),
-            );
-            crate::render::icons::paint_icon(
-                ui.painter(),
-                &crate::render::icons::EXPAND_MORE_OUTLINED,
-                chevron_rect,
-                scheme.on_surface_variant.gamma_multiply(alpha),
-            );
+    // 互斥按压 + 移动取消 + 松手判定点击(:169-185)。未松手卡住的释放兜底
+    // (例如拖出窗口没收到松手)交给壳层 on_focus_lost 清 active_pressed_card,
+    // 本函数只处理「这一帧真收到了松开事件」的情形。
+    let mut clicked_by_pointer = false;
+    if enabled {
+        let (primary_pressed, primary_released, latest_pos) = ui.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_released(),
+                i.pointer.latest_pos(),
+            )
+        });
+        let origin_id = gallery_card_press_origin_id(card_key);
+        // 用 contains_pointer(纯几何命中, 不受「按下与松开同一帧」时
+        // is_pointer_button_down_on 已被同帧松手事件清零的影响)判定按下是否
+        // 落在本卡上, 保证「按下与松手落在同一帧」也能算一次点击(:按下即松手)。
+        if primary_pressed && resp.contains_pointer() && press_begin(interaction, card_key) {
+            if let Some(pos) = latest_pos {
+                ui.ctx().data_mut(|d| d.insert_temp(origin_id, pos));
+            }
+        }
+        if interaction.active_pressed_card.as_deref() == Some(card_key) {
+            if let (Some(origin), Some(cur)) = (
+                ui.ctx().data(|d| d.get_temp::<egui::Pos2>(origin_id)),
+                latest_pos,
+            ) {
+                if (cur - origin).length() > GALLERY_CARD_PRESS_MOVE_CANCEL_DP {
+                    // 移动超距作废本次按压(:169-179 一经取消, 按住期间不会再
+                    // 重新 press_begin, 因为 primary_pressed 只在首次按下帧为真)。
+                    press_end(interaction, card_key);
+                }
+            }
+        }
+        if primary_released {
+            if interaction.active_pressed_card.as_deref() == Some(card_key) {
+                clicked_by_pointer = true;
+            }
+            press_end(interaction, card_key);
         }
     }
-    enabled && resp.clicked()
+    // 渲染态缩放取「本帧处理完按下/取消/松手之后」的互斥按压归属, 松手帧已经
+    // press_end 过, 不会再画缩小态(基线无过渡动画, 松手立即回 1.0)。
+    let is_pressed_visual = enabled && interaction.active_pressed_card.as_deref() == Some(card_key);
+
+    if ui.is_rect_visible(rect) {
+        let scale = if is_pressed_visual {
+            GALLERY_CARD_PRESS_SCALE
+        } else {
+            1.0
+        };
+        let transform =
+            egui::emath::TSTransform::new(rect.center().to_vec2() * (1.0 - scale), scale);
+        ui.with_visual_transform(transform, |ui| {
+            let image_rect = egui::Rect::from_min_size(rect.min, box_size);
+            if let Some(handle) =
+                crate::render::widget_preview_images::preview_texture(ui.ctx(), preview_image_res)
+            {
+                let fitted = fit_image_rect(image_rect, handle.aspect_ratio());
+                // TextureHandle::size_vec2 已弃用(epaint-0.38.0 src/texture_handle.rs:108,
+                // 改名 resolution_vec2, 返回类型仍是 Vec2, 纯改名)。
+                egui::Image::new((handle.id(), handle.resolution_vec2())).paint_at(ui, fitted);
+            } else {
+                // 预览图缺失/解码失败兜底: 维持原卡片底色块, 不留空白。
+                ui.painter()
+                    .rect_filled(image_rect, 20.0f32, scheme.surface_container_high);
+            }
+
+            let title_top = rect.min.y + box_size.y + GALLERY_TITLE_GAP_DP;
+            let block_width = text_size.x + if show_chevron { chevron_reserve } else { 0.0 };
+            let block_left = rect.min.x + (box_size.x - block_width).max(0.0) * 0.5;
+            // job.halign = Center 时 epaint 每行的横向范围是 pos.x 的 -宽/2..宽/2
+            // (galley 以锚点为行中心排版, 不是行左), 绘制锚点必须给文字块中心,
+            // 不能直接给 block_left(那是整块左边界, 会让标题整体左偏半个文字宽)。
+            // 箭头位置不受影响, 仍按 block_left + 文字宽 + 间距 算(块布局几何本身
+            // 没变, 只是 galley 的绘制锚点语义不同)。
+            let text_pos = egui::pos2(
+                block_left + text_size.x * 0.5,
+                title_top + (title_row_height - text_size.y) * 0.5,
+            );
+            ui.painter().galley(text_pos, galley, text_color);
+            if show_chevron {
+                let chevron_rect = egui::Rect::from_min_size(
+                    egui::pos2(
+                        block_left + text_size.x + GALLERY_CHEVRON_GAP_DP,
+                        title_top + (title_row_height - GALLERY_CHEVRON_SIZE_DP) * 0.5,
+                    ),
+                    egui::vec2(GALLERY_CHEVRON_SIZE_DP, GALLERY_CHEVRON_SIZE_DP),
+                );
+                crate::render::icons::paint_icon(
+                    ui.painter(),
+                    &crate::render::icons::EXPAND_MORE_OUTLINED,
+                    chevron_rect,
+                    scheme.on_surface_variant,
+                );
+            }
+        });
+    }
+    // 键盘(Space/Enter)触发的 clicked() 不依赖指针松开事件; 用「本帧没有指针
+    // 松开」排除一次鼠标点击在指针分支和这里被算两次。
+    let keyboard_clicked = resp.clicked() && !ui.input(|i| i.pointer.primary_released());
+    enabled && (clicked_by_pointer || keyboard_clicked)
 }
 
 /// 展开组头: 左基名(TitleMedium+SemiBold, 单行省略) + 右展开态箭头(朝上)。
@@ -695,6 +760,25 @@ pub fn show_gallery(
     interaction: &GalleryInteraction,
     style: SettingsStyle,
 ) -> Option<String> {
+    // 只读既有签名(既有测试与 tests/golden/targets.rs 在用, 不改); 按压/冷却
+    // 到期需要写回 GalleryInteraction 的调用方走 show_gallery_interactive,
+    // 本函数内部 clone 一份, 丢弃本帧按压写回(与既有行为等价: 调用方原本就
+    // 不消费按压态)。
+    let mut owned = interaction.clone();
+    show_gallery_interactive(ui, scheme, groups, rows, &mut owned, style)
+}
+
+/// 画廊接线(可写互斥按压/冷却态版本): 与 show_gallery 同参, 只是
+/// interaction 换成 &mut, 供壳层(route_seam/widget_gallery.rs)驱动真实的
+/// 按压反馈与冷却落地。
+pub fn show_gallery_interactive(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    groups: &[crate::widgets::gallery::WidgetGalleryGroup],
+    rows: &[GalleryRow],
+    interaction: &mut GalleryInteraction,
+    style: SettingsStyle,
+) -> Option<String> {
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(16, 16))
         .show(ui, |ui| {
@@ -731,6 +815,7 @@ pub fn show_gallery(
                                     crate::screens::widgets::gallery::collapsed_display_name(
                                         group, &full,
                                     );
+                                let card_key = format!("group_{}", group.key);
                                 if gallery_card(
                                     ui,
                                     scheme,
@@ -739,6 +824,8 @@ pub fn show_gallery(
                                     group.is_multi_size,
                                     enabled,
                                     size,
+                                    &card_key,
+                                    interaction,
                                 ) {
                                     clicked = Some(match gallery_click(group) {
                                         GalleryClickOutcome::ExpandGroup(key) => key.to_string(),
@@ -803,6 +890,8 @@ pub fn show_gallery(
                                                 &group.all_variants,
                                                 index + offset,
                                             );
+                                            let card_key =
+                                                format!("variant_{}", variant.receiver_name);
                                             if gallery_card(
                                                 ui,
                                                 scheme,
@@ -811,6 +900,8 @@ pub fn show_gallery(
                                                 false,
                                                 enabled,
                                                 size,
+                                                &card_key,
+                                                interaction,
                                             ) {
                                                 clicked = Some(variant.receiver_name.to_string());
                                             }
