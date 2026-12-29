@@ -1403,22 +1403,31 @@ fn edit_sections(
                 });
             }
             EditSection::Scroll => {
-                styled_label(
-                    ui,
-                    "widget_edit_scroll",
-                    TypeToken::TitleSmall,
-                    scheme.on_surface,
-                );
-                let mut on = state.scroll_enabled;
-                if ui
-                    .checkbox(
-                        &mut on,
-                        crate::render::strings::resolve_string("widget_edit_scroll_enable"),
-                    )
-                    .changed()
-                {
-                    action = Some(EditPaintAction::Scroll(build_scroll_toggle_decision(on)));
-                }
+                settings_section_title(ui, scheme, style, "settings_widget_advanced");
+                ui.add_space(8.0);
+                card_frame(scheme, style).inner_margin(0.0).show(ui, |ui| {
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(16, 0))
+                        .show(ui, |ui| {
+                            let mut on = state.scroll_enabled;
+                            let _ = settings_toggle_row(
+                                ui,
+                                scheme,
+                                style,
+                                &crate::render::strings::resolve_string(
+                                    "widget_scroll_dialog_title",
+                                ),
+                                Some(&crate::render::strings::resolve_string(
+                                    "widget_edit_scroll_subtitle",
+                                )),
+                                &mut on,
+                            );
+                            if on != state.scroll_enabled {
+                                action =
+                                    Some(EditPaintAction::Scroll(build_scroll_toggle_decision(on)));
+                            }
+                        });
+                });
             }
         }
     }

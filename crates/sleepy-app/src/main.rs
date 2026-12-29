@@ -14045,6 +14045,270 @@ mod widget_settings_page_wiring {
 }
 
 #[cfg(test)]
+mod widget_edit_scroll_confirm_dialog {
+    //! widgets-2 本批: 编辑页滚动开关(settings_toggle_row)与确认弹窗
+    //! (dialog_action_buttons)真实绘制接线锁(WidgetEditScrollSection.kt)。
+    //! 开关显示值取自状态, 取消确认后必须回到关闭; 已打开再点击直接写入
+    //! 关闭, 不弹确认。弹窗/布局打开后先空画两帧再点。
+
+    use super::*;
+    use sleepy_app::screens::widgets::create::build_create_request;
+    use sleepy_app::widgets::cores::scroll;
+    use sleepy_app::widgets::forms::all_widget_variants;
+
+    fn fixture() -> (ShellApp, i32) {
+        let conn = sleepy_core::db::open_memory().unwrap();
+        let prefs = AppPrefs::new(JsonFilePrefs::in_memory());
+        let mut app = ShellApp::with_repo(
+            sleepy_app::host::repo::Repo::new(conn, prefs, || 1_700_000_000_000),
+            None,
+        );
+        let variant = all_widget_variants()
+            .iter()
+            .find(|v| v.receiver_name == "TodayWidgetReceiver")
+            .unwrap();
+        let request = build_create_request(variant, None).unwrap();
+        let id = app.float_widgets.register(request);
+        (app, id)
+    }
+
+    fn ctx() -> egui::Context {
+        let c = egui::Context::default();
+        install_fonts(&c);
+        c
+    }
+
+    fn input() -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(600.0, 1200.0),
+            )),
+            ..Default::default()
+        }
+    }
+
+    fn paint(c: &egui::Context, app: &mut ShellApp, id: i32) -> egui::FullOutput {
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let mut out = c.run_ui(input(), |ui| {
+            app.paint_subpage(ui, Subpage::WidgetEdit(id), &scheme, style);
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    /// 开关轨道(material_switch, 52x32, corner=16)无论开合都是这个外形, 用
+    /// 尺寸定位, 不依赖像素色值。
+    fn switch_center(output: &egui::FullOutput) -> egui::Pos2 {
+        output
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - 52.0).abs() < 0.5
+                        && (r.rect.height() - 32.0).abs() < 0.5 =>
+                {
+                    Some(r.rect.center())
+                }
+                _ => None,
+            })
+            .expect("应画出滚动开关轨道")
+    }
+
+    fn text_center(output: &egui::FullOutput, needle: &str) -> egui::Pos2 {
+        output
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.job.text == needle => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("应画出文案 {needle:?}"))
+    }
+
+    fn click_point(
+        c: &egui::Context,
+        app: &mut ShellApp,
+        id: i32,
+        pos: egui::Pos2,
+    ) -> egui::FullOutput {
+        let scheme = sleepy_app::theme::palette::light_scheme();
+        let style = app.settings_style(UiStyle::Classic);
+        let press = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            ..input()
+        };
+        let mut mid = c.run_ui(press, |ui| {
+            app.paint_subpage(ui, Subpage::WidgetEdit(id), &scheme, style);
+        });
+        mid.textures_delta.clear();
+        let release = egui::RawInput {
+            events: vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            ..input()
+        };
+        let mut out = c.run_ui(release, |ui| {
+            app.paint_subpage(ui, Subpage::WidgetEdit(id), &scheme, style);
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    #[test]
+    fn clicking_switch_shows_confirm_without_writing() {
+        let (mut app, id) = fixture();
+        route_seam::widget_edit::open(&mut app, id);
+        let c = ctx();
+        for _ in 0..2 {
+            let _ = paint(&c, &mut app, id);
+        }
+        let probe = paint(&c, &mut app, id);
+        let center = switch_center(&probe);
+        let _ = click_point(&c, &mut app, id, center);
+        assert!(
+            app.widget_edits.confirming,
+            "点开关应先弹出确认窗, 不直接写入"
+        );
+        assert_eq!(
+            scroll::read(&app.widget_edits.scroll, id),
+            None,
+            "确认窗弹出前值不应改变"
+        );
+    }
+
+    #[test]
+    fn cancel_confirmation_keeps_scroll_closed() {
+        let (mut app, id) = fixture();
+        route_seam::widget_edit::open(&mut app, id);
+        let c = ctx();
+        for _ in 0..2 {
+            let _ = paint(&c, &mut app, id);
+        }
+        let probe = paint(&c, &mut app, id);
+        let switch = switch_center(&probe);
+        let _ = click_point(&c, &mut app, id, switch);
+        assert!(app.widget_edits.confirming);
+
+        for _ in 0..2 {
+            let _ = paint(&c, &mut app, id);
+        }
+        let dialog = paint(&c, &mut app, id);
+        let cancel_text = resolve_string("widget_scroll_dialog_cancel");
+        let cancel_pos = text_center(&dialog, &cancel_text);
+        let _ = click_point(&c, &mut app, id, cancel_pos);
+
+        assert!(!app.widget_edits.confirming, "点取消应关闭确认窗");
+        assert_eq!(
+            scroll::read(&app.widget_edits.scroll, id),
+            None,
+            "取消不应写入"
+        );
+        let after = paint(&c, &mut app, id);
+        let switch_rect = after
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - 52.0).abs() < 0.5
+                        && (r.rect.height() - 32.0).abs() < 0.5 =>
+                {
+                    Some(*r.clone())
+                }
+                _ => None,
+            })
+            .expect("取消后仍应画出开关轨道");
+        assert_eq!(
+            switch_rect.fill,
+            sleepy_app::theme::palette::light_scheme().surface_variant,
+            "取消后开关显示值必须回到关闭(未选中轨道色)"
+        );
+    }
+
+    #[test]
+    fn confirm_click_writes_scroll_on() {
+        let (mut app, id) = fixture();
+        route_seam::widget_edit::open(&mut app, id);
+        let c = ctx();
+        for _ in 0..2 {
+            let _ = paint(&c, &mut app, id);
+        }
+        let probe = paint(&c, &mut app, id);
+        let switch = switch_center(&probe);
+        let _ = click_point(&c, &mut app, id, switch);
+        assert!(app.widget_edits.confirming);
+
+        for _ in 0..2 {
+            let _ = paint(&c, &mut app, id);
+        }
+        let dialog = paint(&c, &mut app, id);
+        let confirm_text = resolve_string("widget_scroll_dialog_confirm");
+        let confirm_pos = text_center(&dialog, &confirm_text);
+        let _ = click_point(&c, &mut app, id, confirm_pos);
+
+        assert!(!app.widget_edits.confirming, "点确认应关闭确认窗");
+        assert_eq!(
+            scroll::read(&app.widget_edits.scroll, id),
+            Some(true),
+            "点确认应写入打开"
+        );
+    }
+
+    /// 先用真实点击流程(点开关→点确认)把值打开, 再点一次开关必须直接写
+    /// 关闭, 不弹确认(ScrollToggleDecision::Write 直达分支)。
+    #[test]
+    fn clicking_switch_when_already_on_writes_off_directly() {
+        let (mut app, id) = fixture();
+        route_seam::widget_edit::open(&mut app, id);
+        let c = ctx();
+        for _ in 0..2 {
+            let _ = paint(&c, &mut app, id);
+        }
+        let probe = paint(&c, &mut app, id);
+        let switch = switch_center(&probe);
+        let _ = click_point(&c, &mut app, id, switch);
+        assert!(app.widget_edits.confirming);
+
+        for _ in 0..2 {
+            let _ = paint(&c, &mut app, id);
+        }
+        let dialog = paint(&c, &mut app, id);
+        let confirm_text = resolve_string("widget_scroll_dialog_confirm");
+        let confirm_pos = text_center(&dialog, &confirm_text);
+        let _ = click_point(&c, &mut app, id, confirm_pos);
+        assert_eq!(scroll::read(&app.widget_edits.scroll, id), Some(true));
+
+        for _ in 0..2 {
+            let _ = paint(&c, &mut app, id);
+        }
+        let probe2 = paint(&c, &mut app, id);
+        let switch2 = switch_center(&probe2);
+        let _ = click_point(&c, &mut app, id, switch2);
+
+        assert!(!app.widget_edits.confirming, "从打开点到关闭不应弹确认窗");
+        assert_eq!(
+            scroll::read(&app.widget_edits.scroll, id),
+            Some(false),
+            "从打开点到关闭应直接写入"
+        );
+    }
+}
+
+#[cfg(test)]
 mod app_closeout_delete_entry {
     //! app-closeout 义务 8a: 编辑页删表可见入口消费。
     //! 基线 EditTableScreen.kt:519-538(pendingNewTableId == null 才画删除键,
