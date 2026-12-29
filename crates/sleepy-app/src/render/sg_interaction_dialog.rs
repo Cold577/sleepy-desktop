@@ -1122,7 +1122,7 @@ mod tests {
         let mut state = SgDialogEditState::initial(&request);
         let clicked = std::cell::Cell::new(false);
 
-        let run_frame = |input: RawInput| {
+        let mut run_frame = |input: RawInput| {
             let mut out = ctx.run_ui(input, |ui| {
                 egui::Area::new(egui::Id::unique("sg_interaction_dialog_bg_button"))
                     .order(egui::Order::Middle)
