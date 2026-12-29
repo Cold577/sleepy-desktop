@@ -3806,6 +3806,32 @@ mod fold_cut_polygon_tests {
         points.iter().any(|p| (*p - target).length() <= eps)
     }
 
+    /// 凸性断言: 相邻边叉积应同号(容许 1e-3 判零), 供多条测试复用。
+    fn assert_convex(points: &[Pos2]) {
+        let n = points.len();
+        assert!(n >= 3, "多边形应至少有三个顶点, 实际点集: {points:?}");
+        let mut sign = 0.0_f32;
+        for i in 0..n {
+            let a = points[i];
+            let b = points[(i + 1) % n];
+            let c = points[(i + 2) % n];
+            let ab = b - a;
+            let bc = c - b;
+            let cross = ab.x * bc.y - ab.y * bc.x;
+            if cross.abs() <= 1e-3 {
+                continue;
+            }
+            if sign == 0.0 {
+                sign = cross.signum();
+            } else {
+                assert!(
+                    cross.signum() == sign,
+                    "顶点 {i} 处叉积符号应与其余顶点一致, 多边形应保持凸, 实际点集: {points:?}"
+                );
+            }
+        }
+    }
+
     /// 圆角小于裁角时, 折痕两端点 (right-f,top) 与 (right,top+f) 都应是
     /// 多边形上的真实顶点(来自跨界边的插值交点), 误差 0.01。
     #[test]
@@ -3824,6 +3850,21 @@ mod fold_cut_polygon_tests {
             has_point_near(&poly, p2, 0.01),
             "折痕终点 {p2:?} 应在多边形上, 实际点集: {poly:?}"
         );
+        assert_convex(&poly);
+    }
+
+    /// corner < cut 但数值更大的一组参数(修复前在此组参数下会反折, 不是
+    /// 凸多边形; 修复后保持凸): 补这一条是因为 corner=6/cut=20 与
+    /// corner=24/cut=6 这两组在修复前的旧算法下本就是凸的, 测不出提交
+    /// 4357f49 修的问题。
+    #[test]
+    fn polygon_stays_convex_for_corner40_cut44() {
+        let rect = rect();
+        let corner = 40.0;
+        let cut = 44.0;
+        assert!(corner + cut <= rect.width());
+        let poly = fold_cut_polygon(rect, corner, cut);
+        assert_convex(&poly);
     }
 
     /// 圆角大于裁角时, 所有顶点都应满足折痕半平面(不反折), 且都落在原矩形内
@@ -3848,6 +3889,7 @@ mod fold_cut_polygon_tests {
                 "顶点 {p:?} 应落在原矩形内(容差 0.01)"
             );
         }
+        assert_convex(&poly);
     }
 
     /// 圆角与裁角之和超过矩形宽度时, 多边形仍应保持凸(相邻边叉积同号,
@@ -3860,26 +3902,6 @@ mod fold_cut_polygon_tests {
         assert!(corner + cut > rect.width());
         let poly = fold_cut_polygon(rect, corner, cut);
         assert!(poly.len() >= 3, "退化输入也应产出至少三点的多边形");
-        let n = poly.len();
-        let mut sign = 0.0_f32;
-        for i in 0..n {
-            let a = poly[i];
-            let b = poly[(i + 1) % n];
-            let c = poly[(i + 2) % n];
-            let ab = b - a;
-            let bc = c - b;
-            let cross = ab.x * bc.y - ab.y * bc.x;
-            if cross.abs() <= 1e-3 {
-                continue;
-            }
-            if sign == 0.0 {
-                sign = cross.signum();
-            } else {
-                assert!(
-                    cross.signum() == sign,
-                    "顶点 {i} 处叉积符号应与其余顶点一致, 多边形应保持凸, 实际点集: {poly:?}"
-                );
-            }
-        }
+        assert_convex(&poly);
     }
 }
