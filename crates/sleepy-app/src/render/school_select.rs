@@ -6,14 +6,20 @@
 //! (:230-300 索引栏显示条件与换算、:350-400 搜索框与计数行、:430-540 列表
 //! 与索引栏横排、:1010-1090 SectionHeader/AlphabetIndexBar)。本批固定范围:
 //! 不碰同城推荐卡、自定义教务网址入口与学校行外观——这三块仍留给后续批次。
+//!
+//! school-select-look-row 批: 补学校行外观与最近学校卡(:556-586
+//! RecentSchoolsCard、:1095-1172 SchoolRow、:1188-1222 SchoolStatusBadge、
+//! :507-525 分组/索引栏列表外壳)、修点击拦截(对位 `isClickable` 语义)。
+//! 仍不碰: 同城推荐卡、自定义教务网址入口。
 
-use egui::{FontId, Margin, Rect, Sense, Vec2};
+use egui::{Color32, FontId, Margin, Rect, Sense, Vec2};
 
 use sleepy_jw::catalog::{
     School, STATUS_GRAD_PENDING, STATUS_GRAD_SUPPORTED, STATUS_LEGACY, STATUS_PENDING,
 };
 
 use crate::render::filled_text_field::{filled_text_field, FilledTextFieldOptions};
+use crate::render::icons::{paint_icon, SCHOOL_OUTLINED, SCHOOL_ROUNDED};
 use crate::render::settings::show_settings_list_row;
 use crate::render::strings::resolve_string;
 use crate::render::theme::with_alpha;
@@ -21,8 +27,8 @@ use crate::screens::import::school_select::{
     current_letter_for_offset, filtered_schools, letter_index_from_ratio, recent_schools,
     sections_for, SchoolSelectAction, SchoolSelectState,
 };
-use crate::screens::mine::settings::layout::SettingsStyle;
-use crate::theme::fonts::bold_family;
+use crate::screens::mine::settings::layout::{group_corner_dp, SettingsStyle};
+use crate::theme::fonts::{bold_family, medium_family};
 use crate::theme::mode::alpha;
 use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
@@ -32,36 +38,73 @@ use crate::theme::type_scale::{font_size, text_format, TypeToken};
 /// `AlphabetIndexBar` 的 `Modifier.width(32.dp)`。
 const INDEX_BAR_WIDTH: f32 = 32.0;
 
-/// `schoolSubtitle` 直译 (SchoolSelectScreen.kt): 协议·网址 + 状态文案,
-/// `" · "` 连接, 两段都空则 None。桌面没有 `JwProtocol.displayName`
-/// 的直接对位, 复用 sleepy-jw 已移植的 `protocol_display_name`。
-fn school_subtitle(school: &School) -> Option<String> {
-    let endpoint = if school.url.trim().is_empty() {
-        None
-    } else {
-        let bare = school
-            .url
-            .replacen("https://", "", 1)
-            .replacen("http://", "", 1);
-        Some(format!(
-            "{} · {}",
-            sleepy_jw::draft::protocol_display_name(school.ty.as_deref()),
-            bare.trim_end_matches('/')
-        ))
-    };
-    // T13 状态徽章文案复用面: supported/unverified 不渲染(与安卓
-    // SchoolStatusBadge 分支一致, 2026-10-18 用户定令 unverified 静默)。
-    let status = match school.status.as_str() {
-        STATUS_PENDING => Some(resolve_string("jw_pending_pending")),
-        STATUS_GRAD_PENDING => Some(format!(
-            "{} · {}",
+/// 协议·裸网址一行(安卓 SchoolRow 第二行 :1160-1167 去掉状态文案后的部分,
+/// 及 `schoolSubtitle` 的 endpoint 段), 网址空则 None。桌面没有
+/// `JwProtocol.displayName` 的直接对位, 复用 sleepy-jw 已移植的
+/// `protocol_display_name`。
+fn school_endpoint_line(school: &School) -> Option<String> {
+    if school.url.trim().is_empty() {
+        return None;
+    }
+    let bare = school
+        .url
+        .replacen("https://", "", 1)
+        .replacen("http://", "", 1);
+    Some(format!(
+        "{} · {}",
+        sleepy_jw::draft::protocol_display_name(school.ty.as_deref()),
+        bare.trim_end_matches('/')
+    ))
+}
+
+/// `SchoolStatusBadge` 直译(:1188-1222): `supported` 直接 `return`(:1196),
+/// 判定按 status 字面值分支(`_ => return` 的隐含分支覆盖 `unverified`/
+/// `grad_unverified`, 2026-10-18 用户定令 unverified 列表静默, 与
+/// `is_unverified()` 等价但避免误把 `grad_supported` 一并挡掉——
+/// `is_supported()` 把 `grad_supported` 算作"受支持", 口径与这里的徽章
+/// 分支不同, 不能共用)。返回文案与色对(bg, fg), 色对取自
+/// `WakeUpColorScheme`, 与安卓 `colorScheme.xxxContainer`/`onXxxContainer`
+/// 一一对应。
+fn school_status_badge(
+    scheme: &WakeUpColorScheme,
+    school: &School,
+) -> Option<(String, Color32, Color32)> {
+    match school.status.as_str() {
+        STATUS_PENDING => Some((
             resolve_string("jw_pending_pending"),
-            resolve_string("jw_pending_grad")
+            scheme.tertiary_container,
+            scheme.on_tertiary_container,
         )),
-        STATUS_GRAD_SUPPORTED => Some(resolve_string("jw_pending_grad")),
-        STATUS_LEGACY => Some(resolve_string("jw_pending_legacy")),
+        STATUS_GRAD_PENDING => Some((
+            format!(
+                "{} · {}",
+                resolve_string("jw_pending_pending"),
+                resolve_string("jw_pending_grad")
+            ),
+            scheme.tertiary_container,
+            scheme.on_tertiary_container,
+        )),
+        STATUS_GRAD_SUPPORTED => Some((
+            resolve_string("jw_pending_grad"),
+            scheme.secondary_container,
+            scheme.on_secondary_container,
+        )),
+        STATUS_LEGACY => Some((
+            resolve_string("jw_pending_legacy"),
+            scheme.surface_variant,
+            scheme.on_surface_variant,
+        )),
         _ => None,
-    };
+    }
+}
+
+/// `schoolSubtitle` 直译 (SchoolSelectScreen.kt): 协议·网址 + 状态文案,
+/// `" · "` 连接, 两段都空则 None。玻璃行(`show_glasmio_school_row`)的
+/// 第二行消费面——经典行(`show_classic_school_row`)状态已单独画成徽章,
+/// 第二行只消费 `school_endpoint_line`, 不走这个函数。
+fn school_subtitle(scheme: &WakeUpColorScheme, school: &School) -> Option<String> {
+    let endpoint = school_endpoint_line(school);
+    let status = school_status_badge(scheme, school).map(|(label, _, _)| label);
     let parts: Vec<String> = [endpoint, status].into_iter().flatten().collect();
     if parts.is_empty() {
         None
@@ -70,19 +113,171 @@ fn school_subtitle(school: &School) -> Option<String> {
     }
 }
 
-/// `SchoolRow` 直译消费面: 复用既有 `show_settings_list_row`(title/subtitle/
-/// enabled), 不可导入的学校(`!canImport`)仍渲染, 只是禁用态变淡——
+/// 状态徽章小块(安卓 :1218-1222 `Box.clip(shapes.small).background(bg)
+/// .padding(horizontal = 6, vertical = 2)` + `labelSmall` 文字): 圆角
+/// `ShapeToken::Small`, 内边距左右 6 上下 2。返回占用宽度(含内边距), 供
+/// 调用方给紧随其后的校名文字让出等宽的换行空间。
+fn show_status_badge_chip(ui: &mut egui::Ui, label: &str, bg: Color32, fg: Color32) -> f32 {
+    const PAD_H: f32 = 6.0;
+    const PAD_V: f32 = 2.0;
+    let font_id = text_format(TypeToken::LabelSmall).font_id;
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font_id, fg);
+    let size = galley.size() + Vec2::new(PAD_H * 2.0, PAD_V * 2.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter()
+        .rect_filled(rect, corner_radius(ShapeToken::Small), bg);
+    ui.painter()
+        .galley(rect.min + Vec2::new(PAD_H, PAD_V), galley, fg);
+    size.x
+}
+
+/// `SchoolRow` 经典分支直译(:1113-1172): 整行可点(`noRippleGlassClickable`
+/// + 安卓经典 `isClickable` 语义已挪到调用方——点击永远返回 true, 是否
+/// 真正可导入由路由层 `decide_school_select_outcome` 把关, 对位
 /// "Every entry can show its availability; the Activity gates actual
-/// navigation" 这条安卓注释原样成立: 点击仍发生, 只是不产生选中动作
-/// (见 `show_school_select` 对返回值的 `can_import()` 二次判定)。
-fn show_school_row(
+/// navigation" 注释), 内边距上下 14 左右 4、垂直居中; 行首 36 见方圆角
+/// `ShapeToken::Small` primary_container 底, 中间 `SCHOOL_OUTLINED` 20
+/// on_primary_container; 间距 12; 右侧文字列占满剩余宽度。第一行: 状态
+/// 徽章(仅 pending/grad_pending/grad_supported/legacy) + 6 间距 + 校名
+/// bodyLarge Medium 字重, 可导入 on_surface 否则 on_surface_variant。第
+/// 二行仅网址非空: 协议·裸网址, bodySmall on_surface_variant 单行截断,
+/// 不再含状态文案(状态已挪到徽章)。行下方画发丝线(对位 :507-508/
+/// :518-519/:585-586 三处 forEach 内紧跟的 `HorizontalDivider`, 均含组/
+/// 卡内最后一行, 不是经典设置行那种"下一行顶"的条件分隔线)。
+fn show_classic_school_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, school: &School) -> bool {
+    const ROW_PAD_V: f32 = 14.0;
+    const ROW_PAD_H: f32 = 4.0;
+    const ICON_BOX: f32 = 36.0;
+    const ICON_SIZE: f32 = 20.0;
+    const ICON_GAP: f32 = 12.0;
+    const BADGE_GAP: f32 = 6.0;
+
+    let total_width = ui.available_width();
+    let text_width = (total_width - ROW_PAD_H * 2.0 - ICON_BOX - ICON_GAP).max(0.0);
+
+    // 先量出徽章(只量不画, 拿宽高)与校名/网址行的 galley, 定下整行高度,
+    // 再 `ui.set_min_height` 进横排——对位 `render/settings.rs`
+    // `show_settings_list_row` 同款手法的注释: egui 横排按放入那一刻的
+    // 行高居中, 不像 Compose Row 是子项量完后整行统一纵向居中, 必须先量
+    // 后放, 否则图标盒会按放入时(可能更矮的)行高错误居中。
+    let badge = school_status_badge(scheme, school);
+    let badge_size = badge.as_ref().map(|(label, _, _)| {
+        let font_id = text_format(TypeToken::LabelSmall).font_id;
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.clone(), font_id, Color32::WHITE);
+        galley.size() + Vec2::new(12.0, 4.0) // 对位 show_status_badge_chip 的左右 6/上下 2 内边距
+    });
+    let name_width = (text_width - badge_size.map_or(0.0, |size| size.x + BADGE_GAP)).max(1.0);
+    let name_color = if school.can_import() {
+        scheme.on_surface
+    } else {
+        scheme.on_surface_variant
+    };
+    let name_galley = {
+        let mut format = text_format(TypeToken::BodyLarge);
+        format.font_id.family = medium_family();
+        format.color = name_color;
+        let mut job = egui::text::LayoutJob::single_section(school.name.clone(), format);
+        job.wrap = egui::text::TextWrapping::from_wrap_mode_and_width(
+            egui::TextWrapMode::Wrap,
+            name_width,
+        );
+        ui.painter().layout_job(job)
+    };
+    let endpoint_galley = school_endpoint_line(school).map(|line| {
+        let mut format = text_format(TypeToken::BodySmall);
+        format.color = scheme.on_surface_variant;
+        let mut job = egui::text::LayoutJob::single_section(line, format);
+        job.wrap = egui::text::TextWrapping::from_wrap_mode_and_width(
+            egui::TextWrapMode::Truncate,
+            text_width.max(1.0),
+        );
+        ui.painter().layout_job(job)
+    });
+    let first_line_height = name_galley
+        .size()
+        .y
+        .max(badge_size.map_or(0.0, |size| size.y));
+    let text_height = first_line_height
+        + endpoint_galley
+            .as_ref()
+            .map_or(0.0, |galley| galley.size().y);
+    let row_height = text_height.max(ICON_BOX);
+
+    let row_response = egui::Frame::new()
+        .inner_margin(Margin::symmetric(ROW_PAD_H as i8, ROW_PAD_V as i8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(row_height);
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (box_rect, _) = ui.allocate_exact_size(Vec2::splat(ICON_BOX), Sense::hover());
+                ui.painter().rect_filled(
+                    box_rect,
+                    corner_radius(ShapeToken::Small),
+                    scheme.primary_container,
+                );
+                paint_icon(
+                    ui.painter(),
+                    &SCHOOL_OUTLINED,
+                    Rect::from_center_size(box_rect.center(), Vec2::splat(ICON_SIZE)),
+                    scheme.on_primary_container,
+                );
+                ui.add_space(ICON_GAP);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(text_width, text_height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(text_width);
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(first_line_height);
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            if let Some((label, bg, fg)) = &badge {
+                                show_status_badge_chip(ui, label, *bg, *fg);
+                                ui.add_space(BADGE_GAP);
+                            }
+                            ui.add(egui::Label::new(name_galley.clone()));
+                        });
+                        if let Some(galley) = endpoint_galley {
+                            ui.add(egui::Label::new(galley));
+                        }
+                    },
+                );
+            });
+        })
+        .response;
+
+    let interact = ui.interact(
+        row_response.rect,
+        ui.scope_id()
+            .with(("classic_school_row", school.stable_key())),
+        Sense::click(),
+    );
+
+    let (divider_rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(
+        divider_rect,
+        0.0,
+        with_alpha(scheme.outline_variant, alpha::HAIRLINE),
+    );
+
+    interact.clicked()
+}
+
+/// `SchoolRow` 玻璃分支直译(:1098-1113), 与 `RecentSchoolsCard` 玻璃分支里
+/// 内联写的那一份(:579-584)同形状——两处都是 `SettingsListRow` + 24dp
+/// `SCHOOL_ROUNDED` primary 前导图标, 只是 enabled 取值不同(调用方
+/// `show_school_row` 已把差异揉进 `enabled` 参数, 这里只负责画)。
+fn show_glasmio_school_row(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
     style: SettingsStyle,
     school: &School,
     show_top_separator: bool,
+    enabled: bool,
 ) -> bool {
-    let subtitle = school_subtitle(school);
+    let subtitle = school_subtitle(scheme, school);
     show_settings_list_row(
         ui,
         scheme,
@@ -90,11 +285,143 @@ fn show_school_row(
         &school.name,
         subtitle.as_deref(),
         None,
-        school.can_import(),
+        enabled,
         false,
         show_top_separator,
-        None,
+        Some(&SCHOOL_ROUNDED),
+        Some(24.0),
     )
+}
+
+/// 学校行按经典/玻璃分派(消费面): `force_enabled` 为 true 时(最近学校卡,
+/// 对位安卓 `RecentSchoolsCard` 两分支都没有把 `enabled`/`isClickable`
+/// 传给行组件, 默认可点)点击永远产生选中动作; 为 false 时(普通分组列表)
+/// 经典仍然永远可点(:1098 `isClickable` 只控制玻璃分支的 `enabled`, 经典
+/// `Row` 本身没有 enabled 语义, 不可导入只是弹窗提示), 玻璃按
+/// `can_import()` 把关(:1098 `enabled = isClickable`)。
+fn show_school_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    school: &School,
+    show_top_separator: bool,
+    force_enabled: bool,
+) -> bool {
+    if style.is_glasmio() {
+        show_glasmio_school_row(
+            ui,
+            scheme,
+            style,
+            school,
+            show_top_separator,
+            force_enabled || school.can_import(),
+        )
+    } else {
+        show_classic_school_row(ui, scheme, school)
+    }
+}
+
+/// `RecentSchoolsCard` 经典分支直译(:556-586): 外边距上下 8(本函数两头各
+/// `ui.add_space(8.0)` 对位), `groupShape`(经典即 `ShapeToken::Large`)
+/// 圆角、`surfaceContainer` 底, 内边距 12; 标题 `recent_import_schools`
+/// titleMedium primary; 说明 `recent_import_schools_hint` bodySmall
+/// on_surface_variant; 间距 4; 逐所学校复用 `show_classic_school_row`(与
+/// 下方分组列表同一经典行组件, 行后发丝线, 含卡内最后一行)。
+fn show_classic_recent_card(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    recent: &[School],
+) -> Option<SchoolSelectAction> {
+    let mut action = None;
+    ui.add_space(8.0);
+    egui::Frame::new()
+        .fill(scheme.surface_container)
+        .corner_radius(group_corner_dp(style))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            let mut title_format = text_format(TypeToken::TitleMedium);
+            title_format.color = scheme.primary;
+            ui.add(egui::Label::new(egui::text::LayoutJob::single_section(
+                resolve_string("recent_import_schools"),
+                title_format,
+            )));
+            let mut hint_format = text_format(TypeToken::BodySmall);
+            hint_format.color = scheme.on_surface_variant;
+            ui.add(egui::Label::new(egui::text::LayoutJob::single_section(
+                resolve_string("recent_import_schools_hint"),
+                hint_format,
+            )));
+            ui.add_space(4.0);
+            for school in recent {
+                if show_classic_school_row(ui, scheme, school) {
+                    action = Some(SchoolSelectAction::SchoolSelected(school.clone()));
+                }
+            }
+        });
+    ui.add_space(8.0);
+    action
+}
+
+/// `RecentSchoolsCard` 玻璃分支直译(:558-575): 外边距上下 8; 标题左右
+/// 16 上下 4, 设置页玻璃标题样式(`TypeToken::LabelLarge` 本身已是
+/// Medium 字重, 见 `type_scale.rs` 的 `medium` 位、on_surface_variant);
+/// 说明左右 16; 间距 8; 再是分组列表容器——容器外观复用 `render/
+/// settings.rs` 分组卡同款(`surface_container` 底 + `group_corner_dp`),
+/// 容器内逐所学校复用 `show_glasmio_school_row`(行之间才有分隔线,
+/// `index > 0` 对位 :507-508 一贯用法), enabled 恒 true(对位安卓两处
+/// `RecentSchoolsCard` 都没把 enabled 传给行组件)。
+fn show_glasmio_recent_card(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    recent: &[School],
+) -> Option<SchoolSelectAction> {
+    let mut action = None;
+    ui.add_space(8.0);
+    egui::Frame::new()
+        .inner_margin(Margin {
+            left: 16,
+            right: 16,
+            top: 4,
+            bottom: 4,
+        })
+        .show(ui, |ui| {
+            let mut title_format = text_format(TypeToken::LabelLarge);
+            title_format.color = scheme.on_surface_variant;
+            ui.add(egui::Label::new(egui::text::LayoutJob::single_section(
+                resolve_string("recent_import_schools"),
+                title_format,
+            )));
+        });
+    egui::Frame::new()
+        .inner_margin(Margin {
+            left: 16,
+            right: 16,
+            top: 0,
+            bottom: 0,
+        })
+        .show(ui, |ui| {
+            let mut hint_format = text_format(TypeToken::BodySmall);
+            hint_format.color = scheme.on_surface_variant;
+            ui.add(egui::Label::new(egui::text::LayoutJob::single_section(
+                resolve_string("recent_import_schools_hint"),
+                hint_format,
+            )));
+        });
+    ui.add_space(8.0);
+    egui::Frame::new()
+        .fill(scheme.surface_container)
+        .corner_radius(group_corner_dp(style))
+        .show(ui, |ui| {
+            for (index, school) in recent.iter().enumerate() {
+                if show_glasmio_school_row(ui, scheme, style, school, index > 0, true) {
+                    action = Some(SchoolSelectAction::SchoolSelected(school.clone()));
+                }
+            }
+        });
+    ui.add_space(8.0);
+    action
 }
 
 /// `SectionHeader` 直译(:1010-1028): 外边距上下 8、左右 4; 字母用
@@ -359,23 +686,14 @@ pub fn show_school_select(
                     if query_blank {
                         let recent = recent_schools(recent_keys, schools);
                         if !recent.is_empty() {
-                            ui.colored_label(
-                                scheme.on_surface_variant,
-                                resolve_string("recent_import_schools"),
-                            );
-                            ui.colored_label(
-                                scheme.on_surface_variant,
-                                resolve_string("recent_import_schools_hint"),
-                            );
-                            for (index, school) in recent.iter().enumerate() {
-                                if show_school_row(ui, scheme, style, school, index > 0)
-                                    && school.can_import()
-                                {
-                                    action =
-                                        Some(SchoolSelectAction::SchoolSelected(school.clone()));
-                                }
+                            let recent_action = if style.is_glasmio() {
+                                show_glasmio_recent_card(ui, scheme, style, &recent)
+                            } else {
+                                show_classic_recent_card(ui, scheme, style, &recent)
+                            };
+                            if recent_action.is_some() {
+                                action = recent_action;
                             }
-                            ui.add_space(8.0);
                         }
                     }
 
@@ -383,9 +701,7 @@ pub fn show_school_select(
                         let header_top = show_section_header(ui, scheme, &section.letter);
                         new_offsets.push((section.letter.clone(), header_top - content_top));
                         for (index, school) in section.schools.iter().enumerate() {
-                            if show_school_row(ui, scheme, style, school, index > 0)
-                                && school.can_import()
-                            {
+                            if show_school_row(ui, scheme, style, school, index > 0, false) {
                                 action = Some(SchoolSelectAction::SchoolSelected(school.clone()));
                             }
                         }
@@ -444,6 +760,38 @@ mod tests {
         s.sort_key_full = sort_key.to_string();
         s.catalog_id = name.to_string();
         s
+    }
+
+    /// 带指定 status 的学校, 供学校行外观(徽章/点击门槛)测试用。
+    fn school_with_status(sort_key: &str, name: &str, url: &str, status: &str) -> School {
+        let mut s = school(sort_key, name, url);
+        s.status = status.to_string();
+        s
+    }
+
+    /// 跑一帧, 捕获 `show_school_select` 本帧的返回值(`run_frame` 只跑帧、
+    /// 丢弃返回值, 这几个新测试要断言点击产生的 `SchoolSelectAction`)。
+    fn run_frame_action(
+        ctx: &egui::Context,
+        width: f32,
+        height: f32,
+        events: Vec<egui::Event>,
+        mut body: impl FnMut(&mut egui::Ui) -> Option<SchoolSelectAction>,
+    ) -> Option<SchoolSelectAction> {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(width, height),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut result = None;
+        let mut output = ctx.run_ui(input, |ui| {
+            result = body(ui);
+        });
+        output.textures_delta.clear();
+        result
     }
 
     /// 五所学校各占一个首字母(A..E), 保证 `sections.len() > 1`、索引栏
@@ -749,6 +1097,172 @@ mod tests {
         assert!(
             (0.0..=HEIGHT).contains(&y),
             "按住索引栏底部后最后一组应落在视口内(0..={HEIGHT}): y={y}"
+        );
+    }
+
+    /// 在(可能嵌套的) `Shape::Vec` 里找第一个文字内容包含 `needle` 子串的
+    /// `Shape::Text`, 返回完整文字(供断言"不应再把两段拼到一起")。
+    fn find_text_containing(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<String> {
+        fn walk(shape: &egui::Shape, needle: &str) -> Option<String> {
+            match shape {
+                egui::Shape::Text(ts) => {
+                    let text = ts.galley.text();
+                    text.contains(needle).then(|| text.to_string())
+                }
+                egui::Shape::Vec(nested) => nested.iter().find_map(|s| walk(s, needle)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|cs| walk(&cs.shape, needle))
+    }
+
+    /// 在(可能嵌套的) `Shape::Vec` 里找第一个填充色等于 `color` 的
+    /// `Shape::Rect`。
+    fn find_rect_with_fill(shapes: &[egui::epaint::ClippedShape], color: egui::Color32) -> bool {
+        fn walk(shape: &egui::Shape, color: egui::Color32) -> bool {
+            match shape {
+                egui::Shape::Rect(r) => r.fill == color,
+                egui::Shape::Vec(nested) => nested.iter().any(|s| walk(s, color)),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|cs| walk(&cs.shape, color))
+    }
+
+    #[test]
+    fn classic_theme_clicking_pending_school_selects_it() {
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let pending =
+            school_with_status("aapend", "A待适配大学", "https://x.example", STATUS_PENDING);
+        let schools = vec![pending.clone()];
+        let ctx = egui::Context::default();
+        let mut state = SchoolSelectState::new();
+
+        for _ in 0..2 {
+            run_frame(&ctx, 480.0, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+        let output = run_frame_capture(&ctx, 480.0, 600.0, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+        });
+        let name_pos =
+            find_text_pos(&output.shapes, &pending.name).expect("应能找到校名文字, 定位点击坐标");
+        let click = egui::pos2(name_pos.x + 2.0, name_pos.y + 2.0);
+
+        let action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[])
+        });
+        match action {
+            Some(SchoolSelectAction::SchoolSelected(selected)) => {
+                assert_eq!(selected.name, pending.name);
+            }
+            other => panic!(
+                "经典主题下点击 pending(不可导入)学校仍应返回 SchoolSelected, 可导入性由路由层 \
+                 decide_school_select_outcome 把关; 实际: {other:?}"
+            ),
+        }
+    }
+
+    #[test]
+    fn glasmio_theme_clicking_pending_school_returns_none() {
+        let s = scheme();
+        let style = SettingsStyle::resolve(true, true);
+        let pending =
+            school_with_status("aapend", "A待适配大学", "https://x.example", STATUS_PENDING);
+        let schools = vec![pending.clone()];
+        let ctx = egui::Context::default();
+        let mut state = SchoolSelectState::new();
+
+        for _ in 0..2 {
+            run_frame(&ctx, 480.0, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+        let output = run_frame_capture(&ctx, 480.0, 600.0, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+        });
+        let name_pos =
+            find_text_pos(&output.shapes, &pending.name).expect("应能找到校名文字, 定位点击坐标");
+        let click = egui::pos2(name_pos.x + 2.0, name_pos.y + 2.0);
+
+        let action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[])
+        });
+        assert!(
+            action.is_none(),
+            "玻璃主题下普通分组的 pending(不可导入)学校不应产生选中动作: {action:?}"
+        );
+    }
+
+    #[test]
+    fn classic_row_badge_separate_from_url_line_and_unverified_has_no_badge() {
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let pending =
+            school_with_status("aapend", "A待适配大学", "https://x.example", STATUS_PENDING);
+        let unverified = school_with_status(
+            "bbunve",
+            "B未核实大学",
+            "https://y.example",
+            sleepy_jw::catalog::STATUS_UNVERIFIED,
+        );
+        let schools = vec![pending.clone(), unverified.clone()];
+        let ctx = egui::Context::default();
+        let mut state = SchoolSelectState::new();
+
+        for _ in 0..2 {
+            run_frame(&ctx, 480.0, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+        let output = run_frame_capture(&ctx, 480.0, 600.0, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+        });
+
+        let badge_text = resolve_string("jw_pending_pending");
+        assert!(
+            find_text_pos(&output.shapes, &badge_text).is_some(),
+            "pending 学校应能找到徽章文字 {badge_text:?}"
+        );
+        let url_line = find_text_containing(&output.shapes, "x.example")
+            .expect("应能找到 pending 学校第二行的协议·网址文字");
+        assert!(
+            !url_line.contains(&badge_text),
+            "第二行(协议·网址)不应再把徽章文字拼进去: {url_line:?}"
+        );
+        assert!(
+            school_status_badge(&s, &unverified).is_none(),
+            "unverified 不应有徽章"
+        );
+        assert!(
+            school_status_badge(&s, &pending).is_some(),
+            "pending 应有徽章"
+        );
+    }
+
+    #[test]
+    fn classic_recent_card_draws_surface_container_background() {
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let schools = five_section_schools();
+        let recent_keys = vec![schools[0].stable_key()];
+        let ctx = egui::Context::default();
+        let mut state = SchoolSelectState::new();
+
+        for _ in 0..2 {
+            run_frame(&ctx, 480.0, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &recent_keys);
+            });
+        }
+        let output = run_frame_capture(&ctx, 480.0, 600.0, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &recent_keys);
+        });
+
+        assert!(
+            find_rect_with_fill(&output.shapes, s.surface_container),
+            "经典最近学校卡应能找到 surface_container 底色矩形"
         );
     }
 }
