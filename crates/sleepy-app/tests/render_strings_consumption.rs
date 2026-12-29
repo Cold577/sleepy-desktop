@@ -79,7 +79,7 @@ fn general_page_paints_zh_labels() {
     let scheme = light_scheme();
     let texts = record(|ui| {
         let mut high_refresh = false;
-        let mut undo = String::from("20");
+        let mut undo = sleepy_app::screens::mine::settings::general::UndoState::initial(20);
         let mut language_menu = ChoiceSession::idle();
         sleepy_app::render::settings::show_general_page(
             ui,
