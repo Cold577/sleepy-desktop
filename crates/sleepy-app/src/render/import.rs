@@ -217,21 +217,22 @@ pub fn show_import_preview(
                         });
                     });
             }
-        });
-    // 诊断折叠行(L1616-1654): diagnostics_row 单点。
-    if let Some(diag) = state.diagnostics_row(has_export_hook) {
-        if ui.link(diag.toggle_label).clicked() {
-            action = Some(PreviewPaintAction::ToggleDiagnostics);
-        }
-        if let Some(export_label) = diag.export_label {
-            if ui
-                .add_enabled(diag.export_enabled, egui::Button::new(export_label))
-                .clicked()
-            {
-                action = Some(PreviewPaintAction::ExportDiagnostics);
+            // 诊断折叠行(L1388-1655: 诊断行与导出行同在可滚动正文里, 排在
+            // 各分区之后; diagnostics_row 单点)。
+            if let Some(diag) = state.diagnostics_row(has_export_hook) {
+                if ui.link(diag.toggle_label).clicked() {
+                    action = Some(PreviewPaintAction::ToggleDiagnostics);
+                }
+                if let Some(export_label) = diag.export_label {
+                    if ui
+                        .add_enabled(diag.export_enabled, egui::Button::new(export_label))
+                        .clicked()
+                    {
+                        action = Some(PreviewPaintAction::ExportDiagnostics);
+                    }
+                }
             }
-        }
-    }
+        });
     // P2-4 (b): 基线 ImportPreviewDialog(ImportSheet.kt:1388)无 dumpProgress 入参, 导出经
     // onExportDiagnostics 回到 Activity, 进度卡只在 Activity 级弹窗内
     // (JwImportActivity.kt:1426-1442/:1508-1551); 本弹窗不画进度卡。

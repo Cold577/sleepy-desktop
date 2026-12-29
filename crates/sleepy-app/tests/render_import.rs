@@ -1580,3 +1580,115 @@ fn format_help_dialog_modal_blocks_background_click() {
     );
     assert!(!bg_clicked, "点遮罩不应下穿到背后点击区域");
 }
+
+// u13-draft 续: 诊断折叠行(L1388-1655)应和各分区同在可滚动正文里, 排在
+// 分区之后; 钉住动作区(取消/确认)恒在滚动区外, 始终可见。
+#[test]
+fn import_preview_diagnostics_row_scrolls_with_sections_pinned_actions_stay_visible() {
+    use sleepy_app::screens::import::preview_ui::PreviewDialogState;
+    let scheme = light_scheme();
+    let parsed = sleepy_core::format::schedule_parser::parse(
+        r#"{"name":"T","courses":[{"name":"C","day":1,"startNode":1,"step":1,"startWeek":1,"endWeek":2,"type":0}],"tableInfo":{"timeList":[{"node":1,"startTime":"08:00","endTime":"08:45"}],"nodesPerDay":1}}"#,
+        1,
+        "#FF6750A4",
+    )
+    .unwrap();
+    let mut preview =
+        sleepy_jw::pipeline::preview::create_import_preview(parsed, 1, "甲", &[], Vec::new(), "");
+    // 灌入大量丢行, 保证正文远超视口高度, 诊断行必然需要滚动才可见。
+    preview.parse_result.dropped_lines = (0..300).map(|i| format!("丢行示例 {i}")).collect();
+    let mut state = PreviewDialogState::new(1);
+    state.toggle_diagnostics();
+
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let input = || RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 500.0),
+        )),
+        ..Default::default()
+    };
+    let paint = |ui: &mut egui::Ui, state: &mut PreviewDialogState| {
+        sleepy_app::render::import::show_import_preview(
+            ui, &scheme, &preview, state, "甲", None, true,
+        );
+    };
+    let mut warm = ctx.run_ui(input(), |ui| paint(ui, &mut state));
+    warm.textures_delta.clear();
+    let mut out = ctx.run_ui(input(), |ui| paint(ui, &mut state));
+    out.textures_delta.clear();
+    let texts_with_clip: Vec<(String, Pos2, Rect)> = out
+        .shapes
+        .iter()
+        .filter_map(|cl| match &cl.shape {
+            Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos, cl.clip_rect)),
+            _ => None,
+        })
+        .collect();
+    let diag_toggle = texts_with_clip
+        .iter()
+        .find(|(text, ..)| text == "点击收起")
+        .unwrap_or_else(|| panic!("诊断折叠行(展开态)应上屏: {texts_with_clip:?}"));
+    assert!(
+        diag_toggle.1.y >= diag_toggle.2.bottom() || diag_toggle.1.y < diag_toggle.2.top(),
+        "内容很长时诊断行初始不应落在可见裁剪区内: pos={:?} clip={:?}",
+        diag_toggle.1,
+        diag_toggle.2
+    );
+    let cancel = texts_with_clip
+        .iter()
+        .find(|(text, ..)| text == "取消")
+        .unwrap_or_else(|| panic!("取消按钮应始终上屏: {texts_with_clip:?}"));
+    assert!(
+        cancel.1.y >= cancel.2.top() && cancel.1.y < cancel.2.bottom(),
+        "取消按钮应始终在可见裁剪区内: pos={:?} clip={:?}",
+        cancel.1,
+        cancel.2
+    );
+
+    // 滚轮推到底: 诊断行随之进入可见区, 取消按钮仍可见。
+    let mut scroll_input = input();
+    scroll_input.events = vec![
+        egui::Event::PointerMoved(egui::pos2(450.0, 250.0)),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -20000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Default::default(),
+        },
+    ];
+    let mut scrolled = ctx.run_ui(scroll_input, |ui| paint(ui, &mut state));
+    scrolled.textures_delta.clear();
+    let mut settled = ctx.run_ui(input(), |ui| paint(ui, &mut state));
+    settled.textures_delta.clear();
+    let texts_after: Vec<(String, Pos2, Rect)> = settled
+        .shapes
+        .iter()
+        .filter_map(|cl| match &cl.shape {
+            Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos, cl.clip_rect)),
+            _ => None,
+        })
+        .collect();
+    let diag_after = texts_after
+        .iter()
+        .find(|(text, ..)| text == "点击收起")
+        .unwrap_or_else(|| panic!("滚到底后诊断行文字应仍上屏: {texts_after:?}"));
+    assert!(
+        diag_after.1.y >= diag_after.2.top() && diag_after.1.y < diag_after.2.bottom(),
+        "滚到底后诊断行应落在可见裁剪区内: pos={:?} clip={:?}",
+        diag_after.1,
+        diag_after.2
+    );
+    let cancel_after = texts_after
+        .iter()
+        .find(|(text, ..)| text == "取消")
+        .unwrap_or_else(|| panic!("取消按钮滚动后应仍上屏: {texts_after:?}"));
+    assert!(
+        cancel_after.1.y >= cancel_after.2.top() && cancel_after.1.y < cancel_after.2.bottom(),
+        "取消按钮滚动后应仍在可见裁剪区内: pos={:?} clip={:?}",
+        cancel_after.1,
+        cancel_after.2
+    );
+}
