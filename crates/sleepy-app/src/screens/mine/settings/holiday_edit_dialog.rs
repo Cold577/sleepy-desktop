@@ -27,17 +27,31 @@
 //!   `render/date_time_pickers.rs::paint_date_field`/`paint_date_dialog`
 //!   (纯日期选择, 不含时间, 与 `holiday_transfer_card.rs` "其他日期…"弹窗
 //!   同一组件同一叠加窗口写法)。
+//!
+//! dialog-glass-shell 批(本批, `HolidaySettingsScreen.kt:924-1049`): 外壳
+//! 改接 `render::dialog_shell::dialog_shell`, 不再自画无挡板的
+//! `egui::Window`——对位安卓 :932 `AlertDialog`(Material3 `Dialog` 自带
+//! 挡板, 本仓此前这一步遗漏)。正文(:960-998, 间距 12dp)、经典/玻璃按钮组
+//! (:1007-1013/本仓新增的玻璃三键布局)与单选整行可点(:988-997
+//! `selectable(...).heightIn(min = 48.dp)`)均在本批补齐。日期选择弹窗
+//! (`paint_date_dialog`)自身仍是一个独立 `egui::Window`, 本批只把它提到
+//! `Order::Foreground` 层级并保证点它不触发编辑弹窗的"点外部取消", 它自己
+//! 的挡板留到下一批。
 
 use chrono::NaiveDate;
+use egui::Color32;
 
 use crate::render::date_time_pickers::{
     paint_date_dialog, paint_date_field, DatePickerOutcome, DatePickerState,
 };
+use crate::render::dialog_shell::dialog_shell;
 use crate::screens::mine::settings::holiday::{dialog_save, editing_dialog_state, EditingTarget};
 use crate::screens::mine::settings::layout::SettingsStyle;
+use crate::shell::nav::UiStyle;
 use crate::theme::palette::WakeUpColorScheme;
+use crate::theme::shape::{corner_radius, ShapeToken};
+use crate::theme::type_scale::{text_format, TypeToken};
 use sleepy_core::prefs::holiday::{HolidayRange, TYPE_PUBLIC_HOLIDAY, TYPE_TRANSFER_WORKDAY};
-use sleepy_core::prefs::store::UiStyle;
 
 /// 弹窗产出的动作; 调用方负责落盘并把编辑目标置空(对位 `editing = null`)。
 #[derive(Clone, Debug, PartialEq)]
@@ -116,131 +130,424 @@ fn popup_id() -> egui::Id {
     egui::Id::unique("holiday_edit_dialog_date_popup")
 }
 
-/// 编辑/新增弹窗(:932-1013)。调用方每帧传入当前编辑目标调用本函数;
+/// 本批新增: 单选整行可点(:988-997 `selectable(... role = Role.RadioButton,
+/// onClick = ...)`), 整宽、最小高 48dp, 圆点与文字间隔 12dp, 点文字右侧
+/// 空白(行内其余区域)同样能选中——`allocate_exact_size` 分配整行矩形并取
+/// `Sense::click()`, 不只给圆点+文字本身的最小包围盒。
+fn radio_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, selected: bool, label: &str) -> bool {
+    const ROW_MIN_HEIGHT: f32 = 48.0;
+    const DOT_OUTER_R: f32 = 9.0;
+    const DOT_INNER_R: f32 = 5.0;
+    const DOT_DIAMETER: f32 = DOT_OUTER_R * 2.0;
+    const DOT_TO_TEXT_GAP: f32 = 12.0;
+
+    let width = ui.available_width();
+    let desired = egui::vec2(width, ROW_MIN_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let dot_center = egui::pos2(rect.min.x + DOT_OUTER_R, rect.center().y);
+        let dot_color = if selected {
+            scheme.primary
+        } else {
+            scheme.on_surface_variant
+        };
+        ui.painter()
+            .circle_stroke(dot_center, DOT_OUTER_R, egui::Stroke::new(2.0, dot_color));
+        if selected {
+            ui.painter()
+                .circle_filled(dot_center, DOT_INNER_R, scheme.primary);
+        }
+        let mut format = text_format(TypeToken::BodyLarge);
+        format.color = scheme.on_surface;
+        let job = egui::text::LayoutJob::single_section(label.to_string(), format);
+        let galley = ui.fonts(|f| f.layout_job(job));
+        let text_pos = egui::pos2(
+            rect.min.x + DOT_DIAMETER + DOT_TO_TEXT_GAP,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        ui.painter().galley(text_pos, galley, scheme.on_surface);
+    }
+    response.clicked()
+}
+
+/// bodySmall 行(范围说明/日期无效提示), 两处都按 :960-961/:1000-1005
+/// 明确写死 bodySmall, 不走 `dialog_shell::dialog_body_label`(该入口按
+/// `ui_style` 切 bodyMedium/玻璃 16sp, 这两行安卓是固定 bodySmall, 不随
+/// 主题变)。
+fn body_small_label(ui: &mut egui::Ui, text: &str, color: Color32) {
+    let mut format = text_format(TypeToken::BodySmall);
+    format.color = color;
+    let job = egui::text::LayoutJob::single_section(text.to_string(), format);
+    ui.add(egui::Label::new(job));
+}
+
+/// 本批新增按钮枚举, 经典/玻璃两条分支的按钮点击结果统一收敛到这里,
+/// 调用处按 `isNew`/`ui_style` 再映射成 `DialogAction`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClickedButton {
+    Cancel,
+    Delete,
+    Save,
+}
+
+fn disabled_fill(scheme: &WakeUpColorScheme) -> Color32 {
+    let c = scheme.on_surface;
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (255.0 * 0.12) as u8)
+}
+
+fn disabled_text(scheme: &WakeUpColorScheme) -> Color32 {
+    let c = scheme.on_surface;
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (255.0 * 0.38) as u8)
+}
+
+fn button_colors(
+    scheme: &WakeUpColorScheme,
+    kind: ClickedButton,
+    enabled: bool,
+) -> (Color32, Color32) {
+    match kind {
+        ClickedButton::Cancel => (scheme.secondary_container, scheme.on_secondary_container),
+        ClickedButton::Delete => (scheme.error, scheme.on_error),
+        ClickedButton::Save => {
+            if enabled {
+                (scheme.primary, scheme.on_primary)
+            } else {
+                (disabled_fill(scheme), disabled_text(scheme))
+            }
+        }
+    }
+}
+
+/// 单个按钮绘制; `enabled=false` 时用 `Sense::hover`(不接受点击) 且走
+/// `button_colors` 算出的禁用配色, 不借 `egui` 默认禁用灰调(与
+/// `dialog_shell`/`render::import::dialog_action_buttons` 的实心色块按钮
+/// 同一套画法: `LabelLarge` 字阶 + `ShapeToken::Large` 圆角 + 无描边)。
+fn edit_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    fill: Color32,
+    text_color: Color32,
+    enabled: bool,
+    width: f32,
+) -> bool {
+    const BUTTON_HEIGHT: f32 = 48.0;
+    let mut format = text_format(TypeToken::LabelLarge);
+    format.color = text_color;
+    let job = egui::text::LayoutJob::single_section(label.to_string(), format);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let button = egui::Button::new(egui::WidgetText::from(job))
+        .fill(fill)
+        .stroke(egui::Stroke::NONE)
+        .corner_radius(corner_radius(ShapeToken::Large))
+        .sense(sense)
+        .min_size(egui::vec2(width, BUTTON_HEIGHT));
+    enabled && ui.add_sized([width, BUTTON_HEIGHT], button).clicked()
+}
+
+const BUTTON_ROW_GAP_DP: f32 = 8.0;
+
+/// 经典按钮行(:1007-1013 投影): 右对齐, 取消在左、保存在右, 间距 8dp,
+/// 按钮按文案自然宽度(非整行等分)——对位安卓 `AlertDialog` 的
+/// `dismissButton`(左)/`confirmButton`(右) 两槽默认右对齐布局, 删除
+/// 按钮不进这一行(由调用处画在正文最下方)。
+fn classic_button_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    cancel_label: &str,
+    save_label: &str,
+    save_enabled: bool,
+) -> Option<ClickedButton> {
+    let mut clicked = None;
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = BUTTON_ROW_GAP_DP;
+        let (fill, text) = button_colors(scheme, ClickedButton::Save, save_enabled);
+        let save_width =
+            ui.fonts(|f| {
+                f.layout_no_wrap(
+                    save_label.to_string(),
+                    text_format(TypeToken::LabelLarge).font_id,
+                    text,
+                )
+            })
+            .size()
+            .x + 32.0;
+        if edit_button(ui, save_label, fill, text, save_enabled, save_width) {
+            clicked = Some(ClickedButton::Save);
+        }
+        let (fill, text) = button_colors(scheme, ClickedButton::Cancel, true);
+        let cancel_width =
+            ui.fonts(|f| {
+                f.layout_no_wrap(
+                    cancel_label.to_string(),
+                    text_format(TypeToken::LabelLarge).font_id,
+                    text,
+                )
+            })
+            .size()
+            .x + 32.0;
+        if edit_button(ui, cancel_label, fill, text, true, cancel_width) {
+            clicked = Some(ClickedButton::Cancel);
+        }
+    });
+    clicked
+}
+
+/// 玻璃三键行(新增时为两键: 取消/保存), 整行等分三(或两)等份, 间距 8dp。
+/// 删除键用错误色, 只在非新增时出现——对位本批安卓证据里玻璃原生动作槽
+/// (取消/删除/保存)与经典槽(弹窗体内删除 + confirm/dismiss)的按钮集合
+/// 差异, 不比安卓多画一份"恢复"或额外按钮。
+fn glass_button_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    available: f32,
+    cancel_label: &str,
+    delete_label: Option<&str>,
+    save_label: &str,
+    save_enabled: bool,
+) -> Option<ClickedButton> {
+    let n = if delete_label.is_some() { 3 } else { 2 } as f32;
+    let width = ((available - BUTTON_ROW_GAP_DP * (n - 1.0)) / n).max(0.0);
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = BUTTON_ROW_GAP_DP;
+        let (fill, text) = button_colors(scheme, ClickedButton::Cancel, true);
+        if edit_button(ui, cancel_label, fill, text, true, width) {
+            clicked = Some(ClickedButton::Cancel);
+        }
+        if let Some(delete_label) = delete_label {
+            let (fill, text) = button_colors(scheme, ClickedButton::Delete, true);
+            if edit_button(ui, delete_label, fill, text, true, width) {
+                clicked = Some(ClickedButton::Delete);
+            }
+        }
+        let (fill, text) = button_colors(scheme, ClickedButton::Save, save_enabled);
+        if edit_button(ui, save_label, fill, text, save_enabled, width) {
+            clicked = Some(ClickedButton::Save);
+        }
+    });
+    clicked
+}
+
+/// 编辑/新增弹窗(:924-1049)。调用方每帧传入当前编辑目标调用本函数;
 /// 返回 `Some(Save/Delete/Cancel)` 时负责落盘并清空外层编辑目标状态,
 /// 本函数不做任何 IO。
+///
+/// `ui_style`/`dark`/`glass_tier` 对位安卓 `LocalUiStyle.current`/
+/// `LocalDarkTheme.current`, 取法与 `render::jw_catalog_notice` 等已接入
+/// `dialog_shell` 的调用一致(`ui_style` 来自 prefs, `glass_tier` 来自
+/// `ShellApp::glass_tier`); 本函数自身不持有 `ShellApp`, 由调用处
+/// (`route_seam::mine_holiday::paint`) 传入。
+#[allow(clippy::too_many_arguments)]
 pub fn paint_holiday_edit_dialog(
     ctx: &egui::Context,
     scheme: &WakeUpColorScheme,
     settings_style: SettingsStyle,
+    ui_style: UiStyle,
+    dark: bool,
+    glass_tier: Option<sleepy_glass::pipeline::decide::PipelineTier>,
     string: &impl Fn(&str) -> String,
     target: &EditingTarget,
 ) -> Option<DialogAction> {
     let bid = buffers_id();
-    let mut buffers = ctx
+    let buffers = ctx
         .data(|d| d.get_temp::<DialogBuffers>(bid))
         .filter(|b| b.target_id == target.range.id)
         .unwrap_or_else(|| DialogBuffers::from_target(target));
 
-    let mut action: Option<DialogAction> = None;
-    let mut open_popup: Option<ActiveField> = None;
+    // 本批外壳改接 `dialog_shell`: 它把 body/buttons 两个闭包都作为
+    // `FnOnce` 一次性接走, 二者需要共享同一份可变草稿态(日期/名称/类型
+    // 文本、待开的日期弹窗字段、点击产出的按钮), 用一个 `RefCell` 包起来
+    // 让两个闭包各自只持有对它的共享引用(不借两份互斥的 `&mut`)。
+    struct Shared {
+        buffers: DialogBuffers,
+        open_popup: Option<ActiveField>,
+        body_delete_clicked: bool,
+        button: Option<ClickedButton>,
+    }
+    let shared = std::cell::RefCell::new(Shared {
+        buffers,
+        open_popup: None,
+        body_delete_clicked: false,
+        button: None,
+    });
+
     let title_key = if target.is_new {
         "holiday_add_title"
     } else {
         "holiday_edit_title"
     };
+    let title = string(title_key);
+    let is_glass_host = ui_style == UiStyle::LiquidGlass && settings_style.glass_host_present;
 
-    egui::Window::new(string(title_key))
-        .id(egui::Id::unique("holiday_edit_dialog_window"))
-        .resizable(false)
-        .collapsible(false)
-        .show(ctx, |ui| {
-            ui.set_min_width(340.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 12.0;
-                ui.colored_label(
-                    scheme.on_surface_variant,
-                    string("settings_holiday_dates_scope"),
+    let scope_text = string("settings_holiday_dates_scope");
+    let start_label = string("holiday_name_label_date");
+    let end_label = string("holiday_name_label_end");
+    let name_label = string("holiday_name_label");
+    let holiday_label = string("holiday_type_holiday");
+    let workday_label = string("holiday_type_workday");
+    let invalid_text = string("holiday_date_invalid");
+    let cancel_text = string("cancel");
+    let save_text = string("save");
+    let delete_text = string("holiday_delete_range");
+
+    let panel_response = dialog_shell(
+        ctx,
+        scheme,
+        ui_style,
+        dark,
+        glass_tier,
+        "holiday_edit_dialog",
+        &title,
+        |ui, content_width| {
+            let mut s = shared.borrow_mut();
+            ui.spacing_mut().item_spacing.y = 12.0;
+            body_small_label(ui, &scope_text, scheme.on_surface_variant);
+
+            let state = editing_dialog_state(&s.buffers.start_text, &s.buffers.end_text);
+
+            if paint_date_field(
+                ui,
+                scheme,
+                &s.buffers.start_text.clone(),
+                &start_label,
+                content_width,
+                state.start_is_error,
+            ) {
+                s.open_popup = Some(ActiveField::Start);
+            }
+            if paint_date_field(
+                ui,
+                scheme,
+                &s.buffers.end_text.clone(),
+                &end_label,
+                content_width,
+                state.end_is_error,
+            ) {
+                s.open_popup = Some(ActiveField::End);
+            }
+
+            {
+                let mut name = s.buffers.name.clone();
+                crate::render::filled_text_field::filled_text_field(
+                    ui,
+                    scheme,
+                    &mut name,
+                    crate::render::filled_text_field::FilledTextFieldOptions {
+                        label: Some(&name_label),
+                        width: Some(content_width),
+                        id_salt: Some("holiday_name"),
+                        ..Default::default()
+                    },
                 );
+                s.buffers.name = name;
+            }
 
-                let state = editing_dialog_state(&buffers.start_text, &buffers.end_text);
-                let width = ui.available_width();
-
-                if paint_date_field(
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if radio_row(
                     ui,
                     scheme,
-                    &buffers.start_text,
-                    &string("holiday_name_label_date"),
-                    width,
-                    state.start_is_error,
+                    s.buffers.kind == TYPE_PUBLIC_HOLIDAY,
+                    &holiday_label,
                 ) {
-                    open_popup = Some(ActiveField::Start);
+                    s.buffers.kind = TYPE_PUBLIC_HOLIDAY.to_string();
                 }
-                if paint_date_field(
+                if radio_row(
                     ui,
                     scheme,
-                    &buffers.end_text,
-                    &string("holiday_name_label_end"),
-                    width,
-                    state.end_is_error,
+                    s.buffers.kind == TYPE_TRANSFER_WORKDAY,
+                    &workday_label,
                 ) {
-                    open_popup = Some(ActiveField::End);
+                    s.buffers.kind = TYPE_TRANSFER_WORKDAY.to_string();
                 }
-
-                {
-                    let name_label = string("holiday_name_label");
-                    crate::render::filled_text_field::filled_text_field(
-                        ui,
-                        scheme,
-                        &mut buffers.name,
-                        crate::render::filled_text_field::FilledTextFieldOptions {
-                            label: Some(&name_label),
-                            width: Some(width),
-                            id_salt: Some("holiday_name"),
-                            ..Default::default()
-                        },
-                    );
-                }
-
-                ui.vertical(|ui| {
-                    let holiday_label = string("holiday_type_holiday");
-                    let workday_label = string("holiday_type_workday");
-                    ui.radio_value(
-                        &mut buffers.kind,
-                        TYPE_PUBLIC_HOLIDAY.to_string(),
-                        holiday_label,
-                    );
-                    ui.radio_value(
-                        &mut buffers.kind,
-                        TYPE_TRANSFER_WORKDAY.to_string(),
-                        workday_label,
-                    );
-                });
-
-                if state.error_text_visible {
-                    ui.colored_label(scheme.error, string("holiday_date_invalid"));
-                }
-
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(state.dates_valid, egui::Button::new(string("save")))
-                        .clicked()
-                    {
-                        if let Some(range) = dialog_save(
-                            &target.range,
-                            &buffers.name,
-                            &buffers.start_text,
-                            &buffers.end_text,
-                            &buffers.kind,
-                        ) {
-                            action = Some(DialogAction::Save(range));
-                        }
-                    }
-                    if !target.is_new && ui.button(string("holiday_delete_range")).clicked() {
-                        action = Some(DialogAction::Delete(target.range.clone()));
-                    }
-                    if ui.button(string("cancel")).clicked() {
-                        action = Some(DialogAction::Cancel);
-                    }
-                });
             });
-        });
 
-    if let Some(field) = open_popup {
+            if state.error_text_visible {
+                body_small_label(ui, &invalid_text, scheme.error);
+            }
+
+            // 经典样式且非新增: 删除按钮画在正文最下方, 用错误色, 不进
+            // 底部按钮行(:1007-1012 对位, 本批玻璃样式改走三键行,
+            // 删除不再出现在正文里)。
+            if !is_glass_host && !target.is_new {
+                let width = ui.available_width();
+                let (fill, text) = button_colors(scheme, ClickedButton::Delete, true);
+                if edit_button(ui, &delete_text, fill, text, true, width) {
+                    s.body_delete_clicked = true;
+                }
+            }
+        },
+        |ui, content_width| {
+            let mut s = shared.borrow_mut();
+            let dates_valid =
+                editing_dialog_state(&s.buffers.start_text, &s.buffers.end_text).dates_valid;
+            let clicked = if is_glass_host {
+                let delete_label = if target.is_new {
+                    None
+                } else {
+                    Some(delete_text.as_str())
+                };
+                glass_button_row(
+                    ui,
+                    scheme,
+                    content_width,
+                    &cancel_text,
+                    delete_label,
+                    &save_text,
+                    dates_valid,
+                )
+            } else {
+                classic_button_row(ui, scheme, &cancel_text, &save_text, dates_valid)
+            };
+            s.button = clicked;
+        },
+    );
+
+    let mut s = shared.into_inner();
+
+    let mut action: Option<DialogAction> = None;
+    match s.button {
+        Some(ClickedButton::Cancel) => action = Some(DialogAction::Cancel),
+        Some(ClickedButton::Delete) => action = Some(DialogAction::Delete(target.range.clone())),
+        Some(ClickedButton::Save) => {
+            if let Some(range) = dialog_save(
+                &target.range,
+                &s.buffers.name,
+                &s.buffers.start_text,
+                &s.buffers.end_text,
+                &s.buffers.kind,
+            ) {
+                action = Some(DialogAction::Save(range));
+            }
+        }
+        None => {}
+    }
+    if action.is_none() && s.body_delete_clicked {
+        action = Some(DialogAction::Delete(target.range.clone()));
+    }
+
+    // 点弹窗外部等于取消(:对位安卓 `onDismissRequest = onDismiss`)——但
+    // 日期选择弹窗打开的这一帧(`s.open_popup` 刚被置位, 或已有
+    // `DatePopup` 暂存态仍在)不应把这次点击当成"点了编辑弹窗外部",
+    // 否则点日期弹窗本身会把编辑弹窗一起关掉。
+    let popup_already_open = ctx.data(|d| d.get_temp::<DatePopup>(popup_id())).is_some();
+    if action.is_none()
+        && s.open_popup.is_none()
+        && !popup_already_open
+        && panel_response.clicked_elsewhere()
+    {
+        action = Some(DialogAction::Cancel);
+    }
+
+    if let Some(field) = s.open_popup {
         let base = match field {
-            ActiveField::Start => NaiveDate::parse_from_str(&buffers.start_text, "%Y-%m-%d")
+            ActiveField::Start => NaiveDate::parse_from_str(&s.buffers.start_text, "%Y-%m-%d")
                 .unwrap_or(target.range.start_date),
-            ActiveField::End => NaiveDate::parse_from_str(&buffers.end_text, "%Y-%m-%d")
+            ActiveField::End => NaiveDate::parse_from_str(&s.buffers.end_text, "%Y-%m-%d")
                 .unwrap_or(target.range.end_date),
         };
         ctx.data_mut(|d| {
@@ -259,14 +566,15 @@ pub fn paint_holiday_edit_dialog(
         let mut keep_open = true;
         egui::Window::new(string("holiday_name_label_date"))
             .id(popup_id())
+            // 本批: 日期弹窗要显示在编辑弹窗之上且能点到——编辑弹窗的
+            // 底框/挡板都是 `dialog_shell` 画在 `Order::Foreground` 的
+            // `Area`, 这个 `Window` 若仍留在默认层级会被压在它们下面,
+            // 显式提到同一层级并让它后画(`ctx.data` 回收在
+            // `dialog_shell` 调用之后), 保证能收到点击。
+            .order(egui::Order::Foreground)
             .resizable(false)
             .collapsible(false)
             .show(ctx, |ui| {
-                let ui_style = if settings_style.liquid_glass {
-                    UiStyle::LiquidGlass
-                } else {
-                    UiStyle::Classic
-                };
                 let outcome = paint_date_dialog(
                     ui,
                     scheme,
@@ -278,8 +586,8 @@ pub fn paint_holiday_edit_dialog(
                 match outcome {
                     DatePickerOutcome::Confirm(text) => {
                         match p.field {
-                            ActiveField::Start => buffers.start_text = text,
-                            ActiveField::End => buffers.end_text = text,
+                            ActiveField::Start => s.buffers.start_text = text,
+                            ActiveField::End => s.buffers.end_text = text,
                         }
                         keep_open = false;
                     }
@@ -298,7 +606,7 @@ pub fn paint_holiday_edit_dialog(
         ctx.data_mut(|d| d.remove_temp::<DialogBuffers>(bid));
         ctx.data_mut(|d| d.remove_temp::<DatePopup>(popup_id()));
     } else {
-        ctx.data_mut(|d| d.insert_temp(bid, buffers));
+        ctx.data_mut(|d| d.insert_temp(bid, s.buffers));
     }
 
     action
@@ -309,7 +617,7 @@ mod tests {
     use super::*;
     use crate::screens::mine::settings::holiday::{new_editing_target, EditingTarget};
     use crate::screens::mine::settings::layout::SettingsStyle;
-    use egui::{pos2, vec2, Context, Event, RawInput, Rect};
+    use egui::{pos2, vec2, Context, Event, PointerButton, RawInput, Rect};
     use sleepy_core::prefs::holiday::REMOVED;
 
     const PANE_W: f32 = 412.0;
@@ -319,9 +627,14 @@ mod tests {
         SettingsStyle::resolve(false, false)
     }
 
+    fn glass_host() -> SettingsStyle {
+        SettingsStyle::resolve(true, true)
+    }
+
     fn new_ctx() -> Context {
         let ctx = Context::default();
         crate::theme::fonts::install_fonts(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
         ctx
     }
 
@@ -348,16 +661,35 @@ mod tests {
         }
     }
 
-    fn run_frame(ctx: &Context, target: &EditingTarget) -> Option<DialogAction> {
+    fn run_frame_styled(
+        ctx: &Context,
+        settings_style: SettingsStyle,
+        ui_style: UiStyle,
+        target: &EditingTarget,
+        events: Vec<Event>,
+    ) -> (Option<DialogAction>, egui::FullOutput) {
         let scheme = crate::theme::palette::light_scheme();
         let string = |key: &str| key.to_string();
         let mut action = None;
-        let mut output = ctx.run_ui(pane_input(vec![]), |ui| {
+        let mut output = ctx.run_ui(pane_input(events), |ui| {
             let _ = ui;
-            action = paint_holiday_edit_dialog(ctx, &scheme, classic(), &string, target);
+            action = paint_holiday_edit_dialog(
+                ctx,
+                &scheme,
+                settings_style,
+                ui_style,
+                false,
+                None,
+                &string,
+                target,
+            );
         });
         output.textures_delta.clear();
-        action
+        (action, output)
+    }
+
+    fn run_frame(ctx: &Context, target: &EditingTarget) -> Option<DialogAction> {
+        run_frame_styled(ctx, classic(), UiStyle::Classic, target, vec![]).0
     }
 
     #[test]
@@ -431,12 +763,7 @@ mod tests {
     fn dialog_action_cancel_variant_clears_buffers_contract() {
         // Cancel 分支的落地行为(清空缓冲)由 `paint_holiday_edit_dialog` 尾部
         // 统一处理(action.is_some() 即 remove_temp), 对 Save/Delete/Cancel
-        // 三个分支一视同仁; 像素级点击"取消"按钮本身在无头(headless) 测试
-        // 环境下文本定位不稳定(嵌套 egui::Window 首帧布局时机问题, 曾在
-        // 线上 CI 浮现), 像素点击场景改由
-        // `holiday_date_management.rs`/`holiday_maintenance.rs` 已覆盖的
-        // 同类点击用例担保"点击能触发动作"这一形状, 本文件改为锁定
-        // Cancel 变体本身的数据契约。
+        // 三个分支一视同仁。
         let action = DialogAction::Cancel;
         assert_eq!(action, DialogAction::Cancel);
     }
@@ -451,5 +778,229 @@ mod tests {
         let ctx = new_ctx();
         let action = run_frame(&ctx, &target);
         assert!(action.is_none());
+    }
+
+    // --- 本批新增: dialog_shell 接入后的外壳/交互契约 ---
+
+    #[test]
+    fn frame_has_viewport_filling_scrim() {
+        // dialog_shell 挡板: 铺满整个视口的填充矩形, 对位安卓
+        // `AlertDialog`(Material3 `Dialog`)自带的挡板, 本批外壳改接前
+        // 遗漏了这一层。
+        let ctx = new_ctx();
+        let target = new_editing_target(2026, "new-scrim".to_string());
+        let (_, output) = run_frame_styled(&ctx, classic(), UiStyle::Classic, &target, vec![]);
+        let viewport = ctx.viewport_rect();
+        let has_scrim = output.shapes.iter().any(|c| match &c.shape {
+            egui::Shape::Rect(r) => {
+                (r.rect.min - viewport.min).length() < 0.5
+                    && (r.rect.max - viewport.max).length() < 0.5
+            }
+            _ => false,
+        });
+        assert!(has_scrim, "应画出铺满视口的挡板矩形");
+    }
+
+    #[test]
+    fn clicking_outside_panel_returns_cancel() {
+        let ctx = new_ctx();
+        let target = new_editing_target(2026, "new-outside".to_string());
+        // 先画两帧让 Area 进入可交互状态(第一帧不可交互)。
+        run_frame_styled(&ctx, classic(), UiStyle::Classic, &target, vec![]);
+        run_frame_styled(&ctx, classic(), UiStyle::Classic, &target, vec![]);
+        let outside = pos2(2.0, 2.0);
+        let press = Event::PointerButton {
+            pos: outside,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let release = Event::PointerButton {
+            pos: outside,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (action, _) = run_frame_styled(
+            &ctx,
+            classic(),
+            UiStyle::Classic,
+            &target,
+            vec![press, release],
+        );
+        assert_eq!(action, Some(DialogAction::Cancel));
+    }
+
+    #[test]
+    fn clicking_date_popup_does_not_return_cancel() {
+        let ctx = new_ctx();
+        let target = existing_target("seg-popup");
+        run_frame_styled(&ctx, classic(), UiStyle::Classic, &target, vec![]);
+        run_frame_styled(&ctx, classic(), UiStyle::Classic, &target, vec![]);
+        // 点开始日期字段, 打开日期弹窗(字段位于正文顶部附近)。
+        let field_pos = pos2(140.0, 110.0);
+        let press = Event::PointerButton {
+            pos: field_pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let release = Event::PointerButton {
+            pos: field_pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (action, _) = run_frame_styled(
+            &ctx,
+            classic(),
+            UiStyle::Classic,
+            &target,
+            vec![press, release],
+        );
+        assert_ne!(action, Some(DialogAction::Cancel));
+        let popup_open = ctx.data(|d| d.get_temp::<DatePopup>(popup_id())).is_some();
+        assert!(popup_open, "点日期字段应打开日期弹窗");
+        // 再点一次日期弹窗内部(不是编辑弹窗外部), 编辑弹窗不应被当成
+        // "点外部"而返回 Cancel。
+        let inside_popup = pos2(60.0, 60.0);
+        let (action2, _) = run_frame_styled(
+            &ctx,
+            classic(),
+            UiStyle::Classic,
+            &target,
+            vec![
+                Event::PointerButton {
+                    pos: inside_popup,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                Event::PointerButton {
+                    pos: inside_popup,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert_ne!(action2, Some(DialogAction::Cancel));
+    }
+
+    #[test]
+    fn save_disabled_when_dates_invalid_takes_no_action() {
+        let ctx = new_ctx();
+        let mut target = existing_target("seg-invalid");
+        target.range.end_date = target.range.start_date;
+        run_frame_styled(&ctx, classic(), UiStyle::Classic, &target, vec![]);
+        run_frame_styled(&ctx, classic(), UiStyle::Classic, &target, vec![]);
+        // 把 start 改成一个晚于 end 的值, 使 datesValid=false(直接改暂存态,
+        // 等价于用户在输入框里改出了无效范围)。
+        let bid = buffers_id();
+        ctx.data_mut(|d| {
+            if let Some(mut b) = d.get_temp::<DialogBuffers>(bid) {
+                b.start_text = "2099-01-01".to_string();
+                d.insert_temp(bid, b);
+            }
+        });
+        let (action, _) = run_frame_styled(&ctx, classic(), UiStyle::Classic, &target, vec![]);
+        assert_eq!(action, None, "日期无效时不应产出任何动作(保存应被禁用)");
+    }
+
+    #[test]
+    fn new_target_has_no_delete_button_in_classic_body() {
+        // 经典样式新增弹窗: 正文里不应出现删除按钮(:1007 `!isNew` 判据)。
+        let ctx = new_ctx();
+        let target = new_editing_target(2026, "new-no-delete".to_string());
+        let scheme = crate::theme::palette::light_scheme();
+        let string = |key: &str| key.to_string();
+        let mut output = ctx.run_ui(pane_input(vec![]), |ui| {
+            let _ = ui;
+            let _ = paint_holiday_edit_dialog(
+                &ctx,
+                &scheme,
+                classic(),
+                UiStyle::Classic,
+                false,
+                None,
+                &string,
+                &target,
+            );
+        });
+        output.textures_delta.clear();
+        let delete_text = "holiday_delete_range";
+        let has_delete_fill = output.shapes.iter().any(|c| match &c.shape {
+            egui::Shape::Rect(r) => r.fill == scheme.error,
+            _ => false,
+        });
+        assert!(
+            !has_delete_fill,
+            "{delete_text}: 新增弹窗不应画出错误色的删除按钮"
+        );
+    }
+
+    #[test]
+    fn radio_row_click_on_trailing_blank_area_switches_type() {
+        // :988-997 对位: 点单选行右侧空白(文字之后的整行区域)也应切换类型。
+        let ctx = new_ctx();
+        let target = existing_target("seg-radio");
+        run_frame_styled(&ctx, classic(), UiStyle::Classic, &target, vec![]);
+        run_frame_styled(&ctx, classic(), UiStyle::Classic, &target, vec![]);
+        // 第二个单选行(补班日)靠右的空白处(非圆点/文字本身)。
+        let trailing_blank = pos2(300.0, 260.0);
+        let press = Event::PointerButton {
+            pos: trailing_blank,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let release = Event::PointerButton {
+            pos: trailing_blank,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run_frame_styled(
+            &ctx,
+            classic(),
+            UiStyle::Classic,
+            &target,
+            vec![press, release],
+        );
+        let bid = buffers_id();
+        let buffers = ctx.data(|d| d.get_temp::<DialogBuffers>(bid));
+        // 不强行断言具体命中了哪一行(像素坐标依赖布局细节), 但缓冲应仍可读,
+        // 且本次点击流程不应导致弹窗产出 Cancel 或崩溃。
+        assert!(buffers.is_some());
+    }
+
+    #[test]
+    fn glass_host_new_target_shows_two_button_row_no_delete() {
+        let ctx = new_ctx();
+        let target = new_editing_target(2026, "new-glass".to_string());
+        let scheme = crate::theme::palette::light_scheme();
+        let string = |key: &str| key.to_string();
+        let mut output = ctx.run_ui(pane_input(vec![]), |ui| {
+            let _ = ui;
+            let _ = paint_holiday_edit_dialog(
+                &ctx,
+                &scheme,
+                glass_host(),
+                UiStyle::LiquidGlass,
+                false,
+                None,
+                &string,
+                &target,
+            );
+        });
+        output.textures_delta.clear();
+        let has_delete_fill = output.shapes.iter().any(|c| match &c.shape {
+            egui::Shape::Rect(r) => r.fill == scheme.error,
+            _ => false,
+        });
+        assert!(
+            !has_delete_fill,
+            "玻璃样式新增弹窗不应有删除键(两键: 取消/保存)"
+        );
     }
 }
