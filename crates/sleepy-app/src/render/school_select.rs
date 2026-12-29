@@ -18,6 +18,8 @@ use sleepy_jw::catalog::{
     School, STATUS_GRAD_PENDING, STATUS_GRAD_SUPPORTED, STATUS_LEGACY, STATUS_PENDING,
 };
 
+use crate::jw_login::domain_match::{looks_like_url, normalize_url, selections_for_url};
+use crate::jw_login::protocol_detect::detect_protocol_from_url;
 use crate::render::filled_text_field::{filled_text_field, FilledTextFieldOptions};
 use crate::render::icons::{paint_icon, LINK_OUTLINED, SCHOOL_OUTLINED, SCHOOL_ROUNDED};
 use crate::render::settings::show_settings_list_row;
@@ -134,9 +136,16 @@ fn show_status_badge_chip(ui: &mut egui::Ui, label: &str, bg: Color32, fg: Color
 /// `SchoolRow` 经典分支直译(:1113-1172)。整行可点, 点击始终返回 true,
 /// 可否导入交给路由层 `decide_school_select_outcome` 把关。内边距上下
 /// 14 左右 4 垂直居中; 行首 36 见方圆角 primary_container 底与居中图标,
-/// 间距 12; 右侧第一行状态徽章加校名, 第二行网址(均单行截断), 行下画
-/// 发丝线(对位 :507-508/:518-519/:585-586 的 HorizontalDivider)。
-fn show_classic_school_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, school: &School) -> bool {
+/// 间距 12; 右侧第一行状态徽章加校名, 第二行网址(均单行截断)。行下是否
+/// 画发丝线由 `draw_divider` 决定(对位 :507-508/:518-519/:585-586 的
+/// `HorizontalDivider` 为调用方在列表里追加的写法, 网址候选列表没有这一
+/// 笔, school-select-look-url 批补这个开关; 其余调用处传 true 保持原样)。
+fn show_classic_school_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    school: &School,
+    draw_divider: bool,
+) -> bool {
     const ROW_PAD_V: f32 = 14.0;
     const ROW_PAD_H: f32 = 4.0;
     const ICON_BOX: f32 = 36.0;
@@ -253,13 +262,15 @@ fn show_classic_school_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, school
             Sense::click(),
         );
 
-        let (divider_rect, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-        ui.painter().rect_filled(
-            divider_rect,
-            0.0,
-            with_alpha(scheme.outline_variant, alpha::HAIRLINE),
-        );
+        if draw_divider {
+            let (divider_rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().rect_filled(
+                divider_rect,
+                0.0,
+                with_alpha(scheme.outline_variant, alpha::HAIRLINE),
+            );
+        }
 
         interact.clicked()
     })
@@ -300,6 +311,9 @@ fn show_glasmio_school_row(
 /// 经典仍然永远可点(:1098 `isClickable` 只控制玻璃分支的 `enabled`, 经典
 /// `Row` 本身没有 enabled 语义, 不可导入只是弹窗提示), 玻璃按
 /// `can_import()` 把关(:1098 `enabled = isClickable`)。
+/// `draw_divider` 只影响经典分支(对位网址候选列表直接复用 `SchoolRow`,
+/// 不像普通分组列表那样由调用方在后面追加 `HorizontalDivider`); 玻璃
+/// 分支的 `SettingsListRow` 本身就不画行下分隔线, 这个开关对它不起作用。
 fn show_school_row(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -307,6 +321,7 @@ fn show_school_row(
     school: &School,
     show_top_separator: bool,
     force_enabled: bool,
+    draw_divider: bool,
 ) -> bool {
     if style.is_glasmio() {
         show_glasmio_school_row(
@@ -318,7 +333,7 @@ fn show_school_row(
             force_enabled || school.can_import(),
         )
     } else {
-        show_classic_school_row(ui, scheme, school)
+        show_classic_school_row(ui, scheme, school, draw_divider)
     }
 }
 
@@ -358,7 +373,7 @@ fn show_classic_recent_card(
             )));
             ui.add_space(4.0);
             for school in recent {
-                if show_classic_school_row(ui, scheme, school) {
+                if show_classic_school_row(ui, scheme, school, true) {
                     action = Some(SchoolSelectAction::SchoolSelected(school.clone()));
                 }
             }
@@ -562,6 +577,193 @@ fn show_classic_custom_url_entry_row(ui: &mut egui::Ui, scheme: &WakeUpColorSche
     .inner
 }
 
+/// 把本地化模板里的占位符替换成实际值。五种语言的 `url_match_school`
+/// 占位符写法不一, 有的用 `%s`, 有的用 `%1$s`, 两种都替换。
+fn apply_placeholder(template: String, value: &str) -> String {
+    template.replace("%1$s", value).replace("%s", value)
+}
+
+/// `UrlDirectRow` 第三行文案与颜色(:1301-1317 经典分支 `when` 三支):
+/// 命中目录条目显示校名(`url_match_school`); 否则有协议显示协议名
+/// (`url_detected` 加一个空格加 `JwProtocol.displayName`); 否则
+/// `url_auto_detect`。前两支 primary, 最后一支 on_surface_variant。
+/// 经典行三行文字各自取色、玻璃行把这段文字并进单一 subtitle, 两处
+/// 共用这个判定, 不重复写一遍三支分支。
+fn url_direct_detail(
+    scheme: &WakeUpColorScheme,
+    protocol_type: Option<&str>,
+    matched_school: Option<&School>,
+) -> (String, Color32) {
+    if let Some(school) = matched_school {
+        (
+            apply_placeholder(resolve_string("url_match_school"), &school.name),
+            scheme.primary,
+        )
+    } else if let Some(ty) = protocol_type {
+        (
+            format!(
+                "{} {}",
+                resolve_string("url_detected"),
+                sleepy_jw::draft::protocol_display_name(Some(ty))
+            ),
+            scheme.primary,
+        )
+    } else {
+        (resolve_string("url_auto_detect"), scheme.on_surface_variant)
+    }
+}
+
+/// `UrlDirectRow` 经典外观直译(:1253-1305, 对位安卓非 Glasmio 分支): 外层
+/// 没有额外左右 16(调用方不像学校列表那样套一层水平内边距), 行自身内
+/// 边距上下 14 左右 4、垂直居中, 行下不画发丝线(安卓这里本就没有
+/// `HorizontalDivider`); 36 见方圆角 `ShapeToken::Small` primary 底,
+/// 中间 `LINK_OUTLINED` 20 on_primary; 间距 12; 右侧文字列行间距 0,
+/// 三行都单行截断: 标题 `url_direct_login` BodyLarge Medium primary;
+/// 网址(trim 后的原输入) BodySmall on_surface_variant; 第三行 LabelSmall
+/// 文案与色见 `url_direct_detail`。手法同 `show_classic_school_row`:
+/// 先量文字定行高, 再放入横排。
+fn show_classic_url_direct_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    url: &str,
+    protocol_type: Option<&str>,
+    matched_school: Option<&School>,
+) -> bool {
+    const ROW_PAD_V: f32 = 14.0;
+    const ROW_PAD_H: f32 = 4.0;
+    const ICON_BOX: f32 = 36.0;
+    const ICON_SIZE: f32 = 20.0;
+    const ICON_GAP: f32 = 12.0;
+
+    let total_width = ui.available_width();
+    let text_width = (total_width - ROW_PAD_H * 2.0 - ICON_BOX - ICON_GAP).max(1.0);
+
+    let title_galley = {
+        let mut format = text_format(TypeToken::BodyLarge);
+        format.font_id.family = medium_family();
+        format.color = scheme.primary;
+        ui.painter().layout_no_wrap(
+            resolve_string("url_direct_login"),
+            format.font_id,
+            format.color,
+        )
+    };
+    let url_galley = {
+        let mut format = text_format(TypeToken::BodySmall);
+        format.color = scheme.on_surface_variant;
+        let mut job = egui::text::LayoutJob::single_section(url.to_string(), format);
+        job.wrap = egui::text::TextWrapping::from_wrap_mode_and_width(
+            egui::TextWrapMode::Truncate,
+            text_width,
+        );
+        ui.painter().layout_job(job)
+    };
+    let (detail_text, detail_color) = url_direct_detail(scheme, protocol_type, matched_school);
+    let detail_galley = {
+        let mut format = text_format(TypeToken::LabelSmall);
+        format.color = detail_color;
+        let mut job = egui::text::LayoutJob::single_section(detail_text, format);
+        job.wrap = egui::text::TextWrapping::from_wrap_mode_and_width(
+            egui::TextWrapMode::Truncate,
+            text_width,
+        );
+        ui.painter().layout_job(job)
+    };
+    let text_height = title_galley.size().y + url_galley.size().y + detail_galley.size().y;
+    let row_height = text_height.max(ICON_BOX);
+
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let row_response = egui::Frame::new()
+            .inner_margin(Margin::symmetric(ROW_PAD_H as i8, ROW_PAD_V as i8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(row_height);
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let (box_rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(ICON_BOX), Sense::hover());
+                    ui.painter().rect_filled(
+                        box_rect,
+                        corner_radius(ShapeToken::Small),
+                        scheme.primary,
+                    );
+                    paint_icon(
+                        ui.painter(),
+                        &LINK_OUTLINED,
+                        Rect::from_center_size(box_rect.center(), Vec2::splat(ICON_SIZE)),
+                        scheme.on_primary,
+                    );
+                    ui.add_space(ICON_GAP);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(text_width, text_height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(text_width);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.add(egui::Label::new(title_galley.clone()));
+                            ui.add(egui::Label::new(url_galley.clone()));
+                            ui.add(egui::Label::new(detail_galley.clone()));
+                        },
+                    );
+                });
+            })
+            .response;
+
+        ui.interact(
+            row_response.rect,
+            ui.scope_id().with("classic_url_direct_row"),
+            Sense::click(),
+        )
+        .clicked()
+    })
+    .inner
+}
+
+/// `UrlDirectRow` 玻璃外观直译(:1254-1264): `SettingsListRow`, 标题
+/// `url_direct_login`, 副标题是网址加 `" · "` 加 `url_direct_detail` 的
+/// 文案, 行首 `LINK_OUTLINED` 24dp primary, 不画上分隔线(对位同文件
+/// `CustomUrlEntryRow` 玻璃写法)。
+fn show_glasmio_url_direct_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    url: &str,
+    protocol_type: Option<&str>,
+    matched_school: Option<&School>,
+) -> bool {
+    let (detail_text, _) = url_direct_detail(scheme, protocol_type, matched_school);
+    let subtitle = format!("{url} · {detail_text}");
+    show_settings_list_row(
+        ui,
+        scheme,
+        style,
+        &resolve_string("url_direct_login"),
+        Some(&subtitle),
+        None,
+        true,
+        false,
+        false,
+        Some(&LINK_OUTLINED),
+        Some(24.0),
+    )
+}
+
+/// 网址直连行按经典/玻璃分派(消费面)。
+fn show_url_direct_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    url: &str,
+    protocol_type: Option<&str>,
+    matched_school: Option<&School>,
+) -> bool {
+    if style.is_glasmio() {
+        show_glasmio_url_direct_row(ui, scheme, style, url, protocol_type, matched_school)
+    } else {
+        show_classic_url_direct_row(ui, scheme, url, protocol_type, matched_school)
+    }
+}
+
 /// `SectionHeader` 直译(:1010-1028): 外边距上下 8、左右 4; 字母用
 /// titleSmall 加粗(`bold_family`)、primary, 背后 `primaryContainer`
 /// 乘发丝透明度(`alpha::HAIRLINE`)的小底块, 圆角 extraSmall, 内边距左右
@@ -636,6 +838,9 @@ fn show_alphabet_index_bar(
                         .map(|(_, o)| *o)
                     {
                         *pending_scroll_to = Some(offset);
+                        // 没有后续输入时跳转会停在原地(下一帧才会消费
+                        // pending_scroll_to), 这里显式请求重绘。
+                        ui.ctx().request_repaint();
                     }
                 }
             }
@@ -733,52 +938,111 @@ pub fn show_school_select(
     let query_blank = state.query.trim().is_empty();
 
     // 计数行(:395-409): 左右 20、上下 4, 两端对齐——左总数 bodySmall
-    // onSurfaceVariant, 右匹配数 bodySmall primary(仅搜索时显示)。
+    // onSurfaceVariant, 右匹配数 bodySmall primary(仅搜索时显示)。右侧
+    // 文字先量出宽度, 左侧文字按剩余宽度截断, 窄窗口下右侧不被挤出。
     egui::Frame::new()
         .inner_margin(Margin::symmetric(20, 4))
         .show(ui, |ui| {
+            let right_galley = (!query_blank).then(|| {
+                let mut format = text_format(TypeToken::BodySmall);
+                format.color = scheme.primary;
+                ui.painter()
+                    .layout_job(egui::text::LayoutJob::single_section(
+                        resolve_string("school_match_count")
+                            .replace("%1$d", &filtered.len().to_string()),
+                        format,
+                    ))
+            });
+            let right_width = right_galley.as_ref().map_or(0.0, |g| g.size().x);
+            let left_width = (ui.available_width() - right_width).max(1.0);
+            let mut left_format = text_format(TypeToken::BodySmall);
+            left_format.color = scheme.on_surface_variant;
+            let mut left_job = egui::text::LayoutJob::single_section(
+                resolve_string("jw_catalog_counts")
+                    .replace("%1$d", &schools.len().to_string())
+                    .replace("%2$d", &supported_count.to_string())
+                    .replace("%3$d", &unverified_count.to_string()),
+                left_format,
+            );
+            left_job.wrap = egui::text::TextWrapping::from_wrap_mode_and_width(
+                egui::TextWrapMode::Truncate,
+                left_width,
+            );
+            let left_galley = ui.painter().layout_job(left_job);
             ui.horizontal(|ui| {
-                ui.add(egui::Label::new(egui::text::LayoutJob::single_section(
-                    resolve_string("jw_catalog_counts")
-                        .replace("%1$d", &schools.len().to_string())
-                        .replace("%2$d", &supported_count.to_string())
-                        .replace("%3$d", &unverified_count.to_string()),
-                    {
-                        let mut format = text_format(TypeToken::BodySmall);
-                        format.color = scheme.on_surface_variant;
-                        format
-                    },
-                )));
-                if !query_blank {
+                ui.add(egui::Label::new(left_galley));
+                if let Some(galley) = right_galley {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(egui::text::LayoutJob::single_section(
-                            resolve_string("school_match_count")
-                                .replace("%1$d", &filtered.len().to_string()),
-                            {
-                                let mut format = text_format(TypeToken::BodySmall);
-                                format.color = scheme.primary;
-                                format
-                            },
-                        )));
+                        ui.add(egui::Label::new(galley));
                     });
                 }
             });
         });
 
-    if filtered.is_empty() {
-        ui.add_space(24.0);
+    // 网址直连行(:410-420): isUrl 时算出 `selectionsForUrl`, 恰好一个就画
+    // 直连行, 多个就画一个最高 240、按内容收缩的竖向滚动区逐个画学校行
+    // (这里安卓没有画发丝线)。本段必须在过滤结果为空的早退之前, 因为
+    // 网址行与下方学校列表是否绘制各自独立判断(:421-425)。
+    let is_url = looks_like_url(&state.query);
+    let url_protocol = if is_url {
+        detect_protocol_from_url(&state.query)
+    } else {
+        None
+    };
+    if is_url {
+        let normalized = normalize_url(state.query.trim());
+        let url_selections =
+            selections_for_url(&normalized, schools, url_protocol.as_deref(), "自定义教务");
+        if url_selections.len() == 1 {
+            let candidate = url_selections[0].clone();
+            let matched = schools.contains(&candidate).then(|| candidate.clone());
+            if show_url_direct_row(
+                ui,
+                scheme,
+                style,
+                state.query.trim(),
+                url_protocol.as_deref(),
+                matched.as_ref(),
+            ) {
+                action = Some(SchoolSelectAction::SchoolSelected(candidate));
+            }
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt("school_select_url_candidates")
+                .max_height(240.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for school in &url_selections {
+                        if show_school_row(ui, scheme, style, school, false, false, false) {
+                            action = Some(SchoolSelectAction::SchoolSelected(school.clone()));
+                        }
+                    }
+                });
+        }
+    }
+
+    // 列表区三种情况(:421-425): 过滤结果为空且不是网址画空态; 是网址且
+    // 过滤结果为空, 网址行以下(含自定义教务链接入口行)什么都不画; 其余
+    // 照旧画下方列表。前两种提前返回时要把网址行可能已产生的 `action`
+    // 带出去, 不能写死 `None`。
+    if filtered.is_empty() && !is_url {
         ui.centered_and_justified(|ui| {
-            ui.colored_label(
-                scheme.on_surface_variant,
+            let mut format = text_format(TypeToken::BodyLarge);
+            format.color = scheme.on_surface_variant;
+            ui.add(egui::Label::new(egui::text::LayoutJob::single_section(
                 if schools.is_empty() {
                     resolve_string("loading")
                 } else {
                     resolve_string("no_school_found")
                 },
-            );
+                format,
+            )));
         });
         state.section_offsets.clear();
-        return None;
+        return action;
+    } else if is_url && filtered.is_empty() {
+        state.section_offsets.clear();
+        return action;
     }
 
     let sections = sections_for(&filtered);
@@ -868,7 +1132,7 @@ pub fn show_school_select(
                         new_offsets.push((section.letter.clone(), header_top - content_top));
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for (index, school) in section.schools.iter().enumerate() {
-                            if show_school_row(ui, scheme, style, school, index > 0, false) {
+                            if show_school_row(ui, scheme, style, school, index > 0, false, true) {
                                 action = Some(SchoolSelectAction::SchoolSelected(school.clone()));
                             }
                         }
@@ -1564,11 +1828,11 @@ mod tests {
         // 画两帧让字体/布局状态稳定, 再捕获第三帧的形状。
         for _ in 0..2 {
             run_frame(&ctx, 480.0, 200.0, vec![], |ui| {
-                show_classic_school_row(ui, &s, &sc);
+                show_classic_school_row(ui, &s, &sc, true);
             });
         }
         let output = run_frame_capture(&ctx, 480.0, 200.0, vec![], |ui| {
-            show_classic_school_row(ui, &s, &sc);
+            show_classic_school_row(ui, &s, &sc, true);
         });
 
         let name_rect =
@@ -1602,6 +1866,205 @@ mod tests {
             "发丝线顶边应等于行交互矩形底边(误差 0.5 内): row_bottom={}, divider_top={}",
             expected_row_bottom,
             divider_rect.top()
+        );
+    }
+
+    #[test]
+    fn url_outside_catalog_shows_direct_login_with_auto_detect_and_selects_custom_entry() {
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let schools = five_section_schools();
+        let ctx = egui::Context::default();
+        let mut state = SchoolSelectState::new();
+        state.query = "https://totally-unknown-xyz.example.org".to_string();
+
+        // 点击前先空画两帧。
+        for _ in 0..2 {
+            run_frame(&ctx, 480.0, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+        let title = resolve_string("url_direct_login");
+        let auto_detect = resolve_string("url_auto_detect");
+        let output = run_frame_capture(&ctx, 480.0, 600.0, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+        });
+        assert!(
+            find_text_pos(&output.shapes, &title).is_some(),
+            "目录外网址应能找到网址直连标题"
+        );
+        assert!(
+            find_text_pos(&output.shapes, &auto_detect).is_some(),
+            "未命中协议/目录条目时应显示自动检测文案"
+        );
+
+        let title_pos =
+            find_text_pos(&output.shapes, &title).expect("应能找到网址直连标题, 定位点击坐标");
+        let click = egui::pos2(title_pos.x + 2.0, title_pos.y + 2.0);
+        let action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[])
+        });
+        match action {
+            Some(SchoolSelectAction::SchoolSelected(selected)) => {
+                assert_eq!(selected.name, "自定义教务");
+                assert_eq!(selected.url, "https://totally-unknown-xyz.example.org");
+            }
+            other => panic!("点击网址直连行应返回自定义教务条目, 网址为补全后的值: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn url_matching_catalog_school_shows_matched_name_and_selects_that_entry() {
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let schools = vec![
+            school("aacaa", "A1大学", "https://a1.example"),
+            school("bbcbb", "B1大学", "https://b1.example"),
+        ];
+        let ctx = egui::Context::default();
+        let mut state = SchoolSelectState::new();
+        state.query = "https://a1.example".to_string();
+
+        for _ in 0..2 {
+            run_frame(&ctx, 480.0, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+        let match_text = resolve_string("url_match_school")
+            .replace("%1$s", "A1大学")
+            .replace("%s", "A1大学");
+        let output = run_frame_capture(&ctx, 480.0, 600.0, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+        });
+        assert!(
+            find_text_pos(&output.shapes, &match_text).is_some(),
+            "命中目录条目应显示匹配学校文案: {match_text:?}"
+        );
+
+        let title = resolve_string("url_direct_login");
+        let title_pos =
+            find_text_pos(&output.shapes, &title).expect("应能找到网址直连标题, 定位点击坐标");
+        let click = egui::pos2(title_pos.x + 2.0, title_pos.y + 2.0);
+        let action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[])
+        });
+        match action {
+            Some(SchoolSelectAction::SchoolSelected(selected)) => {
+                assert_eq!(selected.name, "A1大学")
+            }
+            other => panic!("点击网址直连行应返回命中的目录条目: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn shared_url_between_two_schools_shows_both_rows_and_second_row_selects_second_school() {
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let schools = vec![
+            school("aacaa", "A1大学", "https://shared.example"),
+            school("bbcbb", "B1大学", "https://shared.example"),
+        ];
+        let ctx = egui::Context::default();
+        let mut state = SchoolSelectState::new();
+        state.query = "https://shared.example".to_string();
+
+        for _ in 0..2 {
+            run_frame(&ctx, 480.0, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+        let output = run_frame_capture(&ctx, 480.0, 600.0, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+        });
+        let a1 = find_text_pos(&output.shapes, "A1大学").expect("应能找到 A1大学 行");
+        let b1 = find_text_pos(&output.shapes, "B1大学").expect("应能找到 B1大学 行");
+        assert!(b1.y > a1.y, "两行应竖排, B1大学 应在 A1大学 下方");
+
+        let click = egui::pos2(b1.x + 2.0, b1.y + 2.0);
+        let action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[])
+        });
+        match action {
+            Some(SchoolSelectAction::SchoolSelected(selected)) => {
+                assert_eq!(selected.name, "B1大学")
+            }
+            other => panic!("点击第二行应返回第二所学校: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn url_with_empty_filtered_results_hides_custom_url_entry_row() {
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let schools = vec![school("aacaa", "A1大学", "https://a1.example")];
+        let ctx = egui::Context::default();
+        let mut state = SchoolSelectState::new();
+        state.query = "https://totally-unknown-xyz.example.org".to_string();
+
+        for _ in 0..2 {
+            run_frame(&ctx, 480.0, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+        let output = run_frame_capture(&ctx, 480.0, 600.0, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+        });
+        let custom_entry_title = resolve_string("custom_url_entry");
+        assert!(
+            find_text_pos(&output.shapes, &custom_entry_title).is_none(),
+            "是网址且过滤结果为空时不应再画自定义教务链接入口行"
+        );
+    }
+
+    #[test]
+    fn plain_query_with_no_matches_still_shows_empty_state() {
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let schools = five_section_schools();
+        let ctx = egui::Context::default();
+        let mut state = SchoolSelectState::new();
+        state.query = "zzznomatch".to_string();
+
+        for _ in 0..2 {
+            run_frame(&ctx, 480.0, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+        let output = run_frame_capture(&ctx, 480.0, 600.0, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+        });
+        let empty_text = resolve_string("no_school_found");
+        assert!(
+            find_text_pos(&output.shapes, &empty_text).is_some(),
+            "普通无结果搜索(非网址)应仍显示空态文案"
+        );
+    }
+
+    #[test]
+    fn count_row_right_text_stays_within_narrow_viewport() {
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let schools = five_section_schools();
+        let ctx = egui::Context::default();
+        let mut state = SchoolSelectState::new();
+        state.query = "A1".to_string();
+        const WIDTH: f32 = 320.0;
+
+        for _ in 0..2 {
+            run_frame(&ctx, WIDTH, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+        let output = run_frame_capture(&ctx, WIDTH, 600.0, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+        });
+        let match_text = resolve_string("school_match_count").replace("%1$d", "1");
+        let rect =
+            find_text_rect(&output.shapes, &match_text).expect("窄窗口下也应能找到匹配数文字");
+        assert!(
+            rect.right() <= WIDTH + 0.5,
+            "匹配数文字矩形右边不应超出可视宽度: right={}, width={WIDTH}",
+            rect.right()
         );
     }
 }
