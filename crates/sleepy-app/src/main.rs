@@ -4888,6 +4888,8 @@ impl ShellApp {
     /// 按 prefs/default 自动解析。回退选表(fallback ?: default ?: first)只属
     /// pendingNew 丢弃路径 discardNewTableAndAwait(:707-717), 由 tables::
     /// fallback_table_after_discard 供该入口消费(入口归 app-closeout 批)。
+    /// 删除成功后末步(基线 EditTableScreen onDeleted 回首页): 切首页 tab
+    /// (今日优先开则今日, 否则课表), 只在删除成功走此分支, 保存/返回零改动。
     fn confirm_delete_table(&mut self, tid: i64) {
         self.repo.delete_table(tid);
         self.pipeline.reset_manual_selection();
@@ -4897,6 +4899,8 @@ impl ShellApp {
         self.edit_prev_default = None;
         self.reload_data();
         self.close_subpage();
+        let home = self.host.session().home();
+        self.host.session_mut().select(home);
     }
 
     fn paint_mine_route(
@@ -12507,6 +12511,56 @@ mod host_detail_wiring {
         let _ = current;
     }
 
+    /// 删除课表末步(基线 EditTableScreen onDeleted finish 回首页): 今日
+    /// 优先关 → 回课表 tab; 删除前先切到其他 tab, 验证确为删除动作所致。
+    #[test]
+    fn delete_table_switches_to_schedule_tab_when_today_first_off() {
+        let (mut app, a, _b) = detail_app();
+        let tid = a.table_id;
+        assert_eq!(
+            app.host.session().home(),
+            Tab::Schedule,
+            "出厂默认今日优先关"
+        );
+        app.host.session_mut().select(Tab::Mine);
+        app.confirm_delete_table(tid);
+        assert_eq!(
+            app.host.session().selected(),
+            Tab::Schedule,
+            "今日优先关 → 删除成功后回课表 tab"
+        );
+    }
+
+    /// 同上, 今日优先开 → 回今日 tab。
+    #[test]
+    fn delete_table_switches_to_today_tab_when_today_first_on() {
+        let conn = sleepy_core::db::open_memory().unwrap();
+        let mut prefs = AppPrefs::new(JsonFilePrefs::in_memory());
+        prefs.set_start_view("today");
+        let mut app = ShellApp::with_repo(
+            sleepy_app::host::repo::Repo::new(conn, prefs, || 1_700_000_000_000),
+            None,
+        );
+        let tid = app
+            .repo
+            .insert_table(TimeTable {
+                name: "甲".to_owned(),
+                start_date: "2026-09-07".to_owned(),
+                max_week: 20,
+                ..TimeTable::default()
+            })
+            .unwrap();
+        app.reload_data();
+        assert_eq!(app.host.session().home(), Tab::Today, "今日优先开");
+        app.host.session_mut().select(Tab::Mine);
+        app.confirm_delete_table(tid);
+        assert_eq!(
+            app.host.session().selected(),
+            Tab::Today,
+            "今日优先开 → 删除成功后回今日 tab"
+        );
+    }
+
     #[test]
     fn delete_table_cancel_is_zero_write() {
         let (mut app, a, _b) = detail_app();
@@ -15274,6 +15328,67 @@ mod app_closeout_delete_entry {
         );
         assert!(app.repo.get_table(id).is_some(), "确认前零写库");
     }
+
+    /// 编辑页打开后课表被别处删除(非本页确认链): 只画「课表数据未找到」,
+    /// 不再画表单(EditTableScreen.kt :102-116 table==null 分支, 保存按钮
+    /// 必须缺席)。
+    #[test]
+    fn android_edit_page_shows_not_found_placeholder_when_table_vanishes() {
+        let (mut app, id) = delete_entry_app();
+        app.open_edit_table(id);
+        // 模拟别处删除: 直接写库, 不经本页确认链(close_subpage 不触发)。
+        app.repo.delete_table(id);
+        let c = egui::Context::default();
+        install_fonts(&c);
+        let out = paint_edit(&c, &mut app);
+        let not_found = resolve_string("edit_table_not_found");
+        assert!(
+            out.shapes.iter().any(
+                |cl| matches!(&cl.shape, egui::Shape::Text(t) if t.galley.job.text == not_found)
+            ),
+            "课表已不存在必须画占位文字",
+        );
+        let save_text = resolve_string("edit_table_save");
+        assert!(
+            !out.shapes.iter().any(
+                |cl| matches!(&cl.shape, egui::Shape::Text(t) if t.galley.job.text == save_text)
+            ),
+            "占位态不得再画保存按钮",
+        );
+    }
+
+    /// 占位文字必须按可见高度居中(外层是竖向滚动区, available_height 无穷大
+    /// 会把 add_space 撑飞); 画两帧, 断言文字矩形落在视口裁剪矩形内。
+    #[test]
+    fn android_edit_page_not_found_placeholder_stays_within_viewport() {
+        let (mut app, id) = delete_entry_app();
+        app.open_edit_table(id);
+        app.repo.delete_table(id);
+        let c = egui::Context::default();
+        install_fonts(&c);
+        paint_edit(&c, &mut app);
+        let out = paint_edit(&c, &mut app);
+        let not_found = resolve_string("edit_table_not_found");
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(600.0, 2600.0));
+        let rect = out
+            .shapes
+            .iter()
+            .find_map(|cl| match &cl.shape {
+                egui::Shape::Text(t) if t.galley.job.text == not_found => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .expect("占位文字应上屏");
+        assert!(
+            rect.min.x.is_finite() && rect.min.y.is_finite(),
+            "占位文字坐标必须有限, 实得 {rect:?}",
+        );
+        assert!(
+            screen.contains_rect(rect),
+            "占位文字必须落在视口内, 实得 {rect:?}, 视口 {screen:?}",
+        );
+    }
 }
 
 #[cfg(test)]
@@ -15344,6 +15459,9 @@ mod app_closeout_edit_toast {
         app.open_edit_table(id);
         app.edit_editor_state.mode =
             sleepy_app::screens::manage::edit_table::TimeSlotEditorMode::Auto;
+        // 节次卡默认收起, 本例要点字段必须先展开才能上屏(EditTableScreen.kt
+        // 节次卡 timeSlotsExpanded, 与折叠态无关的拒收 Toast 行为本身)。
+        app.edit_editor_state.slots_expanded = true;
         let c = egui::Context::default();
         install_fonts(&c);
         paint_edit(&c, &mut app, Vec::new());

@@ -334,6 +334,23 @@
       "fixture": "golden"
     },
     {
+      "id": "edit_table_look_scenes",
+      "batch": "feat/edit-table-look",
+      "enabled": true,
+      "kind": "component",
+      "themes": ["classic_light", "glass_dark", "custom_light"],
+      "components": [
+        "edit_table_normal",
+        "edit_table_slots_expanded",
+        "edit_table_error",
+        "edit_table_new"
+      ],
+      "width": 480,
+      "height": 900,
+      "fixture": "golden",
+      "note": "编辑课表页「待执行提示条」批次新增: 普通/节次卡展开/日期错误/新建(无删除键)四态, 直接调用 show_edit_table_form_with_editor 整页绘制入口, 台账三主题(classic_light/glass_dark/custom_light, 对位 settings 组口径)。"
+    },
+    {
       "id": "schedule_header_variants",
       "batch": "P0",
       "enabled": true,
