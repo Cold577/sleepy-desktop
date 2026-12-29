@@ -29,6 +29,16 @@ use crate::theme::palette::WakeUpColorScheme;
 use crate::theme::shape::{corner_radius, ShapeToken};
 use crate::theme::type_scale::{text_format, TypeToken};
 
+use sleepy_core::prefs::store::UiStyle as CoreUiStyle;
+use sleepy_glass::control::{Component, GlassControl, GlassMaterialRole};
+use sleepy_glass::pipeline::decide::PipelineTier;
+
+use crate::glass_host::component::{component_pane, resolve_component, Backdrop};
+use crate::glass_host::dock_frame::scene_capture_shapes;
+use crate::glass_host::pipeline::tint_only_pane_shape;
+use crate::glass_host::seat_frame::SeatFrameExecutor;
+use crate::theme::mode::ThemeResolution;
+
 /// `NativeGlassAlertContent.kt:177` `widthIn(max = 320.dp).fillMaxWidth()`。
 const GLASS_MAX_WIDTH_DP: f32 = 320.0;
 /// 窗口比 320+32 更窄时左右各留的呼吸边距; 安卓手机屏幕没有这个夹紧场景,
@@ -244,6 +254,42 @@ fn classic_shell(
     response
 }
 
+/// 玻璃面板材质的组件标识。三个教务弹窗共用同一个 Alert 角色
+/// (`GlassOverlays.kt:103-200` 的玻璃 Alert 对位, `material_scenes.rs`
+/// 同款写法)。
+fn glass_alert_component() -> Component {
+    Component::Control(GlassControl {
+        role: GlassMaterialRole::Alert,
+        ..Default::default()
+    })
+}
+
+/// 收集材质底图捕获层: 先 `LayerId::background()`, 再按
+/// `ctx.memory(|m| m.layer_ids())` 的既有顺序追加其余层, 去重
+/// background、挡板层、面板自己这一层, 并去掉 `Order::Tooltip`/
+/// `Order::Debug`(安卓底图取自没被压暗的界面, 挡板不算在底图里)。
+/// 只决定"底图取哪些层", 不触碰 `ctx.graphics`——memory 与 graphics
+/// 两个闭包不嵌套, 本函数取完层之后, 调用方再单独录图形。
+fn glass_backdrop_layers(
+    ctx: &egui::Context,
+    scrim_layer: LayerId,
+    panel_layer: LayerId,
+) -> Vec<LayerId> {
+    let background = LayerId::background();
+    let mut layers = vec![background];
+    let rest = ctx.memory(|m| m.layer_ids().collect::<Vec<_>>());
+    for layer in rest {
+        if layer == background || layer == scrim_layer || layer == panel_layer {
+            continue;
+        }
+        if matches!(layer.order, Order::Tooltip | Order::Debug) {
+            continue;
+        }
+        layers.push(layer);
+    }
+    layers
+}
+
 fn glass_shell(
     ctx: &egui::Context,
     scheme: &WakeUpColorScheme,
@@ -251,6 +297,9 @@ fn glass_shell(
     title: &str,
     body: impl FnOnce(&mut egui::Ui, f32),
     buttons: impl FnOnce(&mut egui::Ui, f32),
+    dark: bool,
+    glass_tier: Option<PipelineTier>,
+    scrim_layer: LayerId,
 ) -> egui::Response {
     let viewport_width = ctx.viewport_rect().width();
     let outer_width = (viewport_width - 2.0 * GLASS_SIDE_MARGIN_DP).clamp(0.0, GLASS_MAX_WIDTH_DP);
@@ -259,12 +308,31 @@ fn glass_shell(
     let body_max_height = body_max_height(ctx, dialog_id);
     let mut body_shown_height = 0.0_f32;
     let mut panel_height = 0.0_f32;
-    let response = Area::new(Id::unique("dialog_shell_panel").with(dialog_id))
+    let panel_id = Id::unique("dialog_shell_panel").with(dialog_id);
+    let panel_layer = LayerId::new(Order::Foreground, panel_id);
+    // Theme.kt:576-599 对位供给(本函数只服务玻璃主题, ui_style 恒为
+    // LiquidGlass); glass_tier=None 或材质档不可用时 resolve_component
+    // 回 None, 面板保持 surface_container_high 不透明底, 外观不变。
+    let theme = ThemeResolution {
+        scheme: *scheme,
+        dark,
+        ui_style: CoreUiStyle::LiquidGlass,
+    };
+    let material = resolve_component(&theme, glass_tier, Backdrop::Host, glass_alert_component());
+    let fill = if material.is_some() {
+        Color32::TRANSPARENT
+    } else {
+        scheme.surface_container_high
+    };
+    let response = Area::new(panel_id)
         .order(Order::Foreground)
         .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
+            // 占位先录, 面板外框矩形确定后再 `set` 填入, 保证材质画在
+            // 正文/按钮(之后录的图形)下面。
+            let material_idx = ui.painter().add(egui::Shape::Noop);
             let panel_response = Frame::new()
-                .fill(scheme.surface_container_high)
+                .fill(fill)
                 .corner_radius(GLASS_CORNER_RADIUS_DP)
                 .show(ui, |ui| {
                     ui.set_width(outer_width);
@@ -300,6 +368,55 @@ fn glass_shell(
                         });
                 });
             panel_height = panel_response.response.rect.height();
+            let outer_rect = panel_response.response.rect;
+            if let Some(material) = &material {
+                let density = ui.ctx().pixels_per_point();
+                let rect_ok =
+                    outer_rect.is_finite() && outer_rect.width() > 0.0 && outer_rect.height() > 0.0;
+                // 第一帧(尺寸测量帧, 外框宽/高为 0 或不是有限值)不加回调。
+                if rect_ok {
+                    match glass_tier {
+                        Some(PipelineTier::TintOnly) => {
+                            let pane = component_pane(
+                                material,
+                                [outer_rect.width(), outer_rect.height()],
+                                [GLASS_CORNER_RADIUS_DP; 4],
+                                false,
+                                density,
+                                PipelineTier::TintOnly,
+                            );
+                            let shape = tint_only_pane_shape(outer_rect, &pane.fallback, density);
+                            ui.painter().set(material_idx, shape);
+                        }
+                        Some(tier @ (PipelineTier::Full | PipelineTier::BlurVibrancy)) => {
+                            let capture_layers =
+                                glass_backdrop_layers(ui.ctx(), scrim_layer, panel_layer);
+                            let scene =
+                                scene_capture_shapes(ui.ctx(), &capture_layers, outer_rect.min);
+                            let executor = SeatFrameExecutor::for_component(
+                                ui.ctx().clone(),
+                                outer_rect,
+                                &theme,
+                                Some(tier),
+                                Backdrop::Host,
+                                glass_alert_component(),
+                                [GLASS_CORNER_RADIUS_DP; 4],
+                                false,
+                                scene,
+                            );
+                            if let Some(executor) = executor {
+                                ui.painter().set(
+                                    material_idx,
+                                    egui::Shape::Callback(egui_wgpu::Callback::new_paint_callback(
+                                        outer_rect, executor,
+                                    )),
+                                );
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
             panel_response.response
         })
         .response;
@@ -317,6 +434,7 @@ pub fn dialog_shell(
     scheme: &WakeUpColorScheme,
     ui_style: UiStyle,
     dark: bool,
+    glass_tier: Option<PipelineTier>,
     dialog_id: &str,
     title: &str,
     body: impl FnOnce(&mut egui::Ui, f32),
@@ -324,6 +442,7 @@ pub fn dialog_shell(
 ) -> egui::Response {
     let viewport = ctx.viewport_rect();
     let scrim_id = Id::unique("dialog_shell_scrim").with(dialog_id);
+    let scrim_layer = LayerId::new(Order::Foreground, scrim_id);
     Area::new(scrim_id)
         .order(Order::Foreground)
         .fixed_pos(viewport.min)
@@ -334,7 +453,17 @@ pub fn dialog_shell(
         });
 
     let panel_response = match ui_style {
-        UiStyle::LiquidGlass => glass_shell(ctx, scheme, dialog_id, title, body, buttons),
+        UiStyle::LiquidGlass => glass_shell(
+            ctx,
+            scheme,
+            dialog_id,
+            title,
+            body,
+            buttons,
+            dark,
+            glass_tier,
+            scrim_layer,
+        ),
         UiStyle::Classic => classic_shell(ctx, scheme, dialog_id, title, body, buttons),
     };
     // egui 在 Area 被按下/拖拽时会把它提到同 `Order` 内的最上层
@@ -342,7 +471,6 @@ pub fn dialog_shell(
     // `Order::Foreground` 的 `Area`, 在挡板上按下拖拽松手后挡板会盖住
     // 面板。用 `set_sublayer` 把面板钉在挡板之上, 每帧都重新声明一次,
     // 不依赖"谁后画谁在上"这个靠调用顺序维持、会被拖拽打破的隐含关系。
-    let scrim_layer = LayerId::new(Order::Foreground, scrim_id);
     ctx.set_sublayer(scrim_layer, panel_response.layer_id);
     panel_response
 }
@@ -426,6 +554,7 @@ mod tests {
                 &scheme,
                 ui_style,
                 dark,
+                None,
                 "dialog_shell_test",
                 "标题",
                 |ui, _w| {
@@ -531,6 +660,7 @@ mod tests {
                     &scheme,
                     UiStyle::Classic,
                     false,
+                    None,
                     "dialog_shell_scrim_test",
                     "标题",
                     |ui, _w| {
@@ -593,6 +723,7 @@ mod tests {
                     &scheme,
                     UiStyle::Classic,
                     false,
+                    None,
                     "dialog_shell_sublayer_test",
                     "标题",
                     |ui, _w| {
@@ -616,6 +747,7 @@ mod tests {
                     &scheme,
                     UiStyle::Classic,
                     false,
+                    None,
                     "dialog_shell_sublayer_test",
                     "标题",
                     |ui, _w| {
@@ -726,6 +858,7 @@ mod tests {
                     &scheme,
                     ui_style,
                     false,
+                    None,
                     "dialog_shell_overflow_viewport_test",
                     "标题",
                     |ui, _w| {
@@ -800,6 +933,7 @@ mod tests {
                     &scheme,
                     UiStyle::LiquidGlass,
                     false,
+                    None,
                     "dialog_shell_short_body_test",
                     "标题",
                     |ui, _w| {
@@ -858,6 +992,7 @@ mod tests {
                     &scheme,
                     UiStyle::Classic,
                     false,
+                    None,
                     "dialog_shell_scroll_test",
                     "标题",
                     |ui, _w| {
@@ -922,6 +1057,239 @@ mod tests {
         assert!(
             after_y < before_y - 0.5,
             "滚轮向下滚动后正文首行 y({after_y}) 应小于滚动前({before_y})"
+        );
+    }
+
+    fn run_dialog_with_tier(
+        ctx: &Context,
+        ui_style: UiStyle,
+        dark: bool,
+        glass_tier: Option<PipelineTier>,
+        width: f32,
+        height: f32,
+    ) -> (egui::FullOutput, egui::Response) {
+        let scheme = scheme();
+        let mut response = None;
+        let mut out = ctx.run_ui(base_input(width, height), |ui| {
+            response = Some(dialog_shell(
+                ui.ctx(),
+                &scheme,
+                ui_style,
+                dark,
+                glass_tier,
+                "dialog_shell_material_test",
+                "标题",
+                |ui, _w| {
+                    ui.label("正文");
+                },
+                |ui, _w| {
+                    let _ = ui.button("确定");
+                },
+            ));
+        });
+        out.textures_delta.clear();
+        (out, response.expect("应返回 Response"))
+    }
+
+    /// 玻璃主题、`glass_tier` 为 `Some(Full)`: 画两帧后, 图形里恰好有
+    /// 一个 `Shape::Callback`, 其矩形等于面板外框; 没有
+    /// `surface_container_high` 填充的大矩形; 回调在标题文字之前
+    /// (材质必须画在文字和按钮下面)。
+    #[test]
+    fn glass_full_tier_paints_single_callback_below_title() {
+        let ctx = app_ctx();
+        let _ = run_dialog_with_tier(
+            &ctx,
+            UiStyle::LiquidGlass,
+            false,
+            Some(PipelineTier::Full),
+            900.0,
+            700.0,
+        );
+        let (frame1, response) = run_dialog_with_tier(
+            &ctx,
+            UiStyle::LiquidGlass,
+            false,
+            Some(PipelineTier::Full),
+            900.0,
+            700.0,
+        );
+        let scheme = scheme();
+
+        let callback_rects: Vec<egui::Rect> = frame1
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Callback(pc) => Some(pc.rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(callback_rects.len(), 1, "应恰好有一个 Shape::Callback");
+        assert!(
+            (callback_rects[0].min - response.rect.min).length() < 0.5
+                && (callback_rects[0].max - response.rect.max).length() < 0.5,
+            "回调矩形({:?}) 应等于面板外框({:?})",
+            callback_rects[0],
+            response.rect
+        );
+        assert!(
+            !frame1.shapes.iter().any(
+                |c| matches!(&c.shape, Shape::Rect(r) if r.fill == scheme.surface_container_high)
+            ),
+            "有材质时不应再出现 surface_container_high 填充的大矩形"
+        );
+
+        let callback_idx = frame1
+            .shapes
+            .iter()
+            .position(|c| matches!(c.shape, Shape::Callback(_)))
+            .expect("应有回调");
+        let title_idx = frame1
+            .shapes
+            .iter()
+            .position(|c| matches!(&c.shape, Shape::Text(t) if t.galley.job.text == "标题"))
+            .expect("应画出标题文案");
+        assert!(
+            callback_idx < title_idx,
+            "回调应画在标题文字之前(材质在内容下面)"
+        );
+    }
+
+    /// 玻璃主题、`glass_tier` 为 `None`: 没有 `Callback`, 保留
+    /// `surface_container_high` 填充。
+    #[test]
+    fn glass_none_tier_keeps_opaque_fill_without_callback() {
+        let ctx = app_ctx();
+        let _ = run_dialog_with_tier(&ctx, UiStyle::LiquidGlass, false, None, 900.0, 700.0);
+        let (frame1, _response) =
+            run_dialog_with_tier(&ctx, UiStyle::LiquidGlass, false, None, 900.0, 700.0);
+        let scheme = scheme();
+        assert!(
+            !frame1
+                .shapes
+                .iter()
+                .any(|c| matches!(c.shape, Shape::Callback(_))),
+            "glass_tier=None 时不应出现 Shape::Callback"
+        );
+        let _ = panel_rect_shape(&frame1, scheme.surface_container_high);
+    }
+
+    /// 经典主题、`glass_tier` 为 `Some(Full)`: 经典分支不用玻璃材质参数,
+    /// 不应出现 `Callback`。
+    #[test]
+    fn classic_tier_ignored_no_callback() {
+        let ctx = app_ctx();
+        let _ = run_dialog_with_tier(
+            &ctx,
+            UiStyle::Classic,
+            false,
+            Some(PipelineTier::Full),
+            900.0,
+            700.0,
+        );
+        let (frame1, _response) = run_dialog_with_tier(
+            &ctx,
+            UiStyle::Classic,
+            false,
+            Some(PipelineTier::Full),
+            900.0,
+            700.0,
+        );
+        assert!(
+            !frame1
+                .shapes
+                .iter()
+                .any(|c| matches!(c.shape, Shape::Callback(_))),
+            "经典主题不应受 glass_tier 影响, 不应出现 Shape::Callback"
+        );
+    }
+
+    /// 收集层的函数: 结果第一个是 `background`, 不含挡板层和面板层。
+    #[test]
+    fn backdrop_layers_start_with_background_and_exclude_scrim_and_panel() {
+        let ctx = app_ctx();
+        let scrim_id = Id::unique("backdrop_layers_test_scrim");
+        let panel_id = Id::unique("backdrop_layers_test_panel");
+        let scrim_layer = LayerId::new(Order::Foreground, scrim_id);
+        let panel_layer = LayerId::new(Order::Foreground, panel_id);
+
+        let mut out = ctx.run_ui(base_input(900.0, 700.0), |ui| {
+            egui::Area::new(Id::unique("backdrop_layers_test_other"))
+                .fixed_pos(egui::pos2(0.0, 0.0))
+                .show(ui.ctx(), |ui| {
+                    ui.label("背景内容");
+                });
+            egui::Area::new(scrim_id)
+                .order(Order::Foreground)
+                .fixed_pos(egui::pos2(0.0, 0.0))
+                .show(ui.ctx(), |_ui| {});
+            egui::Area::new(panel_id)
+                .order(Order::Foreground)
+                .fixed_pos(egui::pos2(0.0, 0.0))
+                .show(ui.ctx(), |_ui| {});
+
+            let layers = glass_backdrop_layers(ui.ctx(), scrim_layer, panel_layer);
+            assert_eq!(
+                layers.first().copied(),
+                Some(LayerId::background()),
+                "第一个应是 background"
+            );
+            assert!(!layers.contains(&scrim_layer), "不应包含挡板层");
+            assert!(!layers.contains(&panel_layer), "不应包含面板层");
+        });
+        out.textures_delta.clear();
+    }
+
+    /// `TintOnly` 档: 没有 `Callback`, 面板底色不是 `surface_container_high`。
+    #[test]
+    fn glass_tint_only_tier_has_no_callback_and_non_default_fill() {
+        let ctx = app_ctx();
+        let _ = run_dialog_with_tier(
+            &ctx,
+            UiStyle::LiquidGlass,
+            false,
+            Some(PipelineTier::TintOnly),
+            900.0,
+            700.0,
+        );
+        let (frame1, response) = run_dialog_with_tier(
+            &ctx,
+            UiStyle::LiquidGlass,
+            false,
+            Some(PipelineTier::TintOnly),
+            900.0,
+            700.0,
+        );
+        let scheme = scheme();
+        assert!(
+            !frame1
+                .shapes
+                .iter()
+                .any(|c| matches!(c.shape, Shape::Callback(_))),
+            "TintOnly 档不应出现 Shape::Callback"
+        );
+        let panel_rect_fills: Vec<Color32> = frame1
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Rect(r)
+                    if (r.rect.min - response.rect.min).length() < 0.5
+                        && (r.rect.max - response.rect.max).length() < 0.5 =>
+                {
+                    Some(r.fill)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !panel_rect_fills.is_empty(),
+            "TintOnly 档应画出与面板外框同尺寸的矩形(tint_only_pane_shape)"
+        );
+        assert!(
+            panel_rect_fills
+                .iter()
+                .all(|fill| *fill != scheme.surface_container_high),
+            "TintOnly 档面板底色不应仍是 surface_container_high 不透明底"
         );
     }
 }
