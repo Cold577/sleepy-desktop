@@ -903,8 +903,8 @@ mod tests {
             events: vec![
                 Event::PointerMoved(pointer),
                 Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Line,
-                    delta: egui::vec2(0.0, -40.0),
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -8.0),
                     phase: egui::TouchPhase::Move,
                     source: egui::MouseWheelSource::Wheel,
                     modifiers: Modifiers::default(),
