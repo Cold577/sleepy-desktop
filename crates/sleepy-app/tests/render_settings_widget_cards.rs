@@ -17,6 +17,8 @@ use sleepy_app::theme::fonts::install_fonts;
 use sleepy_app::theme::palette::{light_scheme, WakeUpColorScheme};
 
 const CLASSIC: SettingsStyle = SettingsStyle::resolve(false, false);
+/// glasmio 分支(liquid_glass && glass_host_present)。
+const GLASS: SettingsStyle = SettingsStyle::resolve(true, true);
 const TRACK_W: f32 = 52.0;
 const TRACK_H: f32 = 32.0;
 const PANE_W: f32 = 412.0;
@@ -51,6 +53,18 @@ fn frame(
     state: &mut State,
     events: Vec<Event>,
 ) -> (Vec<ClippedShape>, Option<&'static str>) {
+    frame_with_style(ctx, scheme, CLASSIC, state, events)
+}
+
+/// 与 frame 同口径, 多一个 style 参数(本批新增, 供经典/玻璃两支分叉测试复用;
+/// 不改 frame 的既有签名, 旧用例不受影响)。
+fn frame_with_style(
+    ctx: &Context,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    state: &mut State,
+    events: Vec<Event>,
+) -> (Vec<ClippedShape>, Option<&'static str>) {
     let pane = Rect::from_min_size(pos2(0.0, 0.0), vec2(PANE_W, 1200.0));
     let input = RawInput {
         screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 1400.0))),
@@ -64,7 +78,7 @@ fn frame(
             clicked = show_widget_page(
                 ui,
                 scheme,
-                CLASSIC,
+                style,
                 true,
                 &mut state.card_state,
                 &mut state.colorless,
@@ -142,6 +156,35 @@ fn refresh_button_rect(shapes: &[ClippedShape], scheme: &WakeUpColorScheme) -> R
             _ => None,
         })
         .expect("应画出刷新按钮背景")
+}
+
+/// 折叠卡标题行箭头网格(单色 Shape::Mesh, 顶点颜色均为同一个 tint): 返回
+/// (外框 bbox, 顶点颜色, 顶点坐标列表)列表, 按 y 升序供测试区分折叠/展开两态
+/// 命中的那一个; 顶点坐标列表用于判定两态是否换了不同符号(bbox 可能同为
+/// icon_dp 方框, 真正变化的是顶点几何)。
+fn appearance_chevron_meshes(
+    shapes: &[ClippedShape],
+    header_rect: Rect,
+) -> Vec<(Rect, egui::Color32, Vec<egui::Pos2>)> {
+    let mut found: Vec<(Rect, egui::Color32, Vec<egui::Pos2>)> = shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            Shape::Mesh(mesh) if !mesh.vertices.is_empty() => {
+                let bounds = mesh.calc_bounds();
+                // 只取落在折叠卡标题行矩形内的网格(标题走 Shape::Text, 不会被
+                // 这里的 Shape::Mesh 过滤器收进来)。
+                if header_rect.contains_rect(bounds) {
+                    let positions = mesh.vertices.iter().map(|v| v.pos).collect();
+                    Some((bounds, mesh.vertices[0].color, positions))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.min.y.partial_cmp(&b.0.min.y).unwrap());
+    found
 }
 
 #[test]
@@ -288,5 +331,105 @@ fn appearance_card_chevron_rotation_still_allows_collapse_and_expand() {
         track_rects(&shapes).len(),
         3,
         "两次点击(折叠再展开)后应恢复展开态的三个开关"
+    );
+}
+
+#[test]
+fn glasmio_appearance_card_header_toggles_expanded_content() {
+    let scheme = light_scheme();
+    let ctx = new_ctx();
+    let mut state = State::new();
+    for _ in 0..2 {
+        let _ = frame_with_style(&ctx, &scheme, GLASS, &mut state, vec![]);
+    }
+    let (shapes, _) = frame_with_style(&ctx, &scheme, GLASS, &mut state, vec![]);
+    assert_eq!(
+        track_rects(&shapes).len(),
+        3,
+        "玻璃主题展开态也应有 colorless/separator/vert_punct 三个开关"
+    );
+    let cards = card_rects(&shapes, &scheme);
+    assert!(cards.len() >= 2, "至少应有甲/乙两张卡片背景");
+    let header_rect = cards[1];
+    let blank = pos2(header_rect.center().x, header_rect.min.y + 24.0);
+
+    let (shapes, _) = frame_with_style(&ctx, &scheme, GLASS, &mut state, click_events(blank));
+    assert_eq!(
+        track_rects(&shapes).len(),
+        1,
+        "玻璃主题折叠后同样只剩丁块 vert_punct 一个开关"
+    );
+
+    let (shapes, _) = frame_with_style(&ctx, &scheme, GLASS, &mut state, click_events(blank));
+    assert_eq!(track_rects(&shapes).len(), 3, "再点一次应恢复展开");
+}
+
+#[test]
+fn glasmio_appearance_chevron_swaps_glyph_without_rotation() {
+    let scheme = light_scheme();
+    let ctx = new_ctx();
+    let mut state = State::new();
+    for _ in 0..2 {
+        let _ = frame_with_style(&ctx, &scheme, GLASS, &mut state, vec![]);
+    }
+    let (shapes, _) = frame_with_style(&ctx, &scheme, GLASS, &mut state, vec![]);
+    let cards = card_rects(&shapes, &scheme);
+    let header_rect = cards[1];
+    let tint = sleepy_app::render::settings::disclosure_tint(&scheme, GLASS);
+
+    let expanded_meshes = appearance_chevron_meshes(&shapes, header_rect);
+    assert_eq!(
+        expanded_meshes.len(),
+        1,
+        "展开态应只有一枚箭头网格(不旋转, 单图标)"
+    );
+    let (expanded_bounds, expanded_color, expanded_positions) = expanded_meshes[0].clone();
+    assert!(
+        expanded_bounds.width() <= 17.5 && expanded_bounds.height() <= 17.5,
+        "玻璃主题箭头外框应不超过 17.5(icon_dp=17), 实得 {expanded_bounds:?}"
+    );
+    assert_eq!(expanded_color, tint, "箭头顶点颜色应为 disclosure_tint");
+
+    let blank = pos2(header_rect.center().x, header_rect.min.y + 24.0);
+    let (shapes, _) = frame_with_style(&ctx, &scheme, GLASS, &mut state, click_events(blank));
+    let cards = card_rects(&shapes, &scheme);
+    let header_rect = cards[1];
+    let collapsed_meshes = appearance_chevron_meshes(&shapes, header_rect);
+    assert_eq!(collapsed_meshes.len(), 1, "收起态同样只有一枚箭头网格");
+    let (collapsed_bounds, collapsed_color, collapsed_positions) = collapsed_meshes[0].clone();
+    assert!(
+        collapsed_bounds.width() <= 17.5 && collapsed_bounds.height() <= 17.5,
+        "收起态箭头外框也应不超过 17.5, 实得 {collapsed_bounds:?}"
+    );
+    assert_eq!(
+        collapsed_color, tint,
+        "收起态箭头顶点颜色也应为 disclosure_tint"
+    );
+    assert_ne!(
+        expanded_positions, collapsed_positions,
+        "展开/收起两态应换成不同符号, 网格外框(KEYBOARD_ARROW_UP/DOWN_ROUNDED 的\
+         有效绘制区)不应完全相同"
+    );
+}
+
+#[test]
+fn classic_appearance_chevron_is_not_glasmio_sized() {
+    let scheme = light_scheme();
+    let ctx = new_ctx();
+    let mut state = State::new();
+    for _ in 0..2 {
+        let _ = frame(&ctx, &scheme, &mut state, vec![]);
+    }
+    let (shapes, _) = frame(&ctx, &scheme, &mut state, vec![]);
+    let cards = card_rects(&shapes, &scheme);
+    let header_rect = cards[1];
+
+    let meshes = appearance_chevron_meshes(&shapes, header_rect);
+    assert_eq!(meshes.len(), 1, "经典主题标题行也应只有一枚箭头网格");
+    let (bounds, color, _) = meshes[0].clone();
+    assert!(
+        bounds.width() > 17.5 || color == scheme.on_surface_variant,
+        "经典主题箭头应仍是 24dp 大图标 on_surface_variant 着色, 不应被改成玻璃画法\
+         (实得外框 {bounds:?}, 颜色 {color:?})"
     );
 }

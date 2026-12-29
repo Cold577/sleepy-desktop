@@ -1165,12 +1165,21 @@ fn settings_widget_group_card(
 
 /// 全局外观折叠卡(WidgetSettingsScreen.kt:156-184 SettingsCard): 标题行整行可点
 /// (复用 GlobalCardState/toggle_global_card), 折叠不画内容、不留命中区。卡形与内
-/// 边距几何复用 render/expandable_card.rs 的 CardStyle 单点(该文件 B03 批已落地
-/// 全部常量但未接页面, 本函数是它的首个接入点); 折叠指示即 AccordionChevron
-/// (WidgetSettingsScreen.kt:405-413): 同一个 EXPAND_MORE_OUTLINED 图标按
-/// ui.ctx().animate_bool 取得的展开进度从 0 旋转到 180°, 取网格旋转画法参考
-/// render/date_time_pickers.rs 的 paint_rotated_icon(该处只有 0/180 两态,
-/// 这里改成按进度连续旋转, 中间角度直接绕图标矩形中心转顶点)。
+/// 边距几何复用 render/expandable_card.rs 的 CardStyle 单点。两支画法分叉
+/// (ui/component/SettingsCards.kt 的 SettingsCard):
+/// - 经典(!is_glasmio): 旋转箭头, 同一个 EXPAND_MORE_OUTLINED 图标按
+///   ui.ctx().animate_bool 取得的展开进度从 0 旋转到 180°(WidgetSettingsScreen.kt:
+///   405-413 AccordionChevron), 网格按真实 pixels_per_point 生成
+///   (icons::icon_mesh_scaled)再绕图标矩形中心转顶点, 高分屏不发糊; 标题
+///   titleSmall SemiBold onSurface。
+/// - is_glasmio: 委托 SettingsPreferenceEntry 分支, 不旋转, 按 card_state.expanded
+///   在 KEYBOARD_ARROW_UP_ROUNDED/KEYBOARD_ARROW_DOWN_ROUNDED 间二选一静态画出;
+///   外框/图标尺寸取自 expandable_card::toggle_affordance(CardStyle::Glasmio)
+///   返回的 SwappedGlyph(22/17), 外框右边缘贴 header_rect.max.x - pad_x
+///   (SettingsCards.kt:102-109 trailing SfIcon.size(22dp)靠行尾, 不像经典按钮
+///   那样整框居中预留半宽); 着色用 disclosure_tint(scheme, style)
+///   (tertiaryContent, :148 SettingsGlassColors); 标题走 itemStyle(正文字号、
+///   不加粗、onSurface), 即 text_format(TypeToken::BodyMedium)。
 fn settings_widget_appearance_card(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -1186,18 +1195,27 @@ fn settings_widget_appearance_card(
 ) {
     use crate::render::expandable_card::{
         card_content_padding_dp, card_corner_dp, header_horizontal_padding_dp,
-        header_min_height_dp, header_vertical_padding_dp, CardStyle,
+        header_min_height_dp, header_vertical_padding_dp, toggle_affordance, CardStyle,
+        ToggleAffordance,
     };
-    use crate::render::icons::{self, EXPAND_MORE_OUTLINED};
+    use crate::render::icons::{
+        self, EXPAND_MORE_OUTLINED, KEYBOARD_ARROW_DOWN_ROUNDED, KEYBOARD_ARROW_UP_ROUNDED,
+    };
     use crate::screens::mine::settings::widget::toggle_global_card;
 
     const CHEVRON_DP: f32 = 24.0;
+    let glass = style.is_glasmio();
     let card_style = CardStyle::resolve(style);
     let corner = card_corner_dp(card_style);
     let header_min = header_min_height_dp(card_style);
     let pad_x = header_horizontal_padding_dp();
     let pad_y = header_vertical_padding_dp();
     let content_pad = card_content_padding_dp(card_style);
+    let (glass_box_dp, glass_icon_dp) = match toggle_affordance(card_style) {
+        ToggleAffordance::SwappedGlyph { box_dp, icon_dp } => (box_dp, icon_dp),
+        ToggleAffordance::RotatingChevron { button_dp, icon_dp } => (button_dp, icon_dp),
+    };
+    let disclosure_box_dp = if glass { glass_box_dp } else { CHEVRON_DP };
 
     egui::Frame::new()
         .fill(scheme.surface_container)
@@ -1205,7 +1223,11 @@ fn settings_widget_appearance_card(
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let title_text = crate::render::strings::resolve_string(title);
-            let mut fmt = bold_text_format(TypeToken::TitleSmall);
+            let mut fmt = if glass {
+                text_format(TypeToken::BodyMedium)
+            } else {
+                bold_text_format(TypeToken::TitleSmall)
+            };
             fmt.color = scheme.on_surface;
             let galley = ui
                 .painter()
@@ -1213,7 +1235,7 @@ fn settings_widget_appearance_card(
             let row_h = galley
                 .size()
                 .y
-                .max(CHEVRON_DP)
+                .max(disclosure_box_dp)
                 .max(header_min - 2.0 * pad_y);
             let header_h = row_h + 2.0 * pad_y;
             let (header_rect, resp) = ui.allocate_exact_size(
@@ -1223,42 +1245,69 @@ fn settings_widget_appearance_card(
             if resp.clicked() {
                 toggle_global_card(card_state);
             }
-            // AccordionChevron 旋转进度: 同一张 id 跨帧取展开态的动画值
-            // (collapsed=0, expanded=1), 用标题文案区分不同卡片实例的 id。
-            let chevron_progress = ui.ctx().animate_bool(
-                ui.make_persistent_id(("widget_appearance_chevron", title)),
-                card_state.expanded,
-            );
             if ui.is_rect_visible(header_rect) {
                 let text_pos = egui::pos2(
                     header_rect.min.x + pad_x,
                     header_rect.center().y - galley.size().y * 0.5,
                 );
                 ui.painter().galley(text_pos, galley, scheme.on_surface);
-                let chevron_rect = egui::Rect::from_center_size(
-                    egui::pos2(
-                        header_rect.max.x - pad_x - CHEVRON_DP * 0.5,
-                        header_rect.center().y,
-                    ),
-                    egui::vec2(CHEVRON_DP, CHEVRON_DP),
-                );
-                let rotation = chevron_progress * std::f32::consts::PI;
-                let mut mesh = icons::icon_mesh(
-                    &EXPAND_MORE_OUTLINED,
-                    chevron_rect,
-                    scheme.on_surface_variant,
-                );
-                if rotation != 0.0 {
-                    let center = chevron_rect.center();
-                    let cos = rotation.cos();
-                    let sin = rotation.sin();
-                    for vertex in &mut mesh.vertices {
-                        let v = vertex.pos - center;
-                        vertex.pos =
-                            center + egui::vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
+                if glass {
+                    let box_rect = egui::Rect::from_min_size(
+                        egui::pos2(
+                            header_rect.max.x - pad_x - glass_box_dp,
+                            header_rect.center().y - glass_box_dp * 0.5,
+                        ),
+                        egui::vec2(glass_box_dp, glass_box_dp),
+                    );
+                    let icon_rect = egui::Rect::from_center_size(
+                        box_rect.center(),
+                        egui::vec2(glass_icon_dp, glass_icon_dp),
+                    );
+                    let icon: &'static icons::Icon = if card_state.expanded {
+                        &KEYBOARD_ARROW_UP_ROUNDED
+                    } else {
+                        &KEYBOARD_ARROW_DOWN_ROUNDED
+                    };
+                    icons::paint_icon(
+                        ui.painter(),
+                        icon,
+                        icon_rect,
+                        disclosure_tint(scheme, style),
+                    );
+                } else {
+                    // AccordionChevron 旋转进度: 同一张 id 跨帧取展开态的动画值
+                    // (collapsed=0, expanded=1), 用标题文案区分不同卡片实例的 id。
+                    let chevron_progress = ui.ctx().animate_bool(
+                        ui.make_persistent_id(("widget_appearance_chevron", title)),
+                        card_state.expanded,
+                    );
+                    let chevron_rect = egui::Rect::from_center_size(
+                        egui::pos2(
+                            header_rect.max.x - pad_x - CHEVRON_DP * 0.5,
+                            header_rect.center().y,
+                        ),
+                        egui::vec2(CHEVRON_DP, CHEVRON_DP),
+                    );
+                    let rotation = chevron_progress * std::f32::consts::PI;
+                    let pixels_per_point = ui.ctx().pixels_per_point();
+                    let mut mesh = icons::icon_mesh_scaled(
+                        &EXPAND_MORE_OUTLINED,
+                        chevron_rect,
+                        scheme.on_surface_variant,
+                        pixels_per_point,
+                    );
+                    if rotation != 0.0 {
+                        let center = chevron_rect.center();
+                        let cos = rotation.cos();
+                        let sin = rotation.sin();
+                        for vertex in &mut mesh.vertices {
+                            let v = vertex.pos - center;
+                            vertex.pos =
+                                center + egui::vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
+                        }
                     }
+                    ui.painter().add(egui::Shape::mesh(mesh));
                 }
-                ui.painter().add(egui::Shape::mesh(mesh));
             }
             if card_state.expanded {
                 egui::Frame::new()
