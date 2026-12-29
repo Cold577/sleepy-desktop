@@ -192,18 +192,24 @@ fn dash_outline_segments_avoid_rect_sharp_corners() {
         outline_rect.left_bottom(),
     ];
 
+    // dashed_line 产出 Shape::LineSegment{points,stroke}, 不是 Shape::Path;
+    // 只收有描边宽度的线段, 且两端点都落在轮廓矩形(容 1.0 误差)内,
+    // 用来把网格分隔线挡在外面。
     let dash_points: Vec<egui::Pos2> = shapes
         .iter()
         .filter_map(|s| match s {
-            Shape::Path(path) if !path.closed && path.points.len() <= 3 => {
-                Some(path.points.clone())
-            }
+            Shape::LineSegment { points, stroke } if stroke.width > 0.0 => Some(*points),
             _ => None,
         })
+        .filter(|points| points.iter().all(|p| outline_rect.expand(1.0).contains(*p)))
         .flatten()
-        .filter(|p| outline_rect.expand(4.0).contains(*p))
         .collect();
     assert!(!dash_points.is_empty(), "该隐藏课应画出虚线轮廓线段");
+    assert!(
+        dash_points.len() >= 8,
+        "虚线段端点数应不少于 8(防止只取到零星网格线), 实得 {}",
+        dash_points.len()
+    );
     for p in dash_points {
         for corner in corners {
             assert!(
@@ -266,12 +272,23 @@ fn clicking_scrim_dismisses_and_blocks_course_card_beneath() {
         let mut warm = ctx.run_ui(RawInput::default(), |_ui| {});
         warm.textures_delta.clear();
     }
-    let mut primed = ctx.run_ui(base_input(), |ui| {
-        let _ = ui.interact(bg_rect, bg_id, egui::Sense::click());
-        let _ =
-            show_conflict_course_picker(ui.ctx(), &scheme, &courses, &layer_rep_of, 1, true, "zh");
-    });
-    primed.textures_delta.clear();
+    // Area 首帧处于量尺寸阶段、不可交互, 点击命中用的是上一帧的控件表;
+    // 这里连续跑两帧量尺寸/稳定, 再发点击, 命中才会落到遮罩上。
+    for _ in 0..2 {
+        let mut primed = ctx.run_ui(base_input(), |ui| {
+            let _ = ui.interact(bg_rect, bg_id, egui::Sense::click());
+            let _ = show_conflict_course_picker(
+                ui.ctx(),
+                &scheme,
+                &courses,
+                &layer_rep_of,
+                1,
+                true,
+                "zh",
+            );
+        });
+        primed.textures_delta.clear();
+    }
 
     // 远离居中弹窗的角落点击: 必落在遮罩上。
     let outside_pos = egui::pos2(5.0, 5.0);
