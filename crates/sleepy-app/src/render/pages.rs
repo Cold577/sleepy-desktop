@@ -540,6 +540,11 @@ pub struct SchedulePageEnv {
     /// :87-88), 并把日头高度从 52 改 56(:1835)。isToday 高亮不受本开关限制, 只要
     /// ScheduleDateContext::start_date 非空就生效(:1836-1842 runCatching isDateToday)。
     pub show_date: bool,
+    /// 拖拽置灰目标(CourseTableView.kt:1310-1318/1763): 命中身份的那张
+    /// 网格卡底色/文字一起乘 FLOAT_DRAG_DIM_ALPHA; 冲突簇已在宿主侧排除
+    /// (route_seam/schedule_page.rs)。默认 None = 不置灰 —
+    /// 小组件/截图目标/周视图等入口不设置本字段, 画面与现状逐像素相同。
+    pub drag_dim: Option<crate::screens::schedule::float_drag::DragDimTarget>,
 }
 
 impl Default for SchedulePageEnv {
@@ -560,6 +565,7 @@ impl Default for SchedulePageEnv {
             header_hide_time: false,
             header_time_alignment: "dash",
             show_date: false,
+            drag_dim: None,
         }
     }
 }
@@ -1212,7 +1218,11 @@ fn paint_course_card(
     is_grey: bool,
     palette_dark: bool,
 ) {
-    let bg = Color32::from_rgb(
+    // CourseTableView.kt:1738/1752-1753/2474-2476: fg 必须按原始不透明
+    // 底色判亮度选字色, 灰日/拖拽置灰只降 fill(填充色)的透明度, 不然浅色
+    // 课卡变淡后会被误判成深底而翻成白字。base_bg 永不降透明度, 只用于
+    // 传给 paint_course_card_contents 算 fg; fill 才是 rect_filled 的填色。
+    let base_bg = Color32::from_rgb(
         ((base_argb >> 16) & 0xFF) as u8,
         ((base_argb >> 8) & 0xFF) as u8,
         (base_argb & 0xFF) as u8,
@@ -1220,29 +1230,49 @@ fn paint_course_card(
     // 灰日卡底 alpha inactive(基线 CourseTableView background(effectiveBg),
     // effectiveBg = bg.copy(alpha=inactive)); render-1 只降了文字 alpha,
     // 卡底漏降 — 义务 11 灰日接缝对齐补齐。
-    let bg = if is_grey {
-        crate::render::theme::with_alpha(bg, crate::theme::mode::alpha::INACTIVE)
+    let fill = if is_grey {
+        crate::render::theme::with_alpha(base_bg, crate::theme::mode::alpha::INACTIVE)
     } else {
-        bg
+        base_bg
+    };
+    // 拖拽置灰(CourseTableView.kt:1310-1318/1763): 命中身份的原占位卡
+    // 底色乘 FLOAT_DRAG_DIM_ALPHA; 浮卡自身(float_host::paint_float_card)
+    // 不走这条路径, 恒全亮。
+    let dimmed = env
+        .drag_dim
+        .as_ref()
+        .is_some_and(|target| target.matches(course));
+    let fill = if dimmed {
+        crate::render::theme::multiply_alpha(
+            fill,
+            crate::screens::schedule::float_drag::FLOAT_DRAG_DIM_ALPHA,
+        )
+    } else {
+        fill
     };
     let corner = crate::screens::schedule::grid::course_card_corner_dp(env.scale, env.corner_ratio);
-    painter.rect_filled(card_rect, corner, bg);
+    painter.rect_filled(card_rect, corner, fill);
     paint_course_card_contents(
         painter,
         scheme,
         card_rect,
         course,
-        bg,
+        base_bg,
         env,
         style,
         is_grey,
         palette_dark,
+        dimmed,
     );
 }
 
 /// 卡内文字管线(CourseOverlayCard 文字段): 浮卡(FloatingOccurrenceCard
 /// 复用 CourseOverlayCard)与网格卡共用单点。底色由调用方落形后传入
 /// (浮卡灰日只降底 alpha, 文字基线走 effectiveFg 同网格 — 保持一致)。
+/// dimmed 由调用方显式传入(不在本函数内按 env+course 重新判定): 浮卡
+/// (float_host::paint_float_card)与网格卡共用本函数, 若在此处按身份重判,
+/// 正在被拖拽的浮卡会与它自身的原占位身份同日同节次而被误置灰 —
+/// 浮卡必须恒全亮(基线注释 "浮卡跟手恒全亮"), 故只能由网格调用方显式给值。
 #[allow(clippy::too_many_arguments)]
 pub fn paint_course_card_contents(
     painter: &egui::Painter,
@@ -1254,6 +1284,7 @@ pub fn paint_course_card_contents(
     style: &ScheduleCardStyle,
     is_grey: bool,
     palette_dark: bool,
+    dimmed: bool,
 ) {
     use crate::render::theme::with_alpha;
     use crate::theme::course_color::text_color_on_color;
@@ -1262,6 +1293,15 @@ pub fn paint_course_card_contents(
     let fg = text_color_on_color(bg, palette_dark, scheme.on_surface);
     let fg = if is_grey {
         with_alpha(fg, alpha::INACTIVE)
+    } else {
+        fg
+    };
+    // 拖拽置灰文字(:1763 graphicsLayer alpha 对整卡生效, 文字随底色同乘)。
+    let fg = if dimmed {
+        crate::render::theme::multiply_alpha(
+            fg,
+            crate::screens::schedule::float_drag::FLOAT_DRAG_DIM_ALPHA,
+        )
     } else {
         fg
     };
@@ -3385,5 +3425,116 @@ mod chip_overflow_tests {
     fn exceeds_available_width_overflows() {
         assert!(chip_overflows(60.51, 60.0));
         assert!(chip_overflows(120.0, 60.0));
+    }
+}
+
+#[cfg(test)]
+mod course_card_fg_tests {
+    use super::*;
+    use crate::screens::schedule::float_drag::DragDimTarget;
+    use egui::{Pos2, Shape};
+
+    const LIGHT_YELLOW_ARGB: u32 = 0xFFFF_F59D;
+
+    fn light_course(id: i64) -> Course {
+        Course {
+            id,
+            table_id: 1,
+            course_name: "测试".to_owned(),
+            day: 1,
+            start_node: 1,
+            step: 2,
+            start_week: 1,
+            end_week: 20,
+            group_id: format!("g{id}"),
+            ..Course::default()
+        }
+    }
+
+    /// 渲一张卡, 收集画出的文字 fallback_color(painter.galley 的第三参,
+    /// 对应 TextShape::fallback_color, 即我们传入的 fg/sub_color)。
+    fn painted_text_colors(course: &Course, env: &SchedulePageEnv, is_grey: bool) -> Vec<Color32> {
+        let scheme = crate::theme::palette::light_scheme();
+        let style = ScheduleCardStyle::default();
+        let ctx = egui::Context::default();
+        crate::theme::fonts::install_fonts(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 200.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let card_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 60.0));
+            paint_course_card(
+                ui.painter(),
+                &scheme,
+                card_rect,
+                course,
+                LIGHT_YELLOW_ARGB,
+                env,
+                &style,
+                is_grey,
+                false,
+            );
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some(t.fallback_color),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // CourseTableView.kt:1738/1752-1753: 灰日只降底透明度, fg 仍按原始
+    // 不透明底色判亮度 — 浅色课卡(0xFFFFF59D)灰日下文字仍应是深色, 不是白字。
+    #[test]
+    fn grey_day_keeps_dark_text_for_light_course_color() {
+        let course = light_course(1);
+        let env = SchedulePageEnv::default();
+        let colors = painted_text_colors(&course, &env, true);
+        assert!(!colors.is_empty(), "应画出文字");
+        assert!(
+            colors.iter().all(|c| *c != Color32::WHITE),
+            "浅色课卡灰日不应翻成白字: {colors:?}"
+        );
+    }
+
+    // CourseTableView.kt:2474-2476: 拖拽置灰同理, fg 按原始不透明底色判亮度。
+    #[test]
+    fn drag_dimmed_keeps_dark_text_for_light_course_color() {
+        let course = light_course(1);
+        let env = SchedulePageEnv {
+            drag_dim: Some(DragDimTarget {
+                course_id: course.id,
+                day: course.day,
+                start_node: course.start_node,
+                end_node: course.start_node + course.step.max(1) - 1,
+            }),
+            ..SchedulePageEnv::default()
+        };
+        let colors = painted_text_colors(&course, &env, false);
+        assert!(!colors.is_empty(), "应画出文字");
+        assert!(
+            colors.iter().all(|c| *c != Color32::WHITE),
+            "浅色课卡拖拽置灰不应翻成白字: {colors:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod multiply_alpha_tests {
+    use egui::Color32;
+
+    // multiply_alpha 必须等价 Color32::gamma_multiply, 不能先取 r()/g()/b()
+    // (已预乘透明度的字节)再套 from_rgba_unmultiplied 重复相乘。
+    #[test]
+    fn multiply_alpha_matches_gamma_multiply_for_translucent_input() {
+        let translucent = Color32::from_rgba_unmultiplied(0xFF, 0xF5, 0x9D, 0x60);
+        let factor = 0.38_f32;
+        assert_eq!(
+            crate::render::theme::multiply_alpha(translucent, factor),
+            translucent.gamma_multiply(factor)
+        );
     }
 }

@@ -825,6 +825,9 @@ struct ShellApp {
     /// onDefaultTopChanged, radio 纯持久化); false = 课表页(:565-572
     /// 回调非空, 会话双写)。开弹点登记, 分发点消费。
     detail_from_today: bool,
+    /// 课表页来源详情弹层的输入快照(ScheduleScreen.kt:534-552 remember
+    /// keys 等价); 每帧比较, 不同才重算, 今日页来源不读它。
+    detail_schedule_inputs: Option<route_seam::schedule_page::ScheduleDetailInputs>,
     color_cache: CourseColorCache,
     display_toggles: HashMap<String, bool>,
     display_sliders: HashMap<String, f32>,
@@ -1035,6 +1038,16 @@ struct ShellApp {
     quick_add_state: sleepy_app::screens::schedule::QuickAddState,
     /// remember 键登记(键变重建选区态)。
     quick_add_key: Option<(Option<i64>, i32)>,
+    /// 浮卡会话态以课表 id 为 key(ScheduleScreen.kt:185
+    /// remember(selectedTableId))登记; None = 尚未绘制过首帧,
+    /// paint_schedule 统一判断, 换课表入口不逐个补。
+    schedule_float_table_key: Option<Option<i64>>,
+    /// ScheduleScreen.kt:170-179/TodayScreen.kt:69-82,233-246 进页+回前台
+    /// 重算周显示的边沿登记(上一帧窗口是否在前台); 初值 true, 避免首帧
+    /// (已由 reload_data 装载)重复触发一次。
+    window_was_foreground: bool,
+    /// 同上, 记上一帧选中 Tab 是否已在课表/今日(进页触发边沿)。
+    was_on_week_display_tab: bool,
     /// 空格子长按判型(FloatOccurrence 同判型; 桌面 floatAware 恒真,
     /// B 契约轻点无动作、长按才起选区)。
     quick_add_press: sleepy_app::screens::schedule::QuickAddPressTracker,
@@ -1228,6 +1241,7 @@ impl ShellApp {
             today_override: false,
             detail_sheet: None,
             detail_from_today: false,
+            detail_schedule_inputs: None,
             color_cache: CourseColorCache::new(),
             display_toggles: HashMap::new(),
             display_sliders: HashMap::new(),
@@ -1339,6 +1353,9 @@ impl ShellApp {
             schedule_override_session: Default::default(),
             quick_add_state: Default::default(),
             quick_add_key: None,
+            schedule_float_table_key: None,
+            window_was_foreground: true,
+            was_on_week_display_tab: true,
             quick_add_press: Default::default(),
             quick_add_capsule: None,
             schedule_session_active: true,
@@ -1472,6 +1489,16 @@ impl ShellApp {
         let now = self.data_now();
         self.pipeline.load_tables(&mut self.repo);
         self.pipeline.load_courses(&mut self.repo, now);
+        self.schedule_week = self.pipeline.selected_week();
+        self.schedule_max_week = self.pipeline.display_max_week();
+    }
+
+    /// ScheduleViewModel.kt:726-767 recalculateWeekDisplay 等价: 进课表
+    /// 页/今日页、窗口回前台时按当前时间重算周显示(不重查课程、不发
+    /// widget 刷新), 再像 reload_data 一样同步会话周字段。
+    fn refresh_week_display(&mut self) {
+        let now = self.data_now();
+        self.pipeline.refresh_week_display(&self.repo, now);
         self.schedule_week = self.pipeline.selected_week();
         self.schedule_max_week = self.pipeline.display_max_week();
     }
@@ -2551,30 +2578,11 @@ impl ShellApp {
     /// (2026-09-10 报障: 与网格同一时间域); saved = conflictDefaultTop
     /// 快照注入(:184-186 flow collectAsState 对位)。
     fn open_course_detail(&mut self, course: &sleepy_core::model::Course) {
-        let Some(table) = self.pipeline.current_table().cloned() else {
+        let Some(inputs) = route_seam::schedule_page::capture_schedule_detail_inputs(self) else {
             return;
         };
-        let all = self.pipeline.courses().to_vec();
-        let transfers = self.repo.prefs_mut().get_holiday_transfers(table.id);
-        let mut detail_courses: Vec<sleepy_core::model::Course> = Vec::new();
-        for day in 1..=7 {
-            let date =
-                sleepy_core::date_utils::date_of_week(&table.start_date, self.schedule_week, day);
-            for mut c in sleepy_core::prefs::holiday::courses_for_date(
-                date,
-                &table.start_date,
-                table.max_week,
-                &all,
-                &transfers,
-            ) {
-                c.day = day;
-                detail_courses.push(c);
-            }
-        }
-        let time_json = self
-            .pipeline
-            .effective_current_table()
-            .map(|t| t.time_json.clone());
+        let detail_courses = route_seam::schedule_page::schedule_detail_courses(&inputs);
+        let time_json = inputs.time_json.clone();
         let saved: HashMap<String, i64> = self
             .repo
             .prefs()
@@ -2596,6 +2604,9 @@ impl ShellApp {
                 Some(&saved),
             ),
         );
+        // 义务 11 续: 开弹登记输入快照(ScheduleScreen.kt:534-552), 供
+        // 每帧重算比较(refresh_schedule_detail_if_stale)。
+        self.detail_schedule_inputs = Some(inputs);
     }
 
     /// 义务 11: onDefaultTopChanged(ScheduleScreen.kt:565-572):
@@ -2661,6 +2672,7 @@ impl ShellApp {
         if decision.dismiss {
             self.detail_sheet = None;
             self.detail_course = None;
+            self.detail_schedule_inputs = None;
         }
         if let Some(id) = decision.route_course_id {
             // 基线 :563-564 state.courses.firstOrNull { it.id } ?: course。
@@ -2716,6 +2728,11 @@ impl ShellApp {
             self.pending_edit_course = None;
             self.reload_data();
             self.close_subpage();
+            // SleepyNavHost.kt:286-298 onSaved 续: 再切回首页 tab(今日页
+            // 优先开则今日页, 否则课表页); 只按返回键(A::Back)不切。
+            // 基线删除课程(AddCourseScreen.kt:962-971)也走 onSaved, 同样切。
+            let home = self.host.session().home();
+            self.host.session_mut().select(home);
         }
     }
 
@@ -3601,6 +3618,14 @@ impl eframe::App for ShellApp {
 
     // eframe 0.38 契约: App::ui(&mut egui::Ui, &mut Frame)(epi.rs:197)。
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // ScheduleScreen.kt:170-179/TodayScreen.kt:69-82 onResume 等价:
+        // 每帧开头比较上一帧与本帧的窗口前台状态, 从否变是才重算周显示
+        // (不加定时器, 不在拖浮卡时触碰 float_state)。
+        let is_foreground = ui.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
+        if week_display_refresh_edge(self.window_was_foreground, is_foreground) {
+            self.refresh_week_display();
+        }
+        self.window_was_foreground = is_foreground;
         // fix/ui-locale: 每帧绘制最开头同步界面语言, 保证本帧内全部
         // resolve_string 调用(约 330 处)都跟随设置页当前语言, 而不是
         // 固定简体中文。语言未变时 set_ui_locale 内部不重复分配。
@@ -3724,6 +3749,7 @@ impl eframe::App for ShellApp {
                 self.quick_add_state.dismiss();
             } else if self.detail_sheet.is_some() {
                 self.detail_sheet = None;
+                self.detail_schedule_inputs = None;
             } else if self.dismiss_jw_error_dialog_on_back() {
                 // P2-4 (a): 错误弹窗 onDismissRequest(:1490) 先于子页返回。
             } else if !self.handle_subpage_esc() {
@@ -3790,6 +3816,15 @@ impl eframe::App for ShellApp {
                 }
             }
         }
+
+        // ScheduleScreen.kt:170-179/TodayScreen.kt:233-246 进页等价: 本帧
+        // 结束时主页面落在课表/今日且上一帧不是, 重算一次周显示。放在
+        // 点击切 tab 的绘制之后, 这样 select() 已在本帧生效。
+        let on_week_display_tab = tab_wants_week_display_refresh(self.host.session().selected());
+        if week_display_refresh_edge(self.was_on_week_display_tab, on_week_display_tab) {
+            self.refresh_week_display();
+        }
+        self.was_on_week_display_tab = on_week_display_tab;
 
         // P2-8: 浮卡覆盖层(基线 CourseTableView 浮起卡 overlay 语义),
         // 画在内容层之上; 位置真源 = 归位循环写回的 float_state。
@@ -6812,6 +6847,19 @@ impl ShellApp {
             }
         }
     }
+}
+
+/// 边沿检测(由「否」变「是」才算一次): 窗口从失焦/最小化回到前台、以及
+/// 主页面切到课表/今日这两处触发条件同一判定形状
+/// (ScheduleScreen.kt:170-179/TodayScreen.kt:69-82,233-246), 共用这一纯
+/// 函数; 持续为真不重复触发, 从未为真(由真变真)也不触发。
+fn week_display_refresh_edge(was_active: bool, is_active: bool) -> bool {
+    !was_active && is_active
+}
+
+/// 主页面是否课表或今日(进页需要重算周显示的目标页)。
+fn tab_wants_week_display_refresh(tab: Tab) -> bool {
+    matches!(tab, Tab::Schedule | Tab::Today)
 }
 
 /// 课卡中性底色单点 (host-runtime 义务 17)。基线 CourseTableView.kt:1733
@@ -10684,6 +10732,81 @@ mod host_detail_wiring {
             .iter()
             .filter(|c| c.group_id == a.group_id)
             .all(|c| c.alias == "高数别名"));
+    }
+
+    /// 冷启动 start_view 决定首页 tab(ShellHostState::new, 与生产同构):
+    /// 只用于本组"保存课程回首页标签"测试, 不涉及冲突审批。
+    fn new_course_app(start_view: &str) -> ShellApp {
+        let mut prefs = AppPrefs::new(JsonFilePrefs::in_memory());
+        prefs.set_start_view(start_view);
+        let mut app = ShellApp::with_repo(
+            sleepy_app::host::repo::Repo::new(
+                sleepy_core::db::open_memory().unwrap(),
+                prefs,
+                || 1_700_000_000_000,
+            ),
+            None,
+        );
+        app.test_now = Some(
+            chrono::NaiveDate::from_ymd_opt(2026, 9, 21)
+                .unwrap()
+                .and_hms_opt(10, 0, 0)
+                .unwrap(),
+        );
+        app
+    }
+
+    // SleepyNavHost.kt:286-298 onSaved 续: 今日优先开时首页 tab 是今日页,
+    // 保存课程成功后应切回它(不是停在打开编辑页之前的那个 tab)。
+    #[test]
+    fn saving_course_switches_to_today_tab_when_today_first() {
+        let mut app = new_course_app("today");
+        assert_eq!(
+            app.host.session().selected(),
+            Tab::Today,
+            "今日优先冷启动即今日页"
+        );
+        app.host.session_mut().select(Tab::Manage);
+        app.open_course_edit(None, None);
+        app.course_editor.as_mut().unwrap().course_name = "物理".to_owned();
+        app.handle_course_edit_action(sleepy_app::render::edit_paint::CourseEditAction::Save);
+        assert!(app.course_editor.is_none(), "新建课无冲突应直接收会话");
+        assert_eq!(
+            app.host.session().selected(),
+            Tab::Today,
+            "保存成功应切回首页 tab(今日优先 → 今日页)"
+        );
+    }
+
+    // 同上, 今日优先关时首页 tab 是课表页。
+    #[test]
+    fn saving_course_switches_to_schedule_tab_when_not_today_first() {
+        let mut app = new_course_app("cards");
+        assert_eq!(app.host.session().selected(), Tab::Schedule);
+        app.host.session_mut().select(Tab::Mine);
+        app.open_course_edit(None, None);
+        app.course_editor.as_mut().unwrap().course_name = "化学".to_owned();
+        app.handle_course_edit_action(sleepy_app::render::edit_paint::CourseEditAction::Save);
+        assert!(app.course_editor.is_none());
+        assert_eq!(
+            app.host.session().selected(),
+            Tab::Schedule,
+            "保存成功应切回首页 tab(非今日优先 → 课表页)"
+        );
+    }
+
+    // onBack 不触发 setCurrentTab(homeTab); 只有 onSaved(saved=true)才切。
+    #[test]
+    fn pressing_back_in_course_editor_does_not_switch_tab() {
+        let mut app = new_course_app("today");
+        app.host.session_mut().select(Tab::Manage);
+        app.open_course_edit(None, None);
+        app.handle_course_edit_action(sleepy_app::render::edit_paint::CourseEditAction::Back);
+        assert_eq!(
+            app.host.session().selected(),
+            Tab::Manage,
+            "按返回不应切标签"
+        );
     }
 
     #[test]
@@ -16499,5 +16622,155 @@ mod holiday_route_wiring {
             !dropdown_texts.iter().any(|t| t.starts_with("1/4")),
             "下拉候选不得混入真实联网才会拉到的 1/4 等日期(说明测试构建仍在联网); 实得 {dropdown_texts:?}"
         );
+    }
+
+    /// 页面内落一次调休(国庆节 10/1 → 10/11): 展开卡 → 开下拉 → 选候选,
+    /// 与 `table_holiday_edit_writes_only_into_its_own_table` 同一三帧
+    /// 点击写法, 但走 `Subpage::Holiday`(initial_table_id=None), 命中
+    /// `active_table_id` = 全局选中课表, 落到 `refresh_week_display`
+    /// 真正读取的那张表上。
+    fn save_transfer_via_holiday_page(ctx: &egui::Context, app: &mut ShellApp) {
+        let page = Subpage::Holiday;
+        click_subpage_text(ctx, app, page, "国庆节", 0);
+        click_subpage_text(ctx, app, page, "—", 0);
+        let target = chrono::NaiveDate::from_ymd_opt(2026, 10, 11).unwrap();
+        let option_label =
+            sleepy_app::screens::mine::settings::holiday::dropdown_candidates(&[target])[0]
+                .label
+                .clone();
+        click_subpage_text(ctx, app, page, &option_label, 0);
+    }
+
+    // ScheduleViewModel.refreshTransfer 改完调休后重算本周与显示周: 保存
+    // 调休这一帧之前时间已跨到下一周, 未手动选周时显示周应跟着变到今天
+    // 真实所在的周, 不停在打开页面那一刻的旧周。
+    #[test]
+    fn saving_transfer_refreshes_week_display_to_current_time() {
+        let (mut app, a, _b) = two_tables_app();
+        assert_eq!(app.pipeline.selected_table_id(), Some(a));
+        assert_eq!(app.schedule_week, 3, "2026-09-21 是第 3 周");
+        assert!(!app.pipeline.week_selection_manual());
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        // 保存调休前, 时间已跨到第 5 周(2026-10-05)。
+        app.test_now = Some(
+            chrono::NaiveDate::from_ymd_opt(2026, 10, 5)
+                .unwrap()
+                .and_hms_opt(10, 0, 0)
+                .unwrap(),
+        );
+        save_transfer_via_holiday_page(&ctx, &mut app);
+        assert_eq!(
+            app.pipeline.current_week(),
+            5,
+            "真实周应跟上保存那一刻的当前时间"
+        );
+        assert_eq!(
+            app.schedule_week, 5,
+            "未手动选周时, 保存调休后显示周应随之更新到第 5 周"
+        );
+    }
+
+    // 手动选过周时, 保存调休不应把 selected_week 改回当前真实周。
+    #[test]
+    fn saving_transfer_keeps_manually_selected_week() {
+        let (mut app, a, _b) = two_tables_app();
+        assert_eq!(app.pipeline.selected_table_id(), Some(a));
+        assert!(app.pipeline.change_week(2), "手动切到第 2 周应被接受");
+        assert!(app.pipeline.week_selection_manual());
+        app.schedule_week = app.pipeline.selected_week();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        app.test_now = Some(
+            chrono::NaiveDate::from_ymd_opt(2026, 10, 5)
+                .unwrap()
+                .and_hms_opt(10, 0, 0)
+                .unwrap(),
+        );
+        save_transfer_via_holiday_page(&ctx, &mut app);
+        assert_eq!(app.pipeline.current_week(), 5, "真实周仍应跟真实时间走");
+        assert_eq!(
+            app.schedule_week, 2,
+            "手动选过周时, 保存调休不应把 selected_week 改回当前真实周"
+        );
+    }
+}
+
+#[cfg(test)]
+mod week_display_refresh_edge_tests {
+    //! ScheduleScreen.kt:170-179/TodayScreen.kt:69-82,233-246 进页+回前台
+    //! 重算周显示边沿判定, 以及 ShellApp::refresh_week_display 接线。
+
+    use super::*;
+
+    // 从「否」变「是」才算一次; 持续为「是」不重复触发; 从未为真(含真变假)
+    // 也不触发, 留给下一次真正的回前台边沿。
+    #[test]
+    fn week_display_refresh_edge_only_fires_on_false_to_true_transition() {
+        assert!(
+            week_display_refresh_edge(false, true),
+            "失焦/切走→获焦/切入应触发一次"
+        );
+        assert!(
+            !week_display_refresh_edge(true, true),
+            "持续在前台/目标页不应再触发"
+        );
+        assert!(
+            !week_display_refresh_edge(false, false),
+            "持续不在前台/非目标页不应触发"
+        );
+        assert!(
+            !week_display_refresh_edge(true, false),
+            "获焦→失焦本身不触发, 等下一次由否变是的边沿"
+        );
+    }
+
+    #[test]
+    fn tab_wants_week_display_refresh_only_matches_schedule_and_today() {
+        assert!(tab_wants_week_display_refresh(Tab::Schedule));
+        assert!(tab_wants_week_display_refresh(Tab::Today));
+        assert!(!tab_wants_week_display_refresh(Tab::Manage));
+        assert!(!tab_wants_week_display_refresh(Tab::Mine));
+    }
+
+    fn week_app() -> ShellApp {
+        let conn = sleepy_core::db::open_memory().unwrap();
+        let prefs = AppPrefs::new(JsonFilePrefs::in_memory());
+        let mut app = ShellApp::with_repo(
+            sleepy_app::host::repo::Repo::new(conn, prefs, || 1_700_000_000_000),
+            None,
+        );
+        app.repo
+            .insert_table(sleepy_core::model::TimeTable {
+                name: "甲".to_owned(),
+                start_date: "2026-09-07".to_owned(),
+                max_week: 20,
+                ..sleepy_core::model::TimeTable::default()
+            })
+            .unwrap();
+        app.test_now = Some(
+            chrono::NaiveDate::from_ymd_opt(2026, 9, 21)
+                .unwrap()
+                .and_hms_opt(10, 0, 0)
+                .unwrap(),
+        );
+        app.reload_data();
+        app
+    }
+
+    // ShellApp::refresh_week_display 接线: 用 data_now() 重算后像
+    // reload_data 一样同步 schedule_week/schedule_max_week。
+    #[test]
+    fn shell_refresh_week_display_syncs_schedule_week_field() {
+        let mut app = week_app();
+        assert_eq!(app.schedule_week, 3, "2026-09-21 是 2026-09-07 的第 3 周");
+        app.test_now = Some(
+            chrono::NaiveDate::from_ymd_opt(2026, 9, 28)
+                .unwrap()
+                .and_hms_opt(10, 0, 0)
+                .unwrap(),
+        );
+        app.refresh_week_display();
+        assert_eq!(app.schedule_week, 4, "跨到下一周未手动选周时应跟着变");
     }
 }
