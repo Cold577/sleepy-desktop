@@ -5,8 +5,8 @@
 
 use egui::{Context, Event, Modifiers, PointerButton, RawInput, Shape};
 use sleepy_app::screens::mine::settings::layout::SettingsStyle;
-use sleepy_app::screens::widgets::edit::EditState;
-use sleepy_app::screens::widgets::ui::{show_edit_page, EditPaintAction, EditSection};
+use sleepy_app::screens::widgets::edit::{EditSection, EditState};
+use sleepy_app::screens::widgets::ui::{show_edit_page, EditPaintAction};
 use sleepy_app::theme::fonts::install_fonts;
 use sleepy_app::theme::palette::{light_scheme, WakeUpColorScheme};
 use sleepy_app::widgets::appearance::TodayWidgetAppearance;
@@ -69,10 +69,8 @@ fn paint(
 ) -> (egui::FullOutput, Option<EditPaintAction>) {
     let sections = vec![EditSection::Appearance];
     let mut action = None;
-    let mut out = c.run(input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            action = show_edit_page(ui, scheme, style, state, &sections, None);
-        });
+    let mut out = c.run_ui(input, |ui| {
+        action = show_edit_page(ui, scheme, style, state, &sections, None);
     });
     out.textures_delta.clear();
     (out, action)

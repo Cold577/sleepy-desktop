@@ -14124,7 +14124,7 @@ mod widget_edit_scroll_confirm_dialog {
                 egui::Shape::Rect(r)
                     if r.fill == scheme.surface_container_high && r.corner_radius.nw == 28 =>
                 {
-                    Some((**r).clone())
+                    Some(r.clone())
                 }
                 _ => None,
             })
@@ -14270,7 +14270,7 @@ mod widget_edit_scroll_confirm_dialog {
                     if (r.rect.width() - 52.0).abs() < 0.5
                         && (r.rect.height() - 32.0).abs() < 0.5 =>
                 {
-                    Some(*r.clone())
+                    Some(r.clone())
                 }
                 _ => None,
             })
