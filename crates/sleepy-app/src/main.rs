@@ -4095,8 +4095,14 @@ impl ShellApp {
                             ) && h.rect.contains(local)
                         });
                         let hit = if *pressed && !on_mark_or_badge {
-                            snapshot.cards.iter().find(|(_, r)| r.contains(local)).map(
-                                |(course, r)| sleepy_app::host::float_gestures::GridCardHit {
+                            sleepy_app::render::conflict_paint::rev_find_hit(
+                                &snapshot.cards,
+                                local,
+                                |(_, r)| *r,
+                                |_| true,
+                            )
+                            .map(|(course, r)| {
+                                sleepy_app::host::float_gestures::GridCardHit {
                                     course: course.clone(),
                                     lift: sleepy_app::screens::schedule::float_drag::FloatLift {
                                         day: course.day,
@@ -4109,8 +4115,8 @@ impl ShellApp {
                                         height: r.height(),
                                         is_grey: grey_days.contains(&course.day),
                                     },
-                                },
-                            )
+                                }
+                            })
                         } else {
                             None
                         };
@@ -4185,24 +4191,48 @@ impl ShellApp {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 if ui.input(|i| i.pointer.primary_pressed()) {
                     let local = pos - origin.to_vec2();
-                    let back_hit = snapshot.conflict_hits.iter().rev().find(|h| {
-                        matches!(
-                            h.kind,
-                            sleepy_app::render::conflict_paint::ConflictHitKind::BackCard
-                        ) && h.rect.contains(local)
-                    });
-                    if let Some(h) = back_hit {
-                        self.last_tapped_course = Some(h.course.clone());
-                        self.pending_conflict_tap =
-                            Some(sleepy_app::screens::schedule::ConflictTapTarget {
-                                cluster_key: h.cluster_key.clone(),
-                                course_id: h.course_id,
-                                course: h.course.clone(),
-                                layer_count: h.layer_count,
-                                layer_rep_id: h.layer_rep_id,
-                            });
+                    // 义务 13 命中序: 两张卡矩形大面积重叠时, 命中的是画在
+                    // 最上面那张(前层卡在后画, 覆盖区点击应打开详情, 不是
+                    // 切换); 只有命中区落在后层卡独有的露出部分才算切换。
+                    let topmost_card = sleepy_app::render::conflict_paint::rev_find_hit(
+                        &snapshot.conflict_hits,
+                        local,
+                        |h| h.rect,
+                        |h| {
+                            matches!(
+                                h.kind,
+                                sleepy_app::render::conflict_paint::ConflictHitKind::FrontCard
+                                    | sleepy_app::render::conflict_paint::ConflictHitKind::BackCard
+                            )
+                        },
+                    );
+                    if let Some(h) = topmost_card {
+                        match h.kind {
+                            sleepy_app::render::conflict_paint::ConflictHitKind::BackCard => {
+                                self.last_tapped_course = Some(h.course.clone());
+                                self.pending_conflict_tap =
+                                    Some(sleepy_app::screens::schedule::ConflictTapTarget {
+                                        cluster_key: h.cluster_key.clone(),
+                                        course_id: h.course_id,
+                                        course: h.course.clone(),
+                                        layer_count: h.layer_count,
+                                        layer_rep_id: h.layer_rep_id,
+                                    });
+                            }
+                            _ => {
+                                // FrontCard(顶卡): 轻点开详情, 不切换图层
+                                // (rev_find_hit 的 keep 已排除其余 kind)。
+                                self.last_tapped_course = Some(h.course.clone());
+                                self.pending_conflict_tap = None;
+                            }
+                        }
                     } else if let Some((course, _)) =
-                        snapshot.cards.iter().find(|(_, r)| r.contains(local))
+                        sleepy_app::render::conflict_paint::rev_find_hit(
+                            &snapshot.cards,
+                            local,
+                            |(_, r)| *r,
+                            |_| true,
+                        )
                     {
                         self.last_tapped_course = Some(course.clone());
                         self.pending_conflict_tap = None;

@@ -4,6 +4,7 @@
 //! 切换、三层簇轮换周期还原、会话重置恢复默认置顶。
 
 use egui::{Context, RawInput, Rect};
+use sleepy_app::render::conflict_paint::rev_find_hit;
 use sleepy_app::render::conflict_paint::{ConflictHitKind, ConflictPaintConfig};
 use sleepy_app::render::pages::{show_schedule_page_dated, ScheduleCardStyle, SchedulePageEnv};
 use sleepy_app::screens::schedule::conflict::{default_layer_id_order, layout_for_with_session};
@@ -79,9 +80,10 @@ fn paint_and_snapshot(
 }
 
 #[test]
-fn front_card_shares_cards_path_back_card_does_not() {
-    // 前层卡与普通单卡走同一条 snapshot.cards(既有长按浮起/轻点详情入口);
-    // 后层卡不进 snapshot.cards, 只落 conflict_hits 供第 2 步切换判型。
+fn front_card_and_back_card_both_in_cards_front_after_back() {
+    // 后层卡为了支持长按浮起, 现在也登记进 snapshot.cards(与前层卡同
+    // 一条长按入口); 命中判定靠绘制顺序区分 —— 前层卡后画, 必须排在
+    // snapshot.cards 里后层卡之后, 命中判定才能从后往前取到最上层。
     let courses = vec![course(1, 1, 1, 1), course(2, 1, 1, 1)];
     let cfg = conflict_cfg(ScheduleOverrideSession::default());
     let snapshot = paint_and_snapshot(&courses, &cfg);
@@ -95,13 +97,109 @@ fn front_card_shares_cards_path_back_card_does_not() {
         .iter()
         .find(|h| matches!(h.kind, ConflictHitKind::BackCard))
         .expect("两课冲突簇必有一张后层卡");
+    let front_idx = snapshot
+        .cards
+        .iter()
+        .position(|(c, _)| c.id == front.course_id)
+        .expect("顶卡应出现在 snapshot.cards(长按浮起入口)");
+    let back_idx = snapshot
+        .cards
+        .iter()
+        .position(|(c, _)| c.id == back.course_id)
+        .expect("后层卡也应出现在 snapshot.cards(长按浮起入口)");
     assert!(
-        snapshot.cards.iter().any(|(c, _)| c.id == front.course_id),
-        "顶卡应出现在 snapshot.cards(与普通单卡同路径)"
+        front_idx > back_idx,
+        "前层卡应排在后层卡之后(绘制顺序最后, 命中判定取最上层): front_idx={front_idx} back_idx={back_idx}"
+    );
+}
+
+#[test]
+fn hit_test_prefers_topmost_card_over_exposed_back_area() {
+    // rail 样式: 前层卡右缘收窄 cfg.rail_inset, 后层卡满列宽, 两卡
+    // 同节次(起行/跨度相同), 重叠区域即前层卡矩形, 后层卡独有的露出
+    // 区域是右侧那条窄边 —— 本测试用的布局确实有露出区, 下面先断言
+    // 这一点, 不满足就让测试失败而不是悄悄跳过。main.rs 两处命中判定
+    // (轻点用 conflict_hits, 长按用 snapshot.cards)都改调同一个
+    // rev_find_hit, 这里直接验证该函数在两种数据上的行为, 等价于
+    // main.rs 实际会算出的结果。
+    let courses = vec![course(1, 1, 1, 1), course(2, 1, 1, 1)];
+    let cfg = conflict_cfg(ScheduleOverrideSession::default());
+    let snapshot = paint_and_snapshot(&courses, &cfg);
+    let front = snapshot
+        .conflict_hits
+        .iter()
+        .find(|h| matches!(h.kind, ConflictHitKind::FrontCard))
+        .expect("两课冲突簇必有一张顶卡")
+        .clone();
+    let back = snapshot
+        .conflict_hits
+        .iter()
+        .find(|h| matches!(h.kind, ConflictHitKind::BackCard))
+        .expect("两课冲突簇必有一张后层卡")
+        .clone();
+    assert!(
+        back.rect.right() > front.rect.right() + 1.0,
+        "本测试要求后层卡露出右侧窄边(否则换样式/课程长度), 实得 front={:?} back={:?}",
+        front.rect,
+        back.rect
+    );
+
+    let overlap_point = front.rect.center();
+    let exposed_point = egui::pos2(
+        (front.rect.right() + back.rect.right()) / 2.0,
+        back.rect.center().y,
     );
     assert!(
-        !snapshot.cards.iter().any(|(c, _)| c.id == back.course_id),
-        "后层卡不应出现在 snapshot.cards(轻点走切换, 不走详情)"
+        !front.rect.contains(exposed_point) && back.rect.contains(exposed_point),
+        "取形点应只落在后层卡露出区, 不落在前层卡上: {exposed_point:?}"
+    );
+
+    // 重叠点: 轻点(conflict_hits)/长按(snapshot.cards)两种判定都应取前层卡。
+    let tap_on_overlap = rev_find_hit(
+        &snapshot.conflict_hits,
+        overlap_point,
+        |h| h.rect,
+        |h| {
+            matches!(
+                h.kind,
+                ConflictHitKind::FrontCard | ConflictHitKind::BackCard
+            )
+        },
+    );
+    assert_eq!(
+        tap_on_overlap.map(|h| h.course_id),
+        Some(front.course_id),
+        "重叠点轻点判定应取前层卡"
+    );
+    let long_press_on_overlap = rev_find_hit(&snapshot.cards, overlap_point, |(_, r)| *r, |_| true);
+    assert_eq!(
+        long_press_on_overlap.map(|(c, _)| c.id),
+        Some(front.course_id),
+        "重叠点长按判定应取前层卡"
+    );
+
+    // 只属于后层卡的露出点: 两种判定都应取后层卡。
+    let tap_on_exposed = rev_find_hit(
+        &snapshot.conflict_hits,
+        exposed_point,
+        |h| h.rect,
+        |h| {
+            matches!(
+                h.kind,
+                ConflictHitKind::FrontCard | ConflictHitKind::BackCard
+            )
+        },
+    );
+    assert_eq!(
+        tap_on_exposed.map(|h| h.course_id),
+        Some(back.course_id),
+        "后层卡露出点轻点判定应取后层卡"
+    );
+    let long_press_on_exposed = rev_find_hit(&snapshot.cards, exposed_point, |(_, r)| *r, |_| true);
+    assert_eq!(
+        long_press_on_exposed.map(|(c, _)| c.id),
+        Some(back.course_id),
+        "后层卡露出点长按判定应取后层卡"
     );
 }
 

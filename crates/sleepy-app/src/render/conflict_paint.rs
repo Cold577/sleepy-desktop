@@ -105,6 +105,25 @@ pub struct ConflictHit {
     pub badge: Option<ConflictBadgeData>,
 }
 
+/// 覆盖区命中判定(义务 13 命中序: 后层卡先画、前层卡后画, 两张卡矩形
+/// 大面积重叠时命中的是画在最上面的那张): 按绘制顺序从后往前扫
+/// `items`, 取第一个满足 `keep` 且 `rect_of` 包含 `pos` 的项; `keep`
+/// 用来排除非真卡(如 Mark/Badge)或在不需要过滤时恒真。main.rs 的轻点
+/// 判定(conflict_hits 只看 Front/BackCard)与长按判定/普通卡分支
+/// (snapshot.cards 不过滤)都复用本函数, 便于离开 ShellApp 私有状态机
+/// 单测。
+pub fn rev_find_hit<'a, T>(
+    items: &'a [T],
+    pos: egui::Pos2,
+    rect_of: impl Fn(&T) -> Rect,
+    keep: impl Fn(&T) -> bool,
+) -> Option<&'a T> {
+    items
+        .iter()
+        .rev()
+        .find(|it| keep(it) && rect_of(it).contains(pos))
+}
+
 /// 单列绘制上下文(字段数超过函数形参上限, 用结构体打包避免 clippy
 /// too_many_arguments; 字段均为调用方已持有的只读引用/值)。
 pub struct ConflictColumnCtx<'a> {
