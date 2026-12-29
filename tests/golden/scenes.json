@@ -285,6 +285,21 @@
       "fixture": "golden"
     },
     {
+      "id": "about_update_dialog",
+      "batch": "G10-004",
+      "enabled": true,
+      "kind": "component",
+      "themes": ["classic_light", "glass_dark", "custom_light"],
+      "components": [
+        "about_update_dialog_available",
+        "about_update_dialog_failed"
+      ],
+      "width": 480,
+      "height": 640,
+      "fixture": "golden",
+      "note": "G10-004 步骤4: 关于页更新弹窗(render::update_dialog), 有新版/检查失败两态, 三主题取样(classic_light/glass_dark/custom_light, 同 settings 组口径); 不提交基线图(baselines/ 下无对应 PNG, 待后续批次真跑渲染生成)。"
+    },
+    {
       "id": "components",
       "batch": "B03",
       "enabled": true,

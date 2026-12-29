@@ -2097,6 +2097,9 @@ pub fn show_backup_page(
 pub struct AboutUpdateUi {
     pub update_version: Option<String>,
     pub update_check_enabled: bool,
+    /// G10-004: 「获取更新」按钮真实检查态(AboutScreen.kt:390-407), 宿主
+    /// (main.rs/route_seam) 跨帧持有, 本结构只透传给按钮绘制。
+    pub checking: bool,
 }
 
 /// 关于页交互出口(宿主消费: dismiss 持久化 / clearCache / 外链平台面)。
@@ -2126,15 +2129,39 @@ const INFO_CARD_PADDING_DP: i8 = 20;
 const INFO_CARD_GLASMIO_VERTICAL_DP: i8 = 16;
 /// 卡片之间的 Spacer(12)(AboutScreen.kt:419、:431)。
 const INFO_CARD_GAP_DP: f32 = 12.0;
+/// 最后一张卡(三外链组)之后的 Spacer(32), 取代常规卡间距 12(AboutScreen.kt:610)。
+const ABOUT_PAGE_BOTTOM_SPACER_DP: f32 = 32.0;
 /// 版本卡 / 反馈卡的前导图标 24dp, 与文字之间 Spacer(12)(AboutScreen.kt:358-366、:458-466)。
 const INFO_CARD_ICON_DP: f32 = 24.0;
 const INFO_CARD_TRAILING_ICON_DP: f32 = 20.0;
+/// 作者卡/反馈卡/QQ 卡尾部按钮基线是 IconButton, 默认最小触达区 48dp, 图标本身
+/// 仍画 20dp 并在触达区内居中(AboutScreen.kt:473-497、534-539、582-594 三处都是
+/// IconButton 包 20dp Icon)。
+const INFO_CARD_TRAILING_HIT_DP: f32 = 48.0;
 
 /// 占一个 size x size 的方格并在其中画图标, 返回占位矩形。
 fn paint_icon_slot(ui: &mut egui::Ui, icon: &Icon, size: f32, tint: Color32) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     paint_icon(ui.painter(), icon, rect, tint);
     rect
+}
+
+/// 尾部图标按钮: 直接按 `hit` 见方占位(IconButton 48dp 最小触达区, 对齐
+/// AboutScreen.kt 三处尾部 IconButton 相邻无间距布局), 图标按 `size` 在占位内
+/// 居中画, 整个占位矩形就是点击区, 返回该响应供调用方取矩形或判定点击。
+fn trailing_icon_button(
+    ui: &mut egui::Ui,
+    id_source: &str,
+    icon: &Icon,
+    size: f32,
+    hit: f32,
+    tint: Color32,
+) -> egui::Response {
+    let (hit_rect, _) = ui.allocate_exact_size(egui::vec2(hit, hit), egui::Sense::hover());
+    let icon_rect = egui::Rect::from_center_size(hit_rect.center(), egui::vec2(size, size));
+    paint_icon(ui.painter(), icon, icon_rect, tint);
+    let id = ui.make_persistent_id(id_source);
+    ui.interact(hit_rect, id, egui::Sense::click())
 }
 
 /// AboutScreen 的 InfoCard: surfaceContainer 底、大圆角、整宽, 内边距 20(glasmio 纵向 16)。
@@ -2163,9 +2190,13 @@ fn info_card(
         .show(ui, |ui| {
             ui.set_width(outer_w - 2.0 * f32::from(INFO_CARD_PADDING_DP));
             add_contents(ui);
+            // 点击区取内容行矩形(内边距以内), 不含卡片外缘内边距: 版本卡/QQ 卡/
+            // 许可卡(非 glasmio)的整行点击都按这条基准收紧, 不再把外边距一并
+            // 算进可点范围(AboutScreen.kt 对应 Row 的 clickable/noRippleClickable
+            // 修饰只落在 Row 自身, 不含 InfoCard 外层 padding)。
+            ui.min_rect()
         })
-        .response
-        .rect
+        .inner
 }
 
 /// 版本卡(NewReleases, 单行 descriptionStyle 文案)。整卡可点, 被点返回 true
@@ -2228,10 +2259,11 @@ fn about_feedback_card(
     let mut github_clicked = false;
     let mut email_clicked = false;
     info_card(ui, scheme, style, |ui| {
-        let buttons_w = 2.0 * INFO_CARD_TRAILING_ICON_DP + CONTROL_GAP_DP;
-        let trailing_w = CONTROL_GAP_DP + buttons_w;
+        // 两个尾部按钮各占 48dp、相邻无间距(AboutScreen.kt:462-497 两个 IconButton 直接
+        // 相邻); 文字列与按钮列之间也无额外间距, 故这里只减按钮总宽, 不再加 CONTROL_GAP_DP。
+        let buttons_w = 2.0 * INFO_CARD_TRAILING_HIT_DP;
         let text_w =
-            (ui.available_width() - INFO_CARD_ICON_DP - CONTROL_GAP_DP - trailing_w).max(0.0);
+            (ui.available_width() - INFO_CARD_ICON_DP - CONTROL_GAP_DP - buttons_w).max(0.0);
         let title_token = if style.is_glasmio() {
             TypeToken::LabelLarge
         } else {
@@ -2247,7 +2279,7 @@ fn about_feedback_card(
             text_w,
         );
         let text_h = title.size().y + DESCRIPTION_GAP_DP + detail.size().y;
-        ui.set_min_height(text_h.max(INFO_CARD_ICON_DP));
+        ui.set_min_height(text_h.max(INFO_CARD_TRAILING_HIT_DP));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             paint_icon_slot(
@@ -2267,17 +2299,16 @@ fn about_feedback_card(
                 },
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = CONTROL_GAP_DP;
+                ui.spacing_mut().item_spacing.x = 0.0;
                 // Row 序 GitHub 在前、邮件在后(:462-497); right_to_left 先放的落最右, 故邮件
-                // 先放, GitHub 后放自然排在邮件左侧, 视觉序与基线一致。
-                let (email_rect, email_resp) = ui.allocate_exact_size(
-                    egui::vec2(INFO_CARD_TRAILING_ICON_DP, INFO_CARD_TRAILING_ICON_DP),
-                    egui::Sense::click(),
-                );
-                paint_icon(
-                    ui.painter(),
+                // 先放, GitHub 后放自然排在邮件左侧, 视觉序与基线一致。两个按钮各占 48dp
+                // 相邻无间距, 不再重叠。
+                let email_resp = trailing_icon_button(
+                    ui,
+                    "about_feedback_email",
                     &crate::render::icons::EMAIL_OUTLINED,
-                    email_rect,
+                    INFO_CARD_TRAILING_ICON_DP,
+                    INFO_CARD_TRAILING_HIT_DP,
                     scheme.primary,
                 );
                 email_resp.widget_info(|| {
@@ -2288,14 +2319,12 @@ fn about_feedback_card(
                     )
                 });
                 email_clicked = email_resp.clicked();
-                let (github_rect, github_resp) = ui.allocate_exact_size(
-                    egui::vec2(INFO_CARD_TRAILING_ICON_DP, INFO_CARD_TRAILING_ICON_DP),
-                    egui::Sense::click(),
-                );
-                paint_icon(
-                    ui.painter(),
+                let github_resp = trailing_icon_button(
+                    ui,
+                    "about_feedback_github",
                     &crate::render::icons::OPEN_IN_NEW_OUTLINED,
-                    github_rect,
+                    INFO_CARD_TRAILING_ICON_DP,
+                    INFO_CARD_TRAILING_HIT_DP,
                     scheme.primary,
                 );
                 github_resp.widget_info(|| {
@@ -2330,9 +2359,10 @@ fn about_qq_card(
     let mut copy_rect_capture: Option<egui::Rect> = None;
     let mut copy_clicked = false;
     let rect = info_card(ui, scheme, style, |ui| {
-        let trailing_w = CONTROL_GAP_DP + INFO_CARD_TRAILING_ICON_DP;
+        // 按钮占 48dp, 文字列与按钮列之间无额外间距(同反馈卡)。
         let text_w =
-            (ui.available_width() - INFO_CARD_ICON_DP - CONTROL_GAP_DP - trailing_w).max(0.0);
+            (ui.available_width() - INFO_CARD_ICON_DP - CONTROL_GAP_DP - INFO_CARD_TRAILING_HIT_DP)
+                .max(0.0);
         let title_token = if style.is_glasmio() {
             TypeToken::LabelLarge
         } else {
@@ -2354,7 +2384,7 @@ fn about_qq_card(
             text_w,
         );
         let text_h = title.size().y + DESCRIPTION_GAP_DP + detail.size().y;
-        ui.set_min_height(text_h.max(INFO_CARD_ICON_DP));
+        ui.set_min_height(text_h.max(INFO_CARD_TRAILING_HIT_DP));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             paint_icon_slot(
@@ -2374,14 +2404,12 @@ fn about_qq_card(
                 },
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (copy_rect, copy_resp) = ui.allocate_exact_size(
-                    egui::vec2(INFO_CARD_TRAILING_ICON_DP, INFO_CARD_TRAILING_ICON_DP),
-                    egui::Sense::click(),
-                );
-                paint_icon(
-                    ui.painter(),
+                let copy_resp = trailing_icon_button(
+                    ui,
+                    "about_qq_copy",
                     &crate::render::icons::CONTENT_COPY_OUTLINED,
-                    copy_rect,
+                    INFO_CARD_TRAILING_ICON_DP,
+                    INFO_CARD_TRAILING_HIT_DP,
                     scheme.primary,
                 );
                 copy_resp.widget_info(|| {
@@ -2392,11 +2420,12 @@ fn about_qq_card(
                     )
                 });
                 copy_clicked = copy_resp.clicked();
-                copy_rect_capture = Some(copy_rect);
+                copy_rect_capture = Some(copy_resp.rect);
             });
         });
     });
-    // 主体命中区裁掉尾部按钮那一列, 与更新横幅主体/叉号的裁法同(避免两处可点区重判)。
+    // 主体命中区裁掉尾部按钮那 48dp 占位, 与更新横幅主体/叉号的裁法同(避免两处可点
+    // 区重判), 这里用按钮的 48dp 占位矩形来裁, 与按钮点击区恰好相接、不重叠。
     let mut body = rect;
     if let Some(copy_rect) = copy_rect_capture {
         body.max.x = copy_rect.min.x;
@@ -2410,6 +2439,155 @@ fn about_qq_card(
     } else {
         None
     }
+}
+
+/// 源码卡/隐私卡共用的外链行(AboutExternalLinkCard, AboutScreen.kt:737-770):
+/// 24dp 前导图标 + Spacer(12) + 标题(headingStyle onSurface)/说明(descriptionStyle
+/// primary 加下划线, 可点)列 + 尾部 20dp 外链图标(primary, 可点)。只有说明文字与
+/// 尾部图标可点, 前导图标/标题/卡片空白都不可点(:745-769 withLink 只包住 detail
+/// 文本, IconButton 只包尾部图标, Row 本身无 clickable)。
+fn about_external_link_card(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+    title_key: &'static str,
+    detail_key: &'static str,
+    icon: &Icon,
+) -> bool {
+    let mut clicked = false;
+    info_card(ui, scheme, style, |ui| {
+        // 尾部按钮占 48dp(IconButton 最小触达区, 同作者卡/反馈卡/QQ 卡), 文字列
+        // 与按钮列之间无额外间距。
+        let text_w =
+            (ui.available_width() - INFO_CARD_ICON_DP - CONTROL_GAP_DP - INFO_CARD_TRAILING_HIT_DP)
+                .max(0.0);
+        let title = styled_wrapped_galley(
+            ui,
+            title_key,
+            TypeToken::TitleSmall,
+            scheme.on_surface,
+            text_w,
+        );
+        let detail = about_link_detail_galley(ui, detail_key, scheme.primary, text_w);
+        let text_h = title.size().y + DESCRIPTION_GAP_DP + detail.size().y;
+        ui.set_min_height(text_h.max(INFO_CARD_TRAILING_HIT_DP));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            paint_icon_slot(ui, icon, INFO_CARD_ICON_DP, scheme.primary);
+            ui.add_space(CONTROL_GAP_DP);
+            ui.allocate_ui_with_layout(
+                egui::vec2(text_w, text_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
+                    ui.add(egui::Label::new(title));
+                    let detail_resp = ui.add(egui::Label::new(detail).sense(egui::Sense::click()));
+                    if detail_resp.clicked() {
+                        clicked = true;
+                    }
+                },
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let resp = trailing_icon_button(
+                    ui,
+                    title_key,
+                    &crate::render::icons::OPEN_IN_NEW_OUTLINED,
+                    INFO_CARD_TRAILING_ICON_DP,
+                    INFO_CARD_TRAILING_HIT_DP,
+                    scheme.primary,
+                );
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        crate::render::strings::resolve_string(title_key),
+                    )
+                });
+                if resp.clicked() {
+                    clicked = true;
+                }
+            });
+        });
+    });
+    clicked
+}
+
+/// 外链说明文字排版: descriptionStyle、主色、加下划线(AboutScreen.kt:756-764
+/// buildAnnotatedString + withLink + TextDecoration.Underline), 按 max_width 折行。
+fn about_link_detail_galley(
+    ui: &egui::Ui,
+    text_key: &str,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut format = text_format(TypeToken::BodySmall);
+    format.color = color;
+    format.underline = egui::Stroke::new(1.0, color);
+    let text = crate::render::strings::resolve_string(text_key);
+    let mut job = egui::text::LayoutJob::single_section(text, format);
+    job.wrap =
+        egui::text::TextWrapping::from_wrap_mode_and_width(egui::TextWrapMode::Wrap, max_width);
+    ui.painter().layout_job(job)
+}
+
+/// 许可卡(AboutScreen.kt:678-712): 液态玻璃(`style.is_glasmio()`)下与源码/隐私两卡
+/// 同构, 复用 about_external_link_card(前导 Description 图标, 说明用
+/// about_license_detail); 其余主题没有前导图标, 标题+about_license_detail
+/// (bodySmall onSurfaceVariant)堆叠, 尾部 20dp 外链图标 onSurfaceVariant, 内部
+/// 整行(卡片内边距以内)可点(:694-711 Row.fillMaxWidth().noRippleClickable 包住
+/// 整行, 不限于文字或图标)。
+fn about_license_card(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, style: SettingsStyle) -> bool {
+    if style.is_glasmio() {
+        return about_external_link_card(
+            ui,
+            scheme,
+            style,
+            "about_license_title",
+            "about_license_detail",
+            &crate::render::icons::DESCRIPTION_OUTLINED,
+        );
+    }
+    let rect = info_card(ui, scheme, style, |ui| {
+        let text_w = (ui.available_width() - CONTROL_GAP_DP - INFO_CARD_TRAILING_ICON_DP).max(0.0);
+        let title = styled_wrapped_galley(
+            ui,
+            "about_license_title",
+            TypeToken::TitleSmall,
+            scheme.on_surface,
+            text_w,
+        );
+        let detail = styled_wrapped_galley(
+            ui,
+            "about_license_detail",
+            TypeToken::BodySmall,
+            scheme.on_surface_variant,
+            text_w,
+        );
+        let text_h = title.size().y + DESCRIPTION_GAP_DP + detail.size().y;
+        ui.set_min_height(text_h);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.allocate_ui_with_layout(
+                egui::vec2(text_w, text_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = DESCRIPTION_GAP_DP;
+                    ui.add(egui::Label::new(title));
+                    ui.add(egui::Label::new(detail));
+                },
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                paint_icon_slot(
+                    ui,
+                    &crate::render::icons::OPEN_IN_NEW_OUTLINED,
+                    INFO_CARD_TRAILING_ICON_DP,
+                    scheme.on_surface_variant,
+                );
+            });
+        });
+    });
+    let id = ui.make_persistent_id("about_license_entry_row");
+    ui.interact(rect, id, egui::Sense::click()).clicked()
 }
 
 /// 获取更新按钮(SleepyGlassActionButton 落点, AboutScreen.kt:395-407): 全宽、
@@ -2610,10 +2788,9 @@ pub fn show_about_page(
                             );
                         });
                     });
-                    // G10-004: 真实检查态(Checking)尚未接线 — 需要宿主在
-                    // main.rs/ShellApp 跨帧持有状态, 本批不改 main.rs, 固定未
-                    // 检查态, 按钮可点并回传动作, 真实状态机留待后续批次。
-                    if about_update_action_button(ui, scheme, false) {
+                    // G10-004: 真实检查态由宿主(ShellApp::about_update_state)
+                    // 跨帧持有, 经 AboutUpdateUi::checking 透传。
+                    if about_update_action_button(ui, scheme, update.checking) {
                         action = Some(AboutPageAction::Card("about_update"));
                     }
                 });
@@ -2625,12 +2802,16 @@ pub fn show_about_page(
         // (AboutScreen.kt:551-594); 按钮点开 ABOUT_AUTHOR_GITHUB_URL, 打开外链的平台
         // 调用需宿主(main.rs)接线, 本批只到按钮可点并回传动作为止。
         if card.key == "about_author" {
-            let rect = info_card(ui, scheme, style, |ui| {
+            // 只有尾部外链图标按钮可点, 前导图标/标题/作者名/卡片空白都不可点
+            // (AboutScreen.kt:551-594 只有 IconButton 包住 OpenInNew, 外层 Row
+            // 无 clickable 修饰; 订正前桌面整卡可点)。按钮占 48dp, 文字列与按钮列
+            // 之间无额外间距(同反馈卡/QQ 卡)。
+            let mut link_clicked = false;
+            info_card(ui, scheme, style, |ui| {
                 let text_w = (ui.available_width()
                     - INFO_CARD_ICON_DP
                     - CONTROL_GAP_DP
-                    - CONTROL_GAP_DP
-                    - INFO_CARD_TRAILING_ICON_DP)
+                    - INFO_CARD_TRAILING_HIT_DP)
                     .max(0.0);
                 let title = styled_wrapped_galley(
                     ui,
@@ -2647,7 +2828,7 @@ pub fn show_about_page(
                     text_w,
                 );
                 let text_h = title.size().y + DESCRIPTION_GAP_DP + subtitle.size().y;
-                ui.set_min_height(text_h.max(INFO_CARD_ICON_DP));
+                ui.set_min_height(text_h.max(INFO_CARD_TRAILING_HIT_DP));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     paint_icon_slot(
@@ -2667,20 +2848,29 @@ pub fn show_about_page(
                         },
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        paint_icon_slot(
+                        let resp = trailing_icon_button(
                             ui,
+                            "about_author_link",
                             &crate::render::icons::OPEN_IN_NEW_OUTLINED,
                             INFO_CARD_TRAILING_ICON_DP,
+                            INFO_CARD_TRAILING_HIT_DP,
                             scheme.primary,
                         );
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                true,
+                                crate::render::strings::resolve_string("about_author"),
+                            )
+                        });
+                        link_clicked = resp.clicked();
                     });
                 });
             });
-            let id = ui.make_persistent_id("about_author_link");
-            if ui.interact(rect, id, egui::Sense::click()).clicked() {
+            ui.add_space(INFO_CARD_GAP_DP);
+            if link_clicked {
                 action = Some(AboutPageAction::Card("about_author_link"));
             }
-            ui.add_space(INFO_CARD_GAP_DP);
             continue;
         }
         // 自动检查卡(:420-445): 标题+detail+Switch; 关闭 → 宿主 clearCache。
@@ -2777,6 +2967,38 @@ pub fn show_about_page(
             if let Some(key) = clicked_key {
                 action = Some(AboutPageAction::Card(key));
             }
+            continue;
+        }
+        // 源码/隐私/许可三张外链卡(AboutExternalLinks, AboutScreen.kt:670-712):
+        // 固定序 source → privacy → license, 卡间距 12(Column spacedBy(12)); 这是
+        // 卡序里最后一组, 其后留 32(:610) 取代常规卡间距 12。
+        if card.key == "about_external_links" {
+            if about_external_link_card(
+                ui,
+                scheme,
+                style,
+                "about_source",
+                "about_source_url",
+                &crate::render::icons::CODE_OUTLINED,
+            ) {
+                action = Some(AboutPageAction::Card("about_source"));
+            }
+            ui.add_space(INFO_CARD_GAP_DP);
+            if about_external_link_card(
+                ui,
+                scheme,
+                style,
+                "about_privacy",
+                "about_privacy_url",
+                &crate::render::icons::SHIELD_OUTLINED,
+            ) {
+                action = Some(AboutPageAction::Card("about_privacy"));
+            }
+            ui.add_space(INFO_CARD_GAP_DP);
+            if about_license_card(ui, scheme, style) {
+                action = Some(AboutPageAction::Card("about_license_title"));
+            }
+            ui.add_space(ABOUT_PAGE_BOTTOM_SPACER_DP);
             continue;
         }
         let title = crate::render::strings::resolve_string(card.key);

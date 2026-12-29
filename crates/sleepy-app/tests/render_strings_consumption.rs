@@ -134,6 +134,7 @@ fn about_page_paints_zh_labels_and_version_slots() {
             &mut sleepy_app::render::settings::AboutUpdateUi {
                 update_version: None,
                 update_check_enabled: true,
+                checking: false,
             },
         );
     });
@@ -142,8 +143,16 @@ fn about_page_paints_zh_labels_and_version_slots() {
         "关于行应出中文: {texts:?}"
     );
     assert!(
-        texts.iter().any(|t| t == "外部链接"),
-        "外链组卡应出中文: {texts:?}"
+        texts.iter().any(|t| t == "作者"),
+        "作者卡应出中文: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "开源地址"),
+        "开源地址卡应出中文: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "隐私政策"),
+        "隐私政策卡应出中文: {texts:?}"
     );
     assert!(
         texts.iter().any(|t| t == "版本 1.1.0（构建 10100）"),
