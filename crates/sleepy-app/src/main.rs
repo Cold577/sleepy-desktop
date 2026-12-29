@@ -14082,7 +14082,7 @@ mod widget_edit_scroll_confirm_dialog {
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
-                egui::vec2(600.0, 1200.0),
+                egui::vec2(600.0, 2400.0),
             )),
             ..Default::default()
         }
@@ -14092,7 +14092,7 @@ mod widget_edit_scroll_confirm_dialog {
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
-                egui::vec2(width, 1200.0),
+                egui::vec2(width, 2400.0),
             )),
             ..Default::default()
         }
@@ -14141,13 +14141,28 @@ mod widget_edit_scroll_confirm_dialog {
         out
     }
 
-    /// 开关轨道(material_switch, 52x32, corner=16)无论开合都是这个外形, 用
-    /// 尺寸定位, 不依赖像素色值。
+    /// 开关轨道(material_switch, 52x32, corner=16)无论开合都是这个外形, 但
+    /// 编辑页外观卡里课程色标记、剩余课程胶囊也是同形开关且排在滚动行前
+    /// 面, 不能只取第一个。改为先定位滚动行标题文字
+    /// (widget_scroll_dialog_title)的纵坐标, 再在所有同形矩形里取与之
+    /// 最接近的一个。只能在确认弹窗未打开时调用(弹窗标题可能与行标题重
+    /// 名)。
     fn switch_center(output: &egui::FullOutput) -> egui::Pos2 {
-        output
+        let title = resolve_string("widget_scroll_dialog_title");
+        let title_y = output
             .shapes
             .iter()
             .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.job.text == title => {
+                    Some((t.pos + t.galley.size() / 2.0).y)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("应画出文案 {title:?}"));
+        output
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
                 egui::Shape::Rect(r)
                     if (r.rect.width() - 52.0).abs() < 0.5
                         && (r.rect.height() - 32.0).abs() < 0.5 =>
@@ -14155,6 +14170,20 @@ mod widget_edit_scroll_confirm_dialog {
                     Some(r.rect.center())
                 }
                 _ => None,
+            })
+            .min_by(|a, b| {
+                (a.y - title_y)
+                    .abs()
+                    .partial_cmp(&(b.y - title_y).abs())
+                    .unwrap()
+            })
+            .map(|pos| {
+                let diff = (pos.y - title_y).abs();
+                assert!(
+                    diff <= 40.0,
+                    "滚动开关轨道与滚动行标题纵坐标相差 {diff}, 超出 40 的容差"
+                );
+                pos
             })
             .expect("应画出滚动开关轨道")
     }
