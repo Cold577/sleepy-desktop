@@ -231,7 +231,7 @@ mod tests {
     /// 预热一帧(首帧 sizing pass 不可见), 结果不回传。
     fn warm_frame(ctx: &Context, style: UiStyle, input: RawInput) {
         let scheme_v = scheme();
-        let _ = ctx.run_ui(input, |ui| {
+        let mut output = ctx.run_ui(input, |ui| {
             let _ = show_bottom_sheet(
                 ui.ctx(),
                 &scheme_v,
@@ -243,6 +243,7 @@ mod tests {
                 },
             );
         });
+        output.textures_delta.clear();
     }
 
     /// 跑两帧(首帧 sizing pass 不可见), 返回第二帧的 dismissed 与外框矩形。
@@ -341,11 +342,12 @@ mod tests {
     /// 预热一帧, 与 `paint_frame_with_id` 共用固定 id。
     fn warm_frame_with_id(ctx: &Context, style: UiStyle, id: Id, input: RawInput) {
         let scheme_v = scheme();
-        let _ = ctx.run_ui(input, |ui| {
+        let mut output = ctx.run_ui(input, |ui| {
             let _ = show_bottom_sheet(ui.ctx(), &scheme_v, style, false, id, |ui| {
                 ui.label("内容");
             });
         });
+        output.textures_delta.clear();
     }
 
     /// 内容区画一块固定高度的空白(测试超高滚动用), id 固定、可多帧复用。
