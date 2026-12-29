@@ -14,11 +14,12 @@
 //!
 //! 本批只拆外壳几何/配色, 不接玻璃材质采样——两种主题的底色都仍画
 //! `surface_container_high`(不是半透明纯色冒充玻璃, 材质接背景采样是
-//! 下一步的事)。挡板点击不关闭弹窗、不穿透; 弹窗各自是否支持点外部
-//! 关闭不在这一步改, 沿用调用方既有的 `clicked_elsewhere` 写法。
+//! 下一步的事)。挡板自身吃掉点击, 不会穿透到下面的内容; 点挡板是否
+//! 等同"点外部"由调用方用面板 `Response` 的 `clicked_elsewhere()` 判定
+//! (对位安卓各自的 `onDismissRequest`), 本函数不替调用方决定关闭动作。
 
 use egui::{
-    Align2, Area, Color32, FontFamily, FontId, Frame, Id, Margin, Order, Sense, TextFormat,
+    Align2, Area, Color32, FontFamily, FontId, Frame, Id, LayerId, Margin, Order, Sense, TextFormat,
 };
 
 use crate::shell::nav::UiStyle;
@@ -146,7 +147,7 @@ fn classic_shell(
         .width()
         .clamp(CLASSIC_MIN_WIDTH_DP, CLASSIC_MAX_WIDTH_DP);
     let content_width = dialog_width - 2.0 * CLASSIC_PADDING_DP;
-    Area::new(Id::new((dialog_id, "panel")))
+    Area::new(Id::unique("dialog_shell_panel").with(dialog_id))
         .order(Order::Foreground)
         .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
@@ -183,7 +184,7 @@ fn glass_shell(
         .max(0.0);
     let content_width = (outer_width - 2.0 * GLASS_CONTENT_PAD_LEFT_RIGHT as f32).max(0.0);
     let button_width = (outer_width - 2.0 * GLASS_BUTTON_PAD as f32).max(0.0);
-    Area::new(Id::new((dialog_id, "panel")))
+    Area::new(Id::unique("dialog_shell_panel").with(dialog_id))
         .order(Order::Foreground)
         .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
@@ -192,6 +193,7 @@ fn glass_shell(
                 .corner_radius(GLASS_CORNER_RADIUS_DP)
                 .show(ui, |ui| {
                     ui.set_width(outer_width);
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     Frame::new()
                         .inner_margin(Margin {
                             left: GLASS_CONTENT_PAD_LEFT_RIGHT,
@@ -233,7 +235,8 @@ pub fn dialog_shell(
     buttons: impl FnOnce(&mut egui::Ui, f32),
 ) -> egui::Response {
     let viewport = ctx.viewport_rect();
-    Area::new(Id::new((dialog_id, "scrim")))
+    let scrim_id = Id::unique("dialog_shell_scrim").with(dialog_id);
+    Area::new(scrim_id)
         .order(Order::Foreground)
         .fixed_pos(viewport.min)
         .show(ctx, |ui| {
@@ -242,10 +245,18 @@ pub fn dialog_shell(
                 .rect_filled(viewport, 0.0, scrim_color(ui_style, dark));
         });
 
-    match ui_style {
+    let panel_response = match ui_style {
         UiStyle::LiquidGlass => glass_shell(ctx, scheme, dialog_id, title, body, buttons),
         UiStyle::Classic => classic_shell(ctx, scheme, dialog_id, title, body, buttons),
-    }
+    };
+    // egui 在 Area 被按下/拖拽时会把它提到同 `Order` 内的最上层
+    // (egui-0.38.1 `containers/area.rs:611-615`)——挡板和面板是两个同为
+    // `Order::Foreground` 的 `Area`, 在挡板上按下拖拽松手后挡板会盖住
+    // 面板。用 `set_sublayer` 把面板钉在挡板之上, 每帧都重新声明一次,
+    // 不依赖"谁后画谁在上"这个靠调用顺序维持、会被拖拽打破的隐含关系。
+    let scrim_layer = LayerId::new(Order::Foreground, scrim_id);
+    ctx.set_sublayer(scrim_layer, panel_response.layer_id);
+    panel_response
 }
 
 #[cfg(test)]
@@ -419,7 +430,7 @@ mod tests {
         let run_frame = |input: RawInput| {
             let scheme = scheme();
             let mut out = ctx.run_ui(input, |ui| {
-                egui::Area::new(egui::Id::new("below_content"))
+                egui::Area::new(Id::unique("below_content"))
                     .order(egui::Order::Middle)
                     .fixed_pos(egui::pos2(20.0, 20.0))
                     .show(ui.ctx(), |ui| {
@@ -450,5 +461,161 @@ mod tests {
         run_frame(click_at(button_pos, width, height));
 
         assert!(!clicked.get(), "挡板下面的按钮不应接收到点击");
+    }
+
+    fn drag_at(from: egui::Pos2, to: egui::Pos2, width: f32, height: f32) -> RawInput {
+        RawInput {
+            events: vec![
+                Event::PointerMoved(from),
+                Event::PointerButton {
+                    pos: from,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::default(),
+                },
+                Event::PointerMoved(to),
+                Event::PointerButton {
+                    pos: to,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::default(),
+                },
+            ],
+            ..base_input(width, height)
+        }
+    }
+
+    /// 挡板和面板是两个同为 `Order::Foreground` 的 `Area`, egui 在
+    /// `Area` 上按下时会把它提到同 `Order` 内最上层(egui-0.38.1
+    /// `containers/area.rs:611-615`)。在挡板上按下、拖远、松手之后,
+    /// 面板必须仍然靠 `set_sublayer` 钉在挡板之上: 面板里的按钮要能
+    /// 继续点中, 且面板中心命中的层是面板层而非挡板层。
+    #[test]
+    fn panel_stays_above_scrim_after_dragging_scrim() {
+        let ctx = app_ctx();
+        let width = 900.0_f32;
+        let height = 700.0_f32;
+        let scheme = scheme();
+        let clicked = std::cell::Cell::new(false);
+
+        let run_frame = |input: RawInput| {
+            let mut out = ctx.run_ui(input, |ui| {
+                dialog_shell(
+                    ui.ctx(),
+                    &scheme,
+                    UiStyle::Classic,
+                    false,
+                    "dialog_shell_sublayer_test",
+                    "标题",
+                    |ui, _w| {
+                        ui.label("正文");
+                    },
+                    |ui, _w| {
+                        if ui.button("确定").clicked() {
+                            clicked.set(true);
+                        }
+                    },
+                );
+            });
+            out.textures_delta.clear();
+        };
+
+        run_frame(base_input(width, height));
+        let frame1 = {
+            let mut out = ctx.run_ui(base_input(width, height), |ui| {
+                dialog_shell(
+                    ui.ctx(),
+                    &scheme,
+                    UiStyle::Classic,
+                    false,
+                    "dialog_shell_sublayer_test",
+                    "标题",
+                    |ui, _w| {
+                        ui.label("正文");
+                    },
+                    |ui, _w| {
+                        let _ = ui.button("确定");
+                    },
+                );
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let confirm_center = frame1
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.job.text == "确定" => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .expect("应画出「确定」按钮文案");
+
+        // 在挡板上(远离面板矩形)按下、拖到另一处挡板位置再松手。
+        run_frame(drag_at(
+            egui::pos2(30.0, 30.0),
+            egui::pos2(60.0, 500.0),
+            width,
+            height,
+        ));
+        // 空画两帧让 `set_sublayer` 的重新排序生效。
+        run_frame(base_input(width, height));
+        run_frame(base_input(width, height));
+        run_frame(click_at(confirm_center, width, height));
+
+        assert!(clicked.get(), "拖拽挡板后面板按钮仍应能点中");
+
+        let scrim_layer = ctx.layer_id_at(egui::pos2(30.0, 30.0));
+        let panel_layer = ctx.layer_id_at(confirm_center);
+        assert_ne!(
+            scrim_layer, panel_layer,
+            "面板中心命中的应是面板层, 不是挡板层"
+        );
+    }
+
+    /// 玻璃外壳正文区(`inner_margin` 下边 4) 到按钮区(`inner_margin` 上边
+    /// 16)之间不应多出 egui 默认的竖向 `item_spacing`——外层 `Frame` 的
+    /// `ui.set_width(outer_width)` 之后要清零 `item_spacing.y`, 否则正文
+    /// 区与按钮区这两个内层 `Frame` 之间会多出一截默认间距。
+    #[test]
+    fn glass_shell_has_no_extra_gap_between_body_and_buttons() {
+        let ctx = app_ctx();
+        let _ = run_dialog(&ctx, UiStyle::LiquidGlass, false, 900.0, 700.0);
+        let frame1 = run_dialog(&ctx, UiStyle::LiquidGlass, false, 900.0, 700.0);
+
+        let body_bottom = frame1
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.job.text == "正文" => {
+                    Some(t.pos.y + t.galley.size().y)
+                }
+                _ => None,
+            })
+            .expect("应画出「正文」文案");
+        let button_top = frame1
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.job.text == "确定" => Some(t.pos.y),
+                _ => None,
+            })
+            .expect("应画出「确定」按钮文案");
+
+        // 正文下边(`确定`文字顶)到按钮区顶边之间依次是: 正文区
+        // inner_margin.bottom(4) + (两个子 Frame 之间的 item_spacing,
+        // 应为 0) + 按钮区 inner_margin.top(16) + `egui::Button` 自身的
+        // `button_padding.y`(默认样式 2.0, 与两个 Frame 的几何无关)。
+        // 断言减掉这最后一截固定的按钮内边距后正好是 4 加 16——这就是
+        // 本次要钉住的两个 Frame 的几何间距, 没有被残留的默认
+        // item_spacing 多撑开。
+        const EGUI_DEFAULT_BUTTON_PADDING_Y: f32 = 2.0;
+        let gap = button_top - body_bottom - EGUI_DEFAULT_BUTTON_PADDING_Y;
+        let expected = GLASS_CONTENT_PAD_BOTTOM as f32 + GLASS_BUTTON_PAD as f32;
+        assert!(
+            (gap - expected).abs() < 0.5,
+            "正文到按钮区的 Frame 几何间距({gap}) 应正好是 4+16={expected}"
+        );
     }
 }

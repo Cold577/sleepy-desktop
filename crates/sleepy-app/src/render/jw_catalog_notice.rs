@@ -88,7 +88,7 @@ pub fn show_jw_catalog_notice(
     let message = resolve_string_locale(message_key, locale);
     let close = resolve_string_locale("jw_pending_close", locale);
     let try_anyway = resolve_string_locale("jw_catalog_try", locale);
-    dialog_shell(
+    let panel_response = dialog_shell(
         ctx,
         scheme,
         ui_style,
@@ -110,6 +110,12 @@ pub fn show_jw_catalog_notice(
             }
         },
     );
+    // 对位安卓 :1328 `onDismissRequest = { catalogNotice = null }`——点击
+    // 弹窗外部与「关闭」同一落点, 写法与 `jw_shsmu_start_date.rs`/
+    // `jw_update_confirm.rs` 一致。
+    if action == JwCatalogNoticeAction::None && panel_response.clicked_elsewhere() {
+        action = JwCatalogNoticeAction::Dismissed;
+    }
     action
 }
 
@@ -368,6 +374,60 @@ mod tests {
                 "某学校",
                 "jw_catalog_unverified_message",
                 true,
+                "zh-CN",
+            );
+        });
+        frame2.textures_delta.clear();
+        assert_eq!(action, JwCatalogNoticeAction::Dismissed);
+    }
+
+    /// 对位安卓 :1328 `onDismissRequest = { catalogNotice = null }`——
+    /// 点弹窗外部等同「关闭」。视口 600x400, 经典外壳宽度被
+    /// `CLASSIC_MAX_WIDTH_DP`(560, `dialog_shell` 内部常量)夹到上限并
+    /// 居中, 左边界约在 x=20, 点视口左上角必然落在面板矩形外。
+    #[test]
+    fn click_outside_dialog_produces_dismissed_action() {
+        let ctx = app_ctx();
+        let scheme = scheme();
+
+        let mut primed = ctx.run_ui(base_input(), |ui| {
+            let _ = show_jw_catalog_notice(
+                ui.ctx(),
+                &scheme,
+                UiStyle::Classic,
+                false,
+                "某学校",
+                "jw_catalog_pending_message",
+                false,
+                "zh-CN",
+            );
+        });
+        primed.textures_delta.clear();
+        let mut frame1 = ctx.run_ui(base_input(), |ui| {
+            let _ = show_jw_catalog_notice(
+                ui.ctx(),
+                &scheme,
+                UiStyle::Classic,
+                false,
+                "某学校",
+                "jw_catalog_pending_message",
+                false,
+                "zh-CN",
+            );
+        });
+        frame1.textures_delta.clear();
+        let outside_pos = egui::pos2(5.0, 5.0);
+
+        let mut action = JwCatalogNoticeAction::None;
+        let mut frame2 = ctx.run_ui(click_at(outside_pos), |ui| {
+            action = show_jw_catalog_notice(
+                ui.ctx(),
+                &scheme,
+                UiStyle::Classic,
+                false,
+                "某学校",
+                "jw_catalog_pending_message",
+                false,
                 "zh-CN",
             );
         });
