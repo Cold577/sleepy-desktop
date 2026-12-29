@@ -120,12 +120,8 @@ pub fn show_import_preview(
     // 标题字阶改 TitleLarge, 列后间距改 16。
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = LAYOUT.title_spacing_dp;
-        styled_label(
-            ui,
-            preview_title(),
-            TypeToken::TitleLarge,
-            scheme.on_surface,
-        );
+        let title = preview_title();
+        styled_label(ui, &title, TypeToken::TitleLarge, scheme.on_surface);
         let (subtitle, is_new) = preview_subtitle(preview.target_table_id, target_table_name);
         let subtitle_color = if is_new {
             scheme.primary
@@ -178,10 +174,10 @@ pub fn show_import_preview(
             if let Some(diag) = state.diagnostics_row(has_export_hook) {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = DIAG_BUTTON_GAP_DP;
-                    if paint_diag_text_button(ui, scheme, diag.toggle_label, true) {
+                    if paint_diag_text_button(ui, scheme, &diag.toggle_label, true) {
                         action = Some(PreviewPaintAction::ToggleDiagnostics);
                     }
-                    if let Some(export_label) = diag.export_label {
+                    if let Some(export_label) = &diag.export_label {
                         if paint_diag_text_button(ui, scheme, export_label, diag.export_enabled) {
                             action = Some(PreviewPaintAction::ExportDiagnostics);
                         }
@@ -311,7 +307,7 @@ fn paint_preview_section(
                         ui.spacing_mut().item_spacing.y = 2.0;
                         styled_label(
                             ui,
-                            row.label,
+                            &row.label,
                             TypeToken::LabelSmall,
                             scheme.on_surface_variant,
                         );
@@ -405,7 +401,7 @@ fn paint_metric_cards_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, preview
             painter.text(
                 label_pos,
                 egui::Align2::LEFT_TOP,
-                &card.label,
+                card.label.as_str(),
                 label_format.font_id.clone(),
                 label_color,
             );

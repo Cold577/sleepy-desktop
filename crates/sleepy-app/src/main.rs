@@ -16496,7 +16496,7 @@ mod app_closeout_diag_host {
         });
         assert!(texts.iter().all(|(text, _)| !text.contains(char::from(1))));
         for row in sleepy_app::screens::import::preview_ui::preview_info_rows(&preview) {
-            for expected in [row.label, row.value.as_str()] {
+            for expected in [row.label.as_str(), row.value.as_str()] {
                 assert_eq!(
                     texts.iter().filter(|(text, _)| text == expected).count(),
                     1,
