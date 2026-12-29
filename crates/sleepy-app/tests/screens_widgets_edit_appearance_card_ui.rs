@@ -90,6 +90,39 @@ fn find_pos(entries: &[(String, egui::Pos2)], needle: &str) -> egui::Pos2 {
         .1
 }
 
+/// 带尺寸的文字条目: (文本, 左上角位置, galley 尺寸), 用于算垂直中心。
+fn text_entries_with_size(output: &mut egui::FullOutput) -> Vec<(String, egui::Pos2, egui::Vec2)> {
+    output.textures_delta.clear();
+    output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos, t.galley.rect.size())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn find_center_y(entries: &[(String, egui::Pos2, egui::Vec2)], needle: &str) -> f32 {
+    let (_, pos, size) = entries
+        .iter()
+        .find(|(text, _, _)| text.contains(needle))
+        .unwrap_or_else(|| panic!("没找到文字: {needle}; 已画出的文字: {entries:?}"));
+    pos.y + size.y / 2.0
+}
+
+/// 宽 1dp 的分隔线矩形(外观卡内分隔线, appearance_card_divider 画的 hairline)。
+fn thin_divider_rects(output: &egui::FullOutput) -> Vec<egui::Rect> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Rect(r) if (r.rect.height() - 1.0).abs() < 0.1 => Some(r.rect),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn appearance_toggles_and_reset_row_sit_inside_the_card_with_one_16_inset() {
     let c = ctx();
@@ -229,6 +262,57 @@ fn wide_grid_family_has_no_toggles_but_still_has_reset_row() {
     );
     let reset_title = resolve("widget_reset_appearance");
     let _ = find_pos(&entries, &reset_title); // 仍应有重置行。
+}
+
+/// 背景底色标题行: 标题("widget_background_color")与右侧默认文案
+/// ("widget_background_color_default")应在同一横排里垂直居中对齐
+/// (WidgetEditAppearanceSection.kt:264-303 一个横排、两端 Align.CenterVertically)。
+#[test]
+fn background_color_title_aligns_with_trailing_text_vertical_center() {
+    let c = ctx();
+    let scheme = light_scheme();
+    let state = edit_state("TodayWidgetReceiver", TodayWidgetAppearance::default());
+    let sections = build_edit_sections(state.receiver_simple_name.as_deref());
+    let mut output = c.run_ui(base_input(), |ui| {
+        let _ = show_edit_page(ui, &scheme, style(), &state, &sections, None);
+    });
+    let entries = text_entries_with_size(&mut output);
+    let title_center_y = find_center_y(&entries, &resolve("widget_background_color"));
+    let trailing_center_y = find_center_y(&entries, &resolve("widget_background_color_default"));
+    assert!(
+        (title_center_y - trailing_center_y).abs() <= 1.0,
+        "标题与右侧默认文案垂直中心差应不超过 1: {title_center_y} vs {trailing_center_y}"
+    );
+}
+
+/// 外观卡内分隔线左右各缩进 16(HorizontalDivider padding horizontal
+/// dividerInset), 不像 reminder_sub_divider 那样通栏铺满。
+#[test]
+fn appearance_card_dividers_are_inset_16_on_both_sides() {
+    let c = ctx();
+    let scheme = light_scheme();
+    let state = edit_state("TodayWidgetReceiver", TodayWidgetAppearance::default());
+    let sections = build_edit_sections(state.receiver_simple_name.as_deref());
+    let output = c.run_ui(base_input(), |ui| {
+        let _ = show_edit_page(ui, &scheme, style(), &state, &sections, None);
+    });
+    let card = card_rect(&output, &scheme);
+    let dividers = thin_divider_rects(&output);
+    assert!(!dividers.is_empty(), "外观卡内应画出至少一条分隔线");
+    const EPS: f32 = 0.5;
+    for rect in &dividers {
+        if rect.top() < card.top() || rect.bottom() > card.bottom() {
+            continue;
+        }
+        assert!(
+            (rect.left() - (card.left() + 16.0)).abs() < EPS,
+            "分隔线左端应离卡片左边 16: 分隔线 {rect:?}, 卡片 {card:?}"
+        );
+        assert!(
+            (rect.right() - (card.right() - 16.0)).abs() < EPS,
+            "分隔线右端应离卡片右边 16: 分隔线 {rect:?}, 卡片 {card:?}"
+        );
+    }
 }
 
 /// 本文件内部专用的字符串解析薄封装, 避免每处都写长路径。

@@ -56,14 +56,21 @@ fn styled_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: egui::Co
     )));
 }
 
-/// 字面量文案绘制(不经资源键解析), 用于十六进制色值等动态文本。
-fn plain_label(ui: &mut egui::Ui, text: &str, token: TypeToken, color: egui::Color32) {
-    let mut format = text_format(token);
-    format.color = color;
-    ui.add(egui::Label::new(egui::text::LayoutJob::single_section(
-        text.to_string(),
-        format,
-    )));
+/// 外观卡内分隔线(WidgetEditAppearanceSection.kt 分组卡内各行分隔同款
+/// HorizontalDivider, padding horizontal dividerInset=16): 复用
+/// reminder_sub_divider 的经典/玻璃取舍(玻璃不画)与颜色, 只是左右各缩进
+/// 16, 不再整栏铺满。不改 reminder_sub_divider 本身, 提醒页仍用原版。
+fn appearance_card_divider(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, style: SettingsStyle) {
+    if style.is_glasmio() {
+        return;
+    }
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(
+        rect.shrink2(egui::vec2(DIVIDER_INSET_DP, 0.0)),
+        0.0,
+        crate::render::theme::with_alpha(scheme.outline, crate::theme::mode::alpha::HAIRLINE),
+    );
 }
 
 /// 外观区分组卡壳(SettingsCards.kt 分组卡同款 fill+圆角单点, 复用
@@ -1094,7 +1101,7 @@ fn edit_sections(
                             }
                         }
                     });
-                    reminder_sub_divider(ui, scheme, style);
+                    appearance_card_divider(ui, scheme, style);
                     egui::Frame::new().inner_margin(16.0).show(ui, |ui| {
                         // 标题行(:264-299): 左标题占满, 右十六进制或默认文案, 可删时再加关闭按钮。
                         let selected_hex = crate::widgets::appearance::normalize_hex(
@@ -1107,12 +1114,6 @@ fn edit_sections(
                         let (row_rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
                         let mut remove_resp = None;
                         if ui.is_rect_visible(row_rect) {
-                            plain_label(
-                                ui,
-                                &crate::render::strings::resolve_string("widget_background_color"),
-                                TypeToken::BodyMedium,
-                                scheme.on_surface,
-                            );
                             let mut right_x = row_rect.right();
                             if removable.is_some() {
                                 let button_rect = egui::Rect::from_center_size(
@@ -1158,6 +1159,26 @@ fn edit_sections(
                             );
                             ui.painter()
                                 .galley(text_pos, galley, scheme.on_surface_variant);
+                            // 标题左对齐、行内垂直居中, 宽度到右侧文案左边再减 12
+                            // (WidgetEditAppearanceSection.kt:264-303 同行横排, 间距 12)。
+                            let title_max_width = (text_pos.x - 12.0 - row_rect.left()).max(0.0);
+                            let mut title_format = text_format(TypeToken::BodyMedium);
+                            title_format.color = scheme.on_surface;
+                            let mut title_job = egui::text::LayoutJob::single_section(
+                                crate::render::strings::resolve_string("widget_background_color"),
+                                title_format,
+                            );
+                            title_job.wrap.max_width = title_max_width;
+                            title_job.wrap.max_rows = 1;
+                            title_job.wrap.break_anywhere = true;
+                            title_job.wrap.overflow_character = Some('…');
+                            let title_galley = ui.painter().layout_job(title_job);
+                            let title_pos = egui::pos2(
+                                row_rect.left(),
+                                row_rect.center().y - title_galley.size().y / 2.0,
+                            );
+                            ui.painter()
+                                .galley(title_pos, title_galley, scheme.on_surface);
                         }
                         if let Some(resp) = remove_resp {
                             if resp.clicked() {
@@ -1297,7 +1318,7 @@ fn edit_sections(
                         });
                     });
                     if marker_capsule_visible(state.receiver_simple_name.as_deref()) {
-                        reminder_sub_divider(ui, scheme, style);
+                        appearance_card_divider(ui, scheme, style);
                         egui::Frame::new()
                             .inner_margin(egui::Margin::symmetric(16, 0))
                             .show(ui, |ui| {
@@ -1322,7 +1343,7 @@ fn edit_sections(
                                 }
                             });
 
-                        reminder_sub_divider(ui, scheme, style);
+                        appearance_card_divider(ui, scheme, style);
                         egui::Frame::new()
                             .inner_margin(egui::Margin::symmetric(16, 0))
                             .show(ui, |ui| {
