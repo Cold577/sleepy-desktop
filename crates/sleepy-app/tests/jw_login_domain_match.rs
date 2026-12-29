@@ -284,3 +284,47 @@ fn typed_custom_unknown_url_and_supported_portal_fallback_remain_available() {
     );
     assert_eq!(matched, vec![known]);
 }
+
+/// `java.net.URI` 端口写法判定(SchoolDomainMatch.kt:19-31 依赖
+/// `java.net.URI` 解析的规则): 冒号后为空或全是数字(不超过
+/// `i32::MAX`)合法, 其余写法(非数字字符、超出范围)整体判成无主机,
+/// 与一个本就无效的网址同一结果。只经 `selections_for_url` 这个公开
+/// 函数验证, 不引用私有函数。
+#[test]
+fn port_suffix_follows_java_net_uri_rules() {
+    let target = school("T", "测试大学", "https://jw.example.edu.cn/", Some("qz"));
+    let catalog = [target.clone()];
+
+    // 合法写法: 空端口与默认端口 443 等价, 都能映射到该校。
+    for url in [
+        "https://jw.example.edu.cn/",
+        "https://jw.example.edu.cn:443/",
+    ] {
+        let selected = select(url, &catalog);
+        assert_eq!(selected, vec![target.clone()], "{url} 应映射到目录条目");
+    }
+
+    // 一个本就无效的网址(空主机)的结果, 作为"判成无主机"的对照组:
+    // selections_for_url 在 parsed/match_school 都失败时, 退回造一个
+    // Custom 自定义条目。
+    let invalid_baseline = select("not a url at all", &catalog);
+    assert_eq!(invalid_baseline.len(), 1);
+    assert_eq!(invalid_baseline[0].name, "Custom");
+
+    // 非法端口写法(含非数字字符、或数值超过 i32::MAX)应与上面的无效
+    // 网址同一结果形态: 都落到 Custom 兜底, 而不是丢掉端口继续匹配到
+    // 该校。
+    for url in [
+        "https://jw.example.edu.cn:abc/",
+        "https://jw.example.edu.cn:+80/",
+        "https://jw.example.edu.cn:99999999999/",
+    ] {
+        let selected = select(url, &catalog);
+        assert_eq!(selected.len(), 1, "{url} 的结果数量应与无效网址一致");
+        assert_eq!(
+            selected[0].name, "Custom",
+            "{url} 的端口写法非法, 不应映射到目录条目"
+        );
+        assert_eq!(selected[0].url, url);
+    }
+}

@@ -66,16 +66,37 @@ pub fn normalize_url(s: &str) -> String {
 struct ParsedUrl {
     scheme: String,
     host: String,
-    port: Option<u16>,
+    port: Option<u32>,
     path: String,
     query: Option<String>,
     fragment: Option<String>,
 }
 
+/// `java.net.URI` 对端口写法的判定: 冒号后为空合法(等于没写端口);
+/// 全是 ASCII 数字且数值不超过 `i32::MAX` 合法, 数值原样保留(可能超过
+/// 65535); 含任何非数字字符或数值超出范围一律非法。返回
+/// `Some(None)` 表示合法且未写端口(用默认端口), `Some(Some(n))` 表示
+/// 合法且写了端口, `None` 表示整个写法非法(调用方应让 `parsed` 整体
+/// 返回 `None`)。注意 Rust 的 `str::parse` 会接受开头的 `+`, 必须先
+/// 检查全是数字, 不能只看 parse 是否成功。
+fn parse_port_suffix(s: &str) -> Option<Option<u32>> {
+    if s.is_empty() {
+        return Some(None);
+    }
+    if !s.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    match s.parse::<i64>() {
+        Ok(n) if n <= i32::MAX as i64 => Some(Some(n as u32)),
+        _ => None,
+    }
+}
+
 /// `SchoolDomainMatch.parsed`(:19-24) 直译: 先用 `School::has_url` 判定
 /// 合法性(它已排除非 http/https、空主机、带用户信息的写法), 合法后再
 /// 自行拆分 scheme/host/port/path/query/fragment。IPv6 方括号主机保留
-/// 方括号(`has_url` 同款拆法)。
+/// 方括号(`has_url` 同款拆法)。端口写法非法(含非数字字符或数值超过
+/// `i32::MAX`)时整体返回 `None`, 不是丢掉端口继续匹配。
 fn parsed(value: &str) -> Option<ParsedUrl> {
     let trimmed = kotlin_trim(value);
     let probe = School {
@@ -94,11 +115,17 @@ fn parsed(value: &str) -> Option<ParsedUrl> {
     let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
         let (addr, tail) = stripped.split_once(']')?;
         let host = format!("[{addr}]");
-        let port = tail.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
+        // 右方括号之后只能是空(无端口), 或者冒号加合法端口写法;
+        // 其他尾随内容(包括冒号之外的字符)整体非法。
+        let port = match tail.strip_prefix(':') {
+            Some(rest) => parse_port_suffix(rest)?,
+            None if tail.is_empty() => None,
+            None => return None,
+        };
         (host, port)
     } else {
         match authority.rsplit_once(':') {
-            Some((h, p)) => (h.to_string(), p.parse::<u16>().ok()),
+            Some((h, p)) => (h.to_string(), parse_port_suffix(p)?),
             None => (authority.to_string(), None),
         }
     };
@@ -122,7 +149,7 @@ fn parsed(value: &str) -> Option<ParsedUrl> {
     })
 }
 
-fn default_port_for_scheme(scheme: &str) -> u16 {
+fn default_port_for_scheme(scheme: &str) -> u32 {
     if scheme.eq_ignore_ascii_case("https") {
         443
     } else {
