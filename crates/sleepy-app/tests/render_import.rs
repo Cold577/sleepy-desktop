@@ -79,6 +79,20 @@ fn painted_rects(shapes: &[Shape]) -> Vec<RectShape> {
         .collect()
 }
 
+/// 同 painted_texts, 但额外带文字矩形(galley 尺寸), 供越界/重叠断言用。
+fn painted_text_rects(shapes: &[Shape]) -> Vec<(String, Rect)> {
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text(t) => Some((
+                t.galley.job.text.clone(),
+                Rect::from_min_size(t.pos, t.galley.size()),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn container_tokens_map_to_palette_roles() {
     // ImportSheet.kt L1443-1461 徽章底色 token 与色板角色一一对应。
@@ -1146,6 +1160,256 @@ fn format_card_narrow_width_text_does_not_overlap_button() {
             );
         }
     }
+}
+
+// fix(import): 支持格式行补紧凑单行与换行(paint_format_row 三态切换),
+// 从宽到窄逐个宽度画格式卡, 断言名称/说明文字矩形都不越过信息按钮左边,
+// 且同一行内(y 范围重叠)时两者不重叠。
+#[test]
+fn format_card_rows_text_never_crosses_button_or_overlaps_across_widths() {
+    use sleepy_app::render::strings::resolve_string;
+    use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
+    use sleepy_app::screens::import::format_card::ImportFormat;
+
+    let scheme = light_scheme();
+    let mut width = 900.0_f32;
+    while width >= 260.0 {
+        let shapes = probe(width, |ui| {
+            let mut state = ImportEntryState::new(EntryContext {
+                adding_courses: false,
+                target_table_id: 0,
+                has_target_table: false,
+            });
+            let mut text = String::new();
+            show_import_entry(
+                ui,
+                &scheme,
+                &mut state,
+                &mut text,
+                false,
+                true,
+                sleepy_core::prefs::store::UiStyle::Classic,
+            );
+        });
+        let rects = painted_text_rects(&shapes);
+        // 信息按钮矩形左边: 卡片右内边距 14、页面右边距 20, 48 见方。
+        let button_left = width - 20.0 - 14.0 - 48.0;
+        for format in ImportFormat::ALL {
+            let name = resolve_string(format.name_key());
+            let desc = resolve_string(format.desc_key());
+            let name_rect = rects
+                .iter()
+                .find(|(t, _)| *t == name)
+                .unwrap_or_else(|| panic!("宽度 {width} 下缺名称 {name}"))
+                .1;
+            let desc_rect = rects
+                .iter()
+                .find(|(t, _)| *t == desc)
+                .unwrap_or_else(|| panic!("宽度 {width} 下缺说明 {desc}"))
+                .1;
+            assert!(
+                name_rect.right() <= button_left + 0.5,
+                "宽度 {width} 下名称 {name} 越过信息按钮左边: {name_rect:?} button_left={button_left}"
+            );
+            assert!(
+                desc_rect.right() <= button_left + 0.5,
+                "宽度 {width} 下说明 {desc} 越过信息按钮左边: {desc_rect:?} button_left={button_left}"
+            );
+            let same_line =
+                name_rect.top() < desc_rect.bottom() && desc_rect.top() < name_rect.bottom();
+            if same_line {
+                let no_overlap = name_rect.right() <= desc_rect.left() + 0.5
+                    || desc_rect.right() <= name_rect.left() + 0.5;
+                assert!(
+                    no_overlap,
+                    "宽度 {width} 下名称/说明同行重叠: name={name_rect:?} desc={desc_rect:?}"
+                );
+            }
+        }
+        width -= 20.0;
+    }
+}
+
+// fix(import) 续: 在测试里按 paint_format_row 的公式(regular_name_w =
+// (width-b-48-24)*0.45, compact = width>=b+n+d+48+12)用真实字体度量, 对
+// 五语言×六格式各算一次 compact 且不 regular 的宽度窗口([compact_min,
+// regular_min)), 取窗口内一个宽度实际渲染校验同行、间距 4; 任何语言/格式
+// 都凑不出这种窗口时, 如实panic 报告量出的 b/n/w/d 与两条门槛, 不编造。
+#[test]
+fn format_card_compact_not_regular_combo_is_same_line_with_gap_4() {
+    use sleepy_app::render::strings::{current_ui_locale, resolve_string_locale, set_ui_locale};
+    use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
+    use sleepy_app::screens::import::format_card::ImportFormat;
+    use sleepy_app::theme::fonts::medium_family;
+
+    const FORMAT_ROW_BUTTON: f32 = 48.0;
+    const FORMAT_ROW_REGULAR_RESERVE: f32 = 24.0;
+    const FORMAT_ROW_COMPACT_RESERVE: f32 = 12.0;
+
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    let measure_input = || RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(4000.0, 200.0),
+        )),
+        ..Default::default()
+    };
+
+    let locales = ["zh-CN", "en", "es", "ja", "zh-TW"];
+    let mut window: Option<(f32, f32, f32, ImportFormat, &str, f32, f32, f32, f32)> = None;
+    let mut probed = Vec::new();
+    for locale in locales {
+        for format in ImportFormat::ALL {
+            let name = resolve_string_locale(format.name_key(), locale);
+            let desc = resolve_string_locale(format.desc_key(), locale);
+            let (mut b, mut n, mut w, mut d) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
+            let mut out = ctx.run_ui(measure_input(), |ui| {
+                let mut name_font = text_format(TypeToken::BodySmall).font_id;
+                name_font.family = medium_family();
+                b = ui
+                    .painter()
+                    .layout_no_wrap(
+                        "\u{2022}".to_string(),
+                        text_format(TypeToken::BodySmall).font_id,
+                        Color32::WHITE,
+                    )
+                    .size()
+                    .x;
+                n = ui
+                    .painter()
+                    .layout_no_wrap(name.clone(), name_font.clone(), Color32::WHITE)
+                    .size()
+                    .x;
+                w = name
+                    .split(' ')
+                    .map(|word| {
+                        ui.painter()
+                            .layout_no_wrap(word.to_string(), name_font.clone(), Color32::WHITE)
+                            .size()
+                            .x
+                    })
+                    .fold(0.0_f32, f32::max);
+                let desc_no_wrap = ui
+                    .painter()
+                    .layout_no_wrap(
+                        desc.clone(),
+                        text_format(TypeToken::BodySmall).font_id,
+                        Color32::WHITE,
+                    )
+                    .size()
+                    .x;
+                let body_small_size = text_format(TypeToken::BodySmall).font_id.size;
+                d = desc_no_wrap.min(body_small_size * 4.0);
+            });
+            out.textures_delta.clear();
+
+            // compact_min: compact 刚好成立的宽度门槛。
+            let compact_min = b + n + d + FORMAT_ROW_BUTTON + FORMAT_ROW_COMPACT_RESERVE;
+            // regular_min: regular 刚好成立的宽度门槛(w <= regular_name_w(width)
+            // 解出 width, 仅在 w > 0 时门槛有限; w == 0 时任意宽度都 regular,
+            // 窗口必空, 下面用 f32::INFINITY 占位保证 window 判定为空)。
+            let regular_min = if w > 0.0 {
+                b + FORMAT_ROW_BUTTON + FORMAT_ROW_REGULAR_RESERVE + w / 0.45
+            } else {
+                f32::INFINITY
+            };
+            probed.push((
+                locale,
+                format.dbg_name(),
+                b,
+                n,
+                w,
+                d,
+                compact_min,
+                regular_min,
+            ));
+            if window.is_none() && compact_min + 1.0 < regular_min {
+                // 取窗口中点, 向上取整避免浮点边界抖动。
+                let mid = ((compact_min + regular_min) / 2.0).ceil();
+                window = Some((mid, compact_min, regular_min, format, locale, b, n, w, d));
+            }
+        }
+    }
+
+    let Some((width, compact_min, regular_min, format, locale, b, n, w, d)) = window else {
+        let report: Vec<String> = probed
+            .iter()
+            .map(|(l, f, b, n, w, d, cmin, rmin)| {
+                format!(
+                    "{l}/{f}: b={b:.2} n={n:.2} w={w:.2} d={d:.2} compact_min={cmin:.2} regular_min={rmin:.2}"
+                )
+            })
+            .collect();
+        panic!(
+            "五语言 {:?} × 六格式 {:?} 都凑不出满足 compact 且不满足 regular 的宽度窗口(即所有组合 compact_min >= regular_min); 逐条量出的门槛如下, 不编造数字:\n{}",
+            locales,
+            ImportFormat::ALL.map(|f| f.dbg_name()),
+            report.join("\n")
+        );
+    };
+
+    let original_locale = current_ui_locale();
+    set_ui_locale(locale);
+    let scheme = light_scheme();
+    // show_import_entry 页面宽度 = paint_format_row 看到的 width + 页面左右
+    // 边距 20*2(PAGE_PAD_H) + 支持格式卡内边距左右 14*2(FORMAT_CARD_PAD)。
+    let page_width = width + 20.0 * 2.0 + 14.0 * 2.0;
+    let shapes = probe(page_width, |ui| {
+        let mut state = ImportEntryState::new(EntryContext {
+            adding_courses: false,
+            target_table_id: 0,
+            has_target_table: false,
+        });
+        let mut text = String::new();
+        show_import_entry(
+            ui,
+            &scheme,
+            &mut state,
+            &mut text,
+            false,
+            true,
+            sleepy_core::prefs::store::UiStyle::Classic,
+        );
+    });
+    set_ui_locale(&original_locale);
+
+    let rects = painted_text_rects(&shapes);
+    let name = resolve_string_locale(format.name_key(), locale);
+    let desc = resolve_string_locale(format.desc_key(), locale);
+    let name_rect = rects
+        .iter()
+        .find(|(t, _)| *t == name)
+        .unwrap_or_else(|| {
+            panic!(
+                "组合 width={width}(compact_min={compact_min:.2} regular_min={regular_min:.2} b={b:.2} n={n:.2} w={w:.2} d={d:.2}) format={:?} locale={locale} 实际渲染里缺名称 {name}",
+                format.dbg_name()
+            )
+        })
+        .1;
+    let desc_rect = rects
+        .iter()
+        .find(|(t, _)| *t == desc)
+        .unwrap_or_else(|| {
+            panic!(
+                "组合 width={width} format={:?} locale={locale} 实际渲染里缺说明 {desc}",
+                format.dbg_name()
+            )
+        })
+        .1;
+    let same_line = name_rect.top() < desc_rect.bottom() && desc_rect.top() < name_rect.bottom();
+    assert!(
+        same_line,
+        "组合 width={width} format={:?} locale={locale} 应同行, 实际 name={name_rect:?} desc={desc_rect:?}",
+        format.dbg_name()
+    );
+    assert!(
+        (desc_rect.left() - name_rect.right() - 4.0).abs() < 0.5,
+        "组合 width={width} format={:?} locale={locale} 间距应为 4, 实际 name_right={} desc_left={}",
+        format.dbg_name(),
+        name_rect.right(),
+        desc_rect.left()
+    );
 }
 
 // u13-draft 续: 格式详情弹窗(FormatDetailDialog, ImportSheet.kt:1195-1385)。

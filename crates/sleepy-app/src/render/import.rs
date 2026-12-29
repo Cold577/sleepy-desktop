@@ -1140,9 +1140,10 @@ const FORMAT_ROW_BUTTON: f32 = 48.0;
 const FORMAT_ROW_ICON_SIZE: f32 = 20.0;
 const GLASS_FORMAT_TITLE_PAD_H: f32 = 16.0;
 const GLASS_FORMAT_TITLE_PAD_B: f32 = 8.0;
-/// 名称栏/说明栏占比(:1133/1137 weight(.9f)/weight(1.1f))。
-const FORMAT_NAME_WEIGHT: f32 = 0.9;
-const FORMAT_DESC_WEIGHT: f32 = 1.1;
+/// regular 态名称列宽预留(按钮 48 + 右侧两道间距的近似折算)。
+const FORMAT_ROW_REGULAR_RESERVE: f32 = 24.0;
+/// compact 判定里, 两列挤在同一行所需的额外余量。
+const FORMAT_ROW_COMPACT_RESERVE: f32 = 12.0;
 
 fn measure_text_no_wrap(ui: &egui::Ui, text: &str, token: TypeToken) -> f32 {
     let font_id = text_format(token).font_id;
@@ -1152,11 +1153,23 @@ fn measure_text_no_wrap(ui: &egui::Ui, text: &str, token: TypeToken) -> f32 {
         .x
 }
 
-/// FormatRow(:1097-1175): 圆点(primary) + 名称(bodySmall 中等字重 onSurface,
-/// 占 .9 份) + 说明(bodySmall onSurfaceVariant, 占 1.1 份, 可换行) + 48 见方
-/// 信息按钮(INFO_OUTLINED 20, onSurfaceVariant)。名称最长单词放不进常规
-/// 名称宽(regularNameWidth)时退两行堆叠(近似 :1116-1127 的宽度判定, 玻璃
-/// GlasmioPlainInfoButton 未移植, 两主题统一走 Icons.Outlined.Info)。
+/// 支持格式卡逐条要求行(经典卡片, ImportSheet.kt:1097-1175 FormatRow):
+/// 圆点(primary bodySmall) + 名称(bodySmall 中等字重 medium_family()
+/// onSurface) + 说明(bodySmall onSurfaceVariant, 可换行) + 48 见方信息按钮
+/// (INFO_OUTLINED 20, onSurfaceVariant)。三态按可用宽度切换(近似
+/// :1104-1127 的宽度判定, 玻璃 GlasmioPlainInfoButton 未移植, 两主题统一走
+/// Icons.Outlined.Info):
+/// - regular: 名称列宽 = (width-圆点宽-48-24)×0.45(不足 0 取 0), 当名称最长
+///   单词放得下该列宽时成立, 名称/说明各占一列, 列间距 8;
+/// - compact(不满足 regular): width 放得下 圆点+名称整体宽+说明宽(说明宽
+///   与 bodySmall 字号×4 取较小者)+48+12 时成立, 名称列宽退回名称整体宽,
+///   列间距 4;
+/// - 都不成立: 名称/说明各占满整个文字区, 上下两行堆叠, 行距 2, 圆点到
+///   文字左距 4。
+/// 名称/说明都用 LayoutJob 排版且 wrap.max_width=各自列宽, 允许换行不截断,
+/// 用排版高度定行高(单行两列取较大值, 堆叠取两者之和加 2); 行高 =
+/// max(内容高, 48) + 6。圆点/信息按钮/每列文字各自在行内垂直居中(堆叠时
+/// 整个两行块一起居中)。
 fn paint_format_row(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -1166,18 +1179,79 @@ fn paint_format_row(
     let desc = crate::render::strings::resolve_string(format.desc_key());
     let bullet_w = measure_text_no_wrap(ui, "\u{2022}", TypeToken::BodySmall);
     let width = ui.available_width();
-    let rest = (width - bullet_w - FORMAT_ROW_GAP - FORMAT_ROW_BUTTON - FORMAT_ROW_GAP).max(0.0);
-    let regular_name_w = rest * FORMAT_NAME_WEIGHT / (FORMAT_NAME_WEIGHT + FORMAT_DESC_WEIGHT);
-    let min_name_w = name
+
+    let mut name_font = text_format(TypeToken::BodySmall).font_id;
+    name_font.family = medium_family();
+    let name_w = ui
+        .painter()
+        .layout_no_wrap(name.clone(), name_font.clone(), Color32::WHITE)
+        .size()
+        .x;
+    let longest_word_w = name
         .split(' ')
-        .map(|w| measure_text_no_wrap(ui, w, TypeToken::BodySmall))
+        .map(|w| {
+            ui.painter()
+                .layout_no_wrap(w.to_string(), name_font.clone(), Color32::WHITE)
+                .size()
+                .x
+        })
         .fold(0.0_f32, f32::max);
-    let stack = regular_name_w > 0.0 && min_name_w > regular_name_w;
-    let line_h = text_format(TypeToken::BodySmall)
-        .line_height
-        .unwrap_or(16.0);
-    let content_h = if stack { line_h * 2.0 + 2.0 } else { line_h };
+    let desc_no_wrap_w = measure_text_no_wrap(ui, &desc, TypeToken::BodySmall);
+    let body_small_size = text_format(TypeToken::BodySmall).font_id.size;
+    let desc_w = desc_no_wrap_w.min(body_small_size * 4.0);
+
+    let regular_name_w =
+        ((width - bullet_w - FORMAT_ROW_BUTTON - FORMAT_ROW_REGULAR_RESERVE) * 0.45).max(0.0);
+    let regular = longest_word_w <= regular_name_w;
+    let compact =
+        width >= bullet_w + name_w + desc_w + FORMAT_ROW_BUTTON + FORMAT_ROW_COMPACT_RESERVE;
+    let gap = if regular { 8.0 } else { 4.0 };
+
+    let button_rect_for = |rect: egui::Rect| {
+        egui::Rect::from_center_size(
+            egui::pos2(rect.right() - FORMAT_ROW_BUTTON / 2.0, rect.center().y),
+            egui::vec2(FORMAT_ROW_BUTTON, FORMAT_ROW_BUTTON),
+        )
+    };
+
+    let mut name_format = text_format(TypeToken::BodySmall);
+    name_format.font_id.family = medium_family();
+    name_format.color = scheme.on_surface;
+    let mut desc_format = text_format(TypeToken::BodySmall);
+    desc_format.color = scheme.on_surface_variant;
+
+    // 先用一个零尺寸探针算行高(galley 排版不依赖 allocate 的矩形坐标,
+    // 只依赖 wrap.max_width), 再按行高分配矩形并画面。
+    let stacked = !regular && !compact;
+    let text_left_gap = gap;
+    let text_right_gap = gap;
+    let text_width =
+        (width - bullet_w - text_left_gap - FORMAT_ROW_BUTTON - text_right_gap).max(0.0);
+
+    let (name_col_w, desc_col_w) = if regular {
+        (regular_name_w, (text_width - regular_name_w - gap).max(0.0))
+    } else if compact {
+        (name_w, (text_width - name_w - gap).max(0.0))
+    } else {
+        (text_width, text_width)
+    };
+
+    let mut name_job = egui::text::LayoutJob::single_section(name.clone(), name_format.clone());
+    name_job.wrap.max_width = name_col_w;
+    let mut desc_job = egui::text::LayoutJob::single_section(desc.clone(), desc_format.clone());
+    desc_job.wrap.max_width = desc_col_w;
+    let name_galley = ui.painter().layout_job(name_job);
+    let desc_galley = ui.painter().layout_job(desc_job);
+    let name_h = name_galley.size().y;
+    let desc_h = desc_galley.size().y;
+
+    let content_h = if stacked {
+        name_h + desc_h + 2.0
+    } else {
+        name_h.max(desc_h)
+    };
     let row_h = content_h.max(FORMAT_ROW_BUTTON) + FORMAT_ROW_PAD_V * 2.0;
+
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::hover());
     ui.painter().text(
         egui::pos2(rect.left(), rect.center().y),
@@ -1186,46 +1260,37 @@ fn paint_format_row(
         text_format(TypeToken::BodySmall).font_id,
         scheme.primary,
     );
-    let name_left = rect.left() + bullet_w + FORMAT_ROW_GAP;
-    let button_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.right() - FORMAT_ROW_BUTTON / 2.0, rect.center().y),
-        egui::vec2(FORMAT_ROW_BUTTON, FORMAT_ROW_BUTTON),
-    );
-    let desc_right_limit = button_rect.left() - FORMAT_ROW_GAP;
-    let mut name_font = text_format(TypeToken::BodySmall).font_id;
-    name_font.family = medium_family();
-    if stack {
-        ui.painter().text(
-            egui::pos2(name_left, rect.center().y - line_h / 2.0 - 1.0),
-            egui::Align2::LEFT_CENTER,
-            &name,
-            name_font,
+    let text_left = rect.left() + bullet_w + text_left_gap;
+    let button_rect = button_rect_for(rect);
+
+    if stacked {
+        let block_top = rect.center().y - content_h / 2.0;
+        ui.painter().galley(
+            egui::pos2(text_left, block_top),
+            name_galley,
             scheme.on_surface,
         );
-        ui.painter().text(
-            egui::pos2(name_left, rect.center().y + line_h / 2.0 + 1.0),
-            egui::Align2::LEFT_CENTER,
-            &desc,
-            text_format(TypeToken::BodySmall).font_id,
+        ui.painter().galley(
+            egui::pos2(text_left, block_top + name_h + 2.0),
+            desc_galley,
             scheme.on_surface_variant,
         );
     } else {
-        ui.painter().text(
-            egui::pos2(name_left, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            &name,
-            name_font,
+        let name_top = rect.center().y - name_h / 2.0;
+        ui.painter().galley(
+            egui::pos2(text_left, name_top),
+            name_galley,
             scheme.on_surface,
         );
-        let desc_left = (name_left + regular_name_w + FORMAT_ROW_GAP).min(desc_right_limit);
-        ui.painter().text(
-            egui::pos2(desc_left, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            &desc,
-            text_format(TypeToken::BodySmall).font_id,
+        let desc_left = text_left + name_col_w + gap;
+        let desc_top = rect.center().y - desc_h / 2.0;
+        ui.painter().galley(
+            egui::pos2(desc_left, desc_top),
+            desc_galley,
             scheme.on_surface_variant,
         );
     }
+
     let response = ui.interact(
         button_rect,
         ui.scope_id().with(("format_detail", format.dbg_name())),
