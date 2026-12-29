@@ -3,7 +3,7 @@
 //! 且不叠加变淡、弹窗统一路径四条契约(egui 逐帧探针, 纯 CPU 无窗口)。
 //! 写法照 screens_edit_paint_probe.rs。
 
-use egui::{Context, Event, Modifiers, PointerButton, RawInput, Shape};
+use egui::{Color32, Context, Event, Modifiers, PointerButton, RawInput, Shape};
 use sleepy_app::render::edit_paint::{show_course_editor, CourseEditAction};
 use sleepy_app::render::strings::resolve_string;
 use sleepy_app::screens::edit::course_editor::{CourseEditor, InitialCourseSlot};
@@ -211,8 +211,41 @@ fn simple_form_saving_shows_busy_label_and_blocks_both_buttons() {
         "保存中第一个按钮应显示 occurrence_busy"
     );
     let scheme = light_scheme();
-    let save = button_rect(&out, scheme.primary);
-    let more = button_rect(&out, scheme.secondary_container);
+    let disabled_fill = Color32::from_rgba_unmultiplied(
+        scheme.on_surface.r(),
+        scheme.on_surface.g(),
+        scheme.on_surface.b(),
+        (0.12_f32 * 255.0).round() as u8,
+    );
+    let mut disabled_rects: Vec<egui::Rect> = out
+        .shapes
+        .iter()
+        .filter_map(|cl| match &cl.shape {
+            Shape::Rect(r) if r.fill == disabled_fill && (r.rect.height() - 48.0).abs() < 0.01 => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        disabled_rects.len(),
+        2,
+        "保存中应恰好有 2 个禁用底色、高 48 的按钮矩形: {disabled_rects:?}"
+    );
+    disabled_rects.sort_by(|a, b| a.top().partial_cmp(&b.top()).unwrap());
+    let save = disabled_rects[0];
+    let more = disabled_rects[1];
+    let stale_enabled_rect = out.shapes.iter().find(|cl| match &cl.shape {
+        Shape::Rect(r) => {
+            (r.rect.height() - 48.0).abs() < 0.01
+                && (r.fill == scheme.primary || r.fill == scheme.secondary_container)
+        }
+        _ => false,
+    });
+    assert!(
+        stale_enabled_rect.is_none(),
+        "保存中不应再有按启用色(primary/secondary_container)画的高 48 按钮矩形: {stale_enabled_rect:?}"
+    );
     let save_actions = click_at(&c, &mut ed, save.center());
     assert!(
         save_actions.is_empty(),
