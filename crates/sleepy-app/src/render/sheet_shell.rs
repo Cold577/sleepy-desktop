@@ -139,25 +139,102 @@ mod tests {
         }
     }
 
-    fn click_at(pos: egui::Pos2, base: RawInput) -> RawInput {
-        RawInput {
-            events: vec![
-                Event::PointerMoved(pos),
-                Event::PointerButton {
-                    pos,
-                    button: PointerButton::Primary,
-                    pressed: true,
-                    modifiers: Modifiers::default(),
+    /// 画一帧并取 `show_bottom_sheet` 的 dismissed(闭包内写回, run_ui 的
+    /// 闭包本身必须返回 ()); 返回 dismissed 与本帧 FullOutput。
+    fn paint_frame(ctx: &Context, style: UiStyle, input: RawInput) -> (bool, egui::FullOutput) {
+        let scheme_v = scheme();
+        let mut dismissed = false;
+        let mut output = ctx.run_ui(input, |ui| {
+            dismissed = show_bottom_sheet(
+                ui.ctx(),
+                &scheme_v,
+                style,
+                false,
+                Id::unique("test_sheet"),
+                |ui| {
+                    ui.label("内容");
                 },
-                Event::PointerButton {
-                    pos,
-                    button: PointerButton::Primary,
-                    pressed: false,
-                    modifiers: Modifiers::default(),
+            )
+            .dismissed;
+        });
+        output.textures_delta.clear();
+        (dismissed, output)
+    }
+
+    /// 预热一帧(首帧 sizing pass 不可见), 结果不回传。
+    fn warm_frame(ctx: &Context, style: UiStyle, input: RawInput) {
+        let scheme_v = scheme();
+        let _ = ctx.run_ui(input, |ui| {
+            let _ = show_bottom_sheet(
+                ui.ctx(),
+                &scheme_v,
+                style,
+                false,
+                Id::unique("test_sheet"),
+                |ui| {
+                    ui.label("内容");
                 },
-            ],
+            );
+        });
+    }
+
+    /// 跑两帧(首帧 sizing pass 不可见), 返回第二帧的 dismissed 与外框矩形。
+    fn run_two_frames(
+        ctx: &Context,
+        style: UiStyle,
+        input: RawInput,
+    ) -> (bool, Option<egui::Rect>) {
+        warm_frame(ctx, style, input.clone());
+        let settled = RawInput {
+            time: Some(10.0),
+            ..input
+        };
+        let scheme_v = scheme();
+        let (dismissed, output) = paint_frame(ctx, style, settled);
+        let rect = output
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.fill == scheme_v.surface_container_low => {
+                    Some((r.rect.area(), r.rect))
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, rect)| rect);
+        (dismissed, rect)
+    }
+
+    /// 点击探针: 先一帧把指针移到目标点(PointerMoved), 再一帧按下, 再一帧
+    /// 抬起; 三帧的 dismissed 用「或」累计(egui::Modal 的收弹落点可能落在
+    /// 按下或抬起帧, 不只认抬起那一帧)。
+    fn click_at(ctx: &Context, style: UiStyle, pos: egui::Pos2, base: RawInput) -> bool {
+        let move_input = RawInput {
+            events: vec![Event::PointerMoved(pos)],
+            ..base.clone()
+        };
+        let (d1, _) = paint_frame(ctx, style, move_input);
+        let press_input = RawInput {
+            events: vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            }],
+            ..base.clone()
+        };
+        let (d2, _) = paint_frame(ctx, style, press_input);
+        let release_input = RawInput {
+            events: vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::default(),
+            }],
             ..base
-        }
+        };
+        let (d3, _) = paint_frame(ctx, style, release_input);
+        d1 || d2 || d3
     }
 
     fn esc_input(base: RawInput) -> RawInput {
@@ -173,82 +250,16 @@ mod tests {
         }
     }
 
-    /// 跑两帧(首帧 sizing pass 不可见), 返回第二帧的 dismissed 与外框矩形。
-    fn run_two_frames(
-        ctx: &Context,
-        style: UiStyle,
-        input: RawInput,
-    ) -> (bool, Option<egui::Rect>) {
-        let scheme_v = scheme();
-        let mut warm = ctx.run_ui(input.clone(), |ui| {
-            show_bottom_sheet(
-                ui.ctx(),
-                &scheme_v,
-                style,
-                false,
-                Id::new("test_sheet"),
-                |ui| {
-                    ui.label("内容");
-                },
-            )
-        });
-        warm.1.textures_delta.clear();
-        let settled = RawInput {
-            time: Some(10.0),
-            ..input
-        };
-        let mut output = ctx.run_ui(settled, |ui| {
-            show_bottom_sheet(
-                ui.ctx(),
-                &scheme_v,
-                style,
-                false,
-                Id::new("test_sheet"),
-                |ui| {
-                    ui.label("内容");
-                },
-            )
-        });
-        output.1.textures_delta.clear();
-        let rect = output
-            .1
-            .shapes
-            .iter()
-            .filter_map(|c| match &c.shape {
-                egui::Shape::Rect(r) if r.fill == scheme_v.surface_container_low => {
-                    Some((r.rect.area(), r.rect))
-                }
-                _ => None,
-            })
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, rect)| rect);
-        (output.0.dismissed, rect)
-    }
-
     #[test]
     fn click_outside_sheet_dismisses() {
         let ctx = app_ctx();
         let base = base_input(600.0, 900.0);
-        // 遮罩点(左上角远离弹层外框): 一帧先空画以装上一帧外框, 第二帧发点击。
+        // 遮罩点(左上角远离弹层外框): 先跑两帧装上外框, 再发点击。
         let (_, rect) = run_two_frames(&ctx, UiStyle::Classic, base.clone());
         let outer = rect.expect("弹层外框矩形");
         let outside = egui::pos2(outer.min.x - 20.0, outer.min.y - 20.0).max(egui::pos2(1.0, 1.0));
-        let input = click_at(outside, base);
-        let scheme_v = scheme();
-        let mut output = ctx.run_ui(input, |ui| {
-            show_bottom_sheet(
-                ui.ctx(),
-                &scheme_v,
-                UiStyle::Classic,
-                false,
-                Id::new("test_sheet"),
-                |ui| {
-                    ui.label("内容");
-                },
-            )
-        });
-        output.1.textures_delta.clear();
-        assert!(output.0.dismissed, "点遮罩应收弹");
+        let dismissed = click_at(&ctx, UiStyle::Classic, outside, base);
+        assert!(dismissed, "点遮罩应收弹");
     }
 
     #[test]
@@ -257,22 +268,8 @@ mod tests {
         let base = base_input(600.0, 900.0);
         let (_, rect) = run_two_frames(&ctx, UiStyle::Classic, base.clone());
         let outer = rect.expect("弹层外框矩形");
-        let input = click_at(outer.center(), base);
-        let scheme_v = scheme();
-        let mut output = ctx.run_ui(input, |ui| {
-            show_bottom_sheet(
-                ui.ctx(),
-                &scheme_v,
-                UiStyle::Classic,
-                false,
-                Id::new("test_sheet"),
-                |ui| {
-                    ui.label("内容");
-                },
-            )
-        });
-        output.1.textures_delta.clear();
-        assert!(!output.0.dismissed, "点面板内部不应收弹");
+        let dismissed = click_at(&ctx, UiStyle::Classic, outer.center(), base);
+        assert!(!dismissed, "点面板内部不应收弹");
     }
 
     #[test]
@@ -281,21 +278,8 @@ mod tests {
         let base = base_input(600.0, 900.0);
         let _ = run_two_frames(&ctx, UiStyle::Classic, base.clone());
         let input = esc_input(base);
-        let scheme_v = scheme();
-        let mut output = ctx.run_ui(input, |ui| {
-            show_bottom_sheet(
-                ui.ctx(),
-                &scheme_v,
-                UiStyle::Classic,
-                false,
-                Id::new("test_sheet"),
-                |ui| {
-                    ui.label("内容");
-                },
-            )
-        });
-        output.1.textures_delta.clear();
-        assert!(output.0.dismissed, "按 Esc 应收弹");
+        let (dismissed, _) = paint_frame(&ctx, UiStyle::Classic, input);
+        assert!(dismissed, "按 Esc 应收弹");
     }
 
     #[test]
