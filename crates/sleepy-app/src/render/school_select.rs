@@ -1269,6 +1269,15 @@ mod tests {
         }
     }
 
+    fn release_at(pos: egui::Pos2) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        }
+    }
+
     #[test]
     fn index_bar_shown_when_query_blank_and_hidden_while_searching() {
         let s = scheme();
@@ -1613,7 +1622,14 @@ mod tests {
             find_text_pos(&output.shapes, &pending.name).expect("应能找到校名文字, 定位点击坐标");
         let click = egui::pos2(name_pos.x + 2.0, name_pos.y + 2.0);
 
-        let action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+        let press_action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[])
+        });
+        assert!(
+            press_action.is_none(),
+            "按下那一帧 clicked() 尚未成立, 不应产生动作: {press_action:?}"
+        );
+        let action = run_frame_action(&ctx, 480.0, 600.0, vec![release_at(click)], |ui| {
             show_school_select(ui, &s, style, &mut state, &schools, &[])
         });
         match action {
@@ -1649,7 +1665,14 @@ mod tests {
             find_text_pos(&output.shapes, &pending.name).expect("应能找到校名文字, 定位点击坐标");
         let click = egui::pos2(name_pos.x + 2.0, name_pos.y + 2.0);
 
-        let action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+        let press_action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[])
+        });
+        assert!(
+            press_action.is_none(),
+            "玻璃主题下普通分组的 pending(不可导入)学校不应产生选中动作: {press_action:?}"
+        );
+        let action = run_frame_action(&ctx, 480.0, 600.0, vec![release_at(click)], |ui| {
             show_school_select(ui, &s, style, &mut state, &schools, &[])
         });
         assert!(
@@ -1788,7 +1811,11 @@ mod tests {
             find_text_pos(&output.shapes, &title).expect("应能找到入口标题, 定位点击坐标");
         let click = egui::pos2(title_pos.x + 2.0, title_pos.y + 2.0);
 
-        let action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+        let press_action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[])
+        });
+        assert!(press_action.is_none(), "按下那一帧不应产生选中动作");
+        let action = run_frame_action(&ctx, 480.0, 600.0, vec![release_at(click)], |ui| {
             show_school_select(ui, &s, style, &mut state, &schools, &[])
         });
         assert!(action.is_none(), "点击自定义教务链接入口不应产生选中动作");
@@ -1819,8 +1846,10 @@ mod tests {
     fn classic_school_row_name_and_url_lines_touch_with_no_gap() {
         // 经典主题下一所有网址的学校(无徽章, 简化为单纯测两行文字间距):
         // 校名(第一行)与协议·网址(第二行)之间不应再带 egui 默认纵向
-        // item_spacing, 发丝线也应紧贴行底(用图标盒的底边 + 行下内边距
-        // ROW_PAD_V 14.0 还原出行交互矩形的理论下边, 与发丝线顶边比较)。
+        // item_spacing, 发丝线也应紧贴行底(用网址文字矩形的底边 + 行下
+        // 内边距 ROW_PAD_V 14.0 还原出行交互矩形的理论下边, 与发丝线
+        // 顶边比较; 两行文字高度合计大于 36 见方图标盒, 不能再用图标
+        // 盒底边估算)。
         let s = scheme();
         let sc = school("aaurl", "有网址大学", "https://x.example");
         let ctx = egui::Context::default();
@@ -1847,14 +1876,13 @@ mod tests {
             url_rect.top()
         );
 
-        // 图标盒(primary_container 底色)在这所学校(无徽章、文字两行高度
-        // 小于 36 见方图标盒)下与行内容区等高, 其底边 + 行下内边距
-        // ROW_PAD_V(14.0, 对位 `show_classic_school_row` 内同名常量)即
-        // 行交互矩形的理论下边。
+        // 这所学校两行文字(校名 24 加协议·网址 16)合计 40, 比 36 见方
+        // 图标盒更高, 行内容区的高度由文字决定而非图标盒, 所以行交互矩
+        // 形的理论下边要用网址文字矩形的底边(两行文字里更靠下的一行)
+        // 加行下内边距 ROW_PAD_V(14.0, 对位 `show_classic_school_row`
+        // 内同名常量)来还原, 不能再假定与图标盒等高。
         const ROW_PAD_V: f32 = 14.0;
-        let icon_box_rect = find_rect_with_fill_rect(&output.shapes, s.primary_container)
-            .expect("应能找到图标盒底色矩形");
-        let expected_row_bottom = icon_box_rect.bottom() + ROW_PAD_V;
+        let expected_row_bottom = url_rect.bottom() + ROW_PAD_V;
 
         let divider_rect = find_rect_with_fill_rect(
             &output.shapes,
@@ -1901,7 +1929,14 @@ mod tests {
         let title_pos =
             find_text_pos(&output.shapes, &title).expect("应能找到网址直连标题, 定位点击坐标");
         let click = egui::pos2(title_pos.x + 2.0, title_pos.y + 2.0);
-        let action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+        let press_action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[])
+        });
+        assert!(
+            press_action.is_none(),
+            "按下那一帧不应产生动作: {press_action:?}"
+        );
+        let action = run_frame_action(&ctx, 480.0, 600.0, vec![release_at(click)], |ui| {
             show_school_select(ui, &s, style, &mut state, &schools, &[])
         });
         match action {
@@ -1945,7 +1980,14 @@ mod tests {
         let title_pos =
             find_text_pos(&output.shapes, &title).expect("应能找到网址直连标题, 定位点击坐标");
         let click = egui::pos2(title_pos.x + 2.0, title_pos.y + 2.0);
-        let action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+        let press_action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[])
+        });
+        assert!(
+            press_action.is_none(),
+            "按下那一帧不应产生动作: {press_action:?}"
+        );
+        let action = run_frame_action(&ctx, 480.0, 600.0, vec![release_at(click)], |ui| {
             show_school_select(ui, &s, style, &mut state, &schools, &[])
         });
         match action {
@@ -1981,7 +2023,14 @@ mod tests {
         assert!(b1.y > a1.y, "两行应竖排, B1大学 应在 A1大学 下方");
 
         let click = egui::pos2(b1.x + 2.0, b1.y + 2.0);
-        let action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+        let press_action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[])
+        });
+        assert!(
+            press_action.is_none(),
+            "按下那一帧不应产生动作: {press_action:?}"
+        );
+        let action = run_frame_action(&ctx, 480.0, 600.0, vec![release_at(click)], |ui| {
             show_school_select(ui, &s, style, &mut state, &schools, &[])
         });
         match action {
