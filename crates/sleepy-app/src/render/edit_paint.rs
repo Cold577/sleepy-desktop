@@ -198,7 +198,9 @@ pub fn show_course_editor(
         if let Some(b) = editor.blocks.first_mut() {
             field(ui, scheme, "course_teacher", &mut b.teacher);
             field(ui, scheme, "course_room", &mut b.room);
-            field(ui, scheme, "course_note", &mut b.note);
+            // 简版表单安卓只写了 minLines = 2, 没有上限(:128-150), 内容多高
+            // 框就多高。
+            multiline_field(ui, scheme, "course_note", &mut b.note, (2, usize::MAX));
         }
         if ui
             .add_enabled(
@@ -787,7 +789,7 @@ pub fn show_course_editor(
                     }
                     field(ui, scheme, "course_teacher", &mut block.teacher);
                     field(ui, scheme, "course_room", &mut block.room);
-                    field(ui, scheme, "course_note", &mut block.note);
+                    multiline_field(ui, scheme, "course_note", &mut block.note, (2, 4));
                     // ---- 每卡颜色三态(ColorSection :2200-2312) ----
                     // 颜色开关行(安卓 2210-2245): 左标题 course_color(labelLarge),
                     // 右侧 color_custom_switch(labelSmall)与开关相距 8, 不是标题的
@@ -2790,6 +2792,30 @@ fn field(ui: &mut Ui, scheme: &WakeUpColorScheme, label_key: &str, value: &mut S
         crate::render::filled_text_field::FilledTextFieldOptions {
             label: Some(&label),
             id_salt: Some(label_key),
+            ..Default::default()
+        },
+    );
+}
+
+/// 多行字段(备注): 对照安卓 `minLines`/`maxLines`(`AddCourseScreen.kt:1636-
+/// 1645`/`SingleOccurrenceCourseForm.kt:128-150`)。不改 [`field`] 的签名,
+/// 单独一个函数, 调用点按卡片/简版表单各传各自的 `lines` 范围。
+fn multiline_field(
+    ui: &mut Ui,
+    scheme: &WakeUpColorScheme,
+    label_key: &str,
+    value: &mut String,
+    lines: (usize, usize),
+) {
+    let label = resolve_string(label_key);
+    crate::render::filled_text_field::filled_text_field(
+        ui,
+        scheme,
+        value,
+        crate::render::filled_text_field::FilledTextFieldOptions {
+            label: Some(&label),
+            id_salt: Some(label_key),
+            lines: Some(lines),
             ..Default::default()
         },
     );
