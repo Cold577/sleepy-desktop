@@ -398,6 +398,23 @@ fn paint_populated_schedule(
         colors.insert(course.id, color);
     }
     let card_style = sleepy_app::host::schedule_pipeline::schedule_card_style(app.repo.prefs_mut());
+    // 第 1 步接线: 冲突叠层配置(偏好决议 + 会话态), 每帧现装不缓存
+    // (AppPrefs/ScheduleOverrideSession 均廉价克隆, 与 card_style 同频率重算)。
+    let conflict_default_top: HashMap<String, i64> = app
+        .repo
+        .prefs()
+        .get_conflict_default_top()
+        .iter()
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+    let conflict_cfg = sleepy_app::render::conflict_paint::ConflictPaintConfig {
+        style: app.repo.prefs().get_conflict_style(),
+        stack_inset: app.repo.prefs_mut().get_conflict_stack_inset(),
+        rail_inset: app.repo.prefs_mut().get_conflict_rail_inset(),
+        fold_size: app.repo.prefs().get_conflict_fold_size(),
+        session: app.schedule_override_session.clone(),
+        default_top: conflict_default_top,
+    };
     // 日头日期/isToday 锚日上下文(CourseTableView.kt:1031-1035、:1836-1842):
     // 与 FullWeekView 装配处(:4109-4112)同一来源 current_table().start_date。
     let date_ctx = {
@@ -424,6 +441,7 @@ fn paint_populated_schedule(
         &grey_days,
         dark,
         Some(&date_ctx),
+        Some(&conflict_cfg),
         |course| colors.get(&course.id).copied().unwrap_or(neutral),
     );
     if app.schedule_snapshot.is_none() {
@@ -706,9 +724,11 @@ pub(crate) fn paint_schedule_topbar(
             tb::WeekLabelClick::JumpToActual => app.apply_week_bump(actual_week),
         }
     }
-    // 弹窗(:845-860): 周选择器/课表切换。
+    // 弹窗(:845-860): 周选择器/课表切换。第 3 步追加冲突徽标选课弹窗
+    // (卡 showPicker, 与前两个弹窗同帧同批次, 画在网格之上)。
     app.paint_schedule_week_picker(ui, scheme);
     app.paint_schedule_table_switcher(ui, scheme);
+    app.paint_conflict_picker(ui, scheme);
 }
 
 //  B00 路由接缝预埋: `paint_schedule_week_picker` 原样搬迁到本文件, 行为零变化。

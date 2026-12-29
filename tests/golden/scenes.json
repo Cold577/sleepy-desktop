@@ -598,6 +598,29 @@
         }
       ],
       "fixture": "golden"
+    },
+    {
+      "id": "conflict_layers",
+      "batch": "G13-conflict",
+      "enabled": true,
+      "kind": "conflict_schedule_variant",
+      "layouts": [
+        "single_pane"
+      ],
+      "themes": [
+        "classic_light",
+        "glass_dark",
+        "custom_light"
+      ],
+      "variants": [
+        "stack_two",
+        "rail_two",
+        "fold_two",
+        "stack_three_badge",
+        "picker_three_open"
+      ],
+      "fixture": "golden",
+      "note": "冲突叠层第 1-3 步画面固化: 两课叠层(stack/rail/fold) + 三课簇徽标 + 徽标选课弹窗打开态, 固定课程数据, 日期/时间复用 golden_date/golden_now。"
     }
   ]
 }

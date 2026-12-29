@@ -41,6 +41,10 @@ pub enum GoldenFamily {
     /// draw_period_share_sheet}), 画面为整页或弹窗内容, 复用 "component/" 基线前缀归类
     /// (与 SettingsPage 同一归类口径, 非完整壳)。
     PeriodPage,
+    /// 第 4 步(G13-conflict): 冲突叠层课表网格场景(两课 stack/rail/fold +
+    /// 三课徽标 + 徽标选课弹窗打开态), 画面为课表网格单页, 复用 "shell/"
+    /// 基线前缀归类(同 schedule_header_variant 先例)。
+    ConflictSchedule,
 }
 
 /// B05 组件场景组件族。
@@ -376,7 +380,8 @@ pub fn target_meta(target: &GoldenTarget) -> TargetMeta {
         | GoldenFamily::Component
         | GoldenFamily::SettingsPage
         | GoldenFamily::PeriodPage
-        | GoldenFamily::WeekPage => None,
+        | GoldenFamily::WeekPage
+        | GoldenFamily::ConflictSchedule => None,
     };
     let border_rgb8 = match target.theme {
         ThemeVariant::GlassLight => Some(glass_border_rgb8(false)),
@@ -692,6 +697,41 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 component_form: None,
                                 settings_route: None,
                                 period_route: None,
+                            });
+                        }
+                    }
+                }
+            }
+            "conflict_schedule_variant" => {
+                // 第 4 步(G13-conflict): 冲突叠层课表网格场景, 布局/变体/
+                // 主题三层展开, 与 schedule_header_variant 同一套写法
+                // (header_variant 字段复用做场景选择键, 不新增字段)。
+                for layout in g["layouts"].as_array().expect("layouts") {
+                    let lname = layout.as_str().expect("layout id");
+                    let (width, height) = layout_size(&doc, lname);
+                    for variant in g["variants"].as_array().expect("variants") {
+                        let variant = variant.as_str().expect("conflict scene id");
+                        for theme in &themes {
+                            out.push(GoldenTarget {
+                                id: leak_id(format!(
+                                    "shell/conflict_layers/{variant}/{lname}/{}.png",
+                                    theme.slug()
+                                )),
+                                family: GoldenFamily::ConflictSchedule,
+                                theme: *theme,
+                                widget_form: None,
+                                width,
+                                height,
+                                seed: GOLDEN_SEED,
+                                tab: None,
+                                nav_dock: false,
+                                long_names: false,
+                                header_variant: leak_id(variant.to_string()),
+                                dropdown_component: None,
+                                picker_component: None,
+                                component_family: None,
+                                component_form: None,
+                                settings_route: None,
                             });
                         }
                     }
@@ -1015,6 +1055,7 @@ fn leak_id(id: String) -> &'static str {
 
 use sleepy_app::glass_host::pipeline::GlassHostState;
 use sleepy_app::host::wiring::{decide_shell_frame, ShellFrameDecision};
+use sleepy_app::render::conflict_paint::ConflictPaintConfig;
 use sleepy_app::render::nav::{show_bottom_nav, show_rail, NavStyle};
 use sleepy_app::render::pages::{
     render_schedule_topbar, show_manage_tab_styled, show_schedule_page_dated, show_today_page,
@@ -1025,6 +1066,7 @@ use sleepy_app::render::widgets_paint::{
     show_today_widget, show_two_day_widget, show_week_grid_compact_widget, show_week_list_widget,
     show_week_view_widget, week_grid_max_node,
 };
+use sleepy_app::screens::schedule::ScheduleOverrideSession;
 use sleepy_app::screens::today::model::{build_today_view_model, TodayInput};
 use sleepy_app::shell::layout::{
     split_geometry, CARD_CORNER_RADIUS, DOCK_BOTTOM_FLOAT, DOCK_CAPSULE_HEIGHT, GUTTER_WIDTH,
@@ -1276,6 +1318,9 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
             h,
         ),
         GoldenFamily::WeekPage => paint_week_page_frame(ui, &scheme2, dark, w, h),
+        GoldenFamily::ConflictSchedule => {
+            paint_conflict_schedule_frame(ui, &scheme2, dark, w, h, target.header_variant)
+        }
     };
     let mut final_input = make_input();
     let mut warmup_textures_delta = None;
@@ -1302,6 +1347,16 @@ pub fn compose_target_frame(target: &GoldenTarget) -> ComposedFrame {
         warmup_textures_delta = Some(ctx.run_ui(warmup_input, paint).textures_delta);
     } else if target.header_variant == "scroll_bottom" {
         // 提醒页首帧测量实际滚动范围，正式帧读取偏移。两帧共用字体图集。
+        warmup_textures_delta = Some(ctx.run_ui(make_input(), paint).textures_delta);
+    } else if target.family == GoldenFamily::ConflictSchedule
+        && target.header_variant == "picker_three_open"
+    {
+        // 选课弹窗先让 Area 记量出稳定尺寸, 再出正式帧(不能拍到量尺寸帧,
+        // 与上面教务提示条/弹窗同一闸, 多一帧让文字测量/行高收敛)。
+        // 纯内存录制: 字形纹理增量无需应用到任何 GPU 纹理, 首帧显式清空
+        // 防 Drop 哨兵(TexturesDelta 带 Drop 断言, 不可静默丢弃)。
+        let mut warm = ctx.run_ui(make_input(), paint).textures_delta;
+        warm.clear();
         warmup_textures_delta = Some(ctx.run_ui(make_input(), paint).textures_delta);
     }
     let output = ctx.run_ui(final_input, paint);
@@ -2368,6 +2423,118 @@ fn paint_week_page_frame(
     });
 }
 
+/// 第 4 步(G13-conflict) 固定课程数据: 两课/三课冲突, 同日同节次(day=1,
+/// start_node=1, step=1), 课名固定便于肉眼核对叠层/徽标画面。
+fn conflict_scene_course(id: i64, name: &str) -> Course {
+    Course {
+        id,
+        day: 1,
+        start_node: 1,
+        step: 1,
+        start_week: 1,
+        end_week: 20,
+        course_name: name.to_string(),
+        ..Course::default()
+    }
+}
+
+/// scenes.json 冲突叠层场景 id → (样式, 课程集)。
+fn conflict_scene_courses(variant: &str) -> (&'static str, Vec<Course>) {
+    let two = vec![
+        conflict_scene_course(9001, "高等数学"),
+        conflict_scene_course(9002, "大学英语"),
+    ];
+    let three = vec![
+        conflict_scene_course(9001, "高等数学"),
+        conflict_scene_course(9002, "大学英语"),
+        conflict_scene_course(9003, "程序设计"),
+    ];
+    match variant {
+        "stack_two" => ("stack", two),
+        "rail_two" => ("rail", two),
+        "fold_two" => ("fold", two),
+        "stack_three_badge" => ("stack", three),
+        "picker_three_open" => ("stack", three),
+        other => panic!("scenes.json 未知冲突叠层场景: {other}"),
+    }
+}
+
+/// 第 4 步(G13-conflict): 冲突叠层课表网格场景——单页课表网格(非完整壳),
+/// 复用 show_schedule_page_dated 真实绘制入口(第 1-3 步同一函数), 固定
+/// 课程数据按 scenes.json variants 分流; picker_three_open 额外在网格之
+/// 上叠一帧选课弹窗(数据取该簇唯一 Badge 命中, 不走手势模拟)。
+fn paint_conflict_schedule_frame(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    dark: bool,
+    w: f32,
+    h: f32,
+    variant: &'static str,
+) {
+    ui.painter()
+        .rect_filled(ui.max_rect(), 0.0, scheme.background);
+    let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+        ui.set_clip_rect(area);
+        let table = golden_table();
+        let (style, courses) = conflict_scene_courses(variant);
+        let visible_days: Vec<i32> = vec![1];
+        let date_ctx = ScheduleDateContext {
+            start_date: table.start_date.clone(),
+            current_week: 15,
+            today: golden_date(),
+        };
+        let cfg = ConflictPaintConfig {
+            style: style.to_string(),
+            stack_inset: sleepy_core::prefs::keys::CONFLICT_TOP_INSET_DEFAULT,
+            rail_inset: sleepy_core::prefs::keys::CONFLICT_TOP_INSET_DEFAULT,
+            fold_size: sleepy_core::prefs::keys::CONFLICT_FOLD_SIZE_DEFAULT,
+            session: ScheduleOverrideSession::default(),
+            default_top: std::collections::HashMap::new(),
+        };
+        let snapshot = show_schedule_page_dated(
+            ui,
+            scheme,
+            &courses,
+            Some(table.time_json.as_str()),
+            &visible_days,
+            &SchedulePageEnv::default(),
+            &ScheduleCardStyle::default(),
+            &[],
+            dark,
+            Some(&date_ctx),
+            Some(&cfg),
+            |_course| 0xFF6750A4,
+        );
+        if variant != "picker_three_open" {
+            return;
+        }
+        let Some(snapshot) = snapshot else {
+            return;
+        };
+        let Some(badge) = snapshot.conflict_hits.iter().find(|h| {
+            matches!(
+                h.kind,
+                sleepy_app::render::conflict_paint::ConflictHitKind::Badge
+            )
+        }) else {
+            return;
+        };
+        let Some(data) = &badge.badge else {
+            return;
+        };
+        let _ = sleepy_app::render::conflict_picker::show_conflict_course_picker(
+            ui.ctx(),
+            scheme,
+            &data.courses,
+            &data.layer_rep_of,
+            data.top_rep_id,
+            true,
+            "zh",
+        );
+    });
+}
+
 /// 主页 tab → 页面绘制单点 (双栏右半与单栏内容区共用)。
 #[allow(clippy::too_many_arguments)]
 fn paint_tab_pane(
@@ -2524,6 +2691,17 @@ fn paint_schedule_pane(
             current_week: week,
             today: golden_date(),
         };
+        // 固定默认配置(不走偏好/会话, 基线截图目标恒定): rail 样式 + core 出厂
+        // 收窄量(sleepy_core::prefs::keys::CONFLICT_TOP_INSET_DEFAULT), 会话态与
+        // 默认置顶表均空。
+        let conflict_cfg = ConflictPaintConfig {
+            style: "rail".to_string(),
+            stack_inset: sleepy_core::prefs::keys::CONFLICT_TOP_INSET_DEFAULT,
+            rail_inset: sleepy_core::prefs::keys::CONFLICT_TOP_INSET_DEFAULT,
+            fold_size: sleepy_core::prefs::keys::CONFLICT_FOLD_SIZE_DEFAULT,
+            session: ScheduleOverrideSession::default(),
+            default_top: std::collections::HashMap::new(),
+        };
         show_schedule_page_dated(
             ui,
             scheme,
@@ -2535,6 +2713,7 @@ fn paint_schedule_pane(
             &[],
             dark,
             Some(&date_ctx),
+            Some(&conflict_cfg),
             |c| colors.get(&c.id).copied().unwrap_or(neutral),
         );
     });
