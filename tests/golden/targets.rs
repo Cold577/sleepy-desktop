@@ -732,6 +732,7 @@ pub fn golden_targets() -> Vec<GoldenTarget> {
                                 component_family: None,
                                 component_form: None,
                                 settings_route: None,
+                                period_route: None,
                             });
                         }
                     }
