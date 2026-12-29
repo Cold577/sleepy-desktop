@@ -36,6 +36,11 @@ pub struct SchoolSelectState {
     /// 上一帧各分组标题相对列表内容顶部的偏移, 按分组出现顺序排列
     /// (`letterToIndex` 对位, 但桌面记的是像素偏移而非虚拟列表下标)。
     pub section_offsets: Vec<(String, f32)>,
+    /// school-select-look-custom-url 批新增: 点了自定义教务链接入口行后
+    /// 置 true, 渲染层画完搜索框那一帧若看到为 true 就让搜索框拿到输入
+    /// 焦点并置回 false(对位安卓 `onClick = { focusRequester.requestFocus() }`,
+    /// 这里跨帧一次性消费, 不重复抢焦点)。
+    pub focus_search: bool,
 }
 
 impl SchoolSelectState {

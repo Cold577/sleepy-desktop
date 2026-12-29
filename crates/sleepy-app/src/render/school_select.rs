@@ -19,7 +19,7 @@ use sleepy_jw::catalog::{
 };
 
 use crate::render::filled_text_field::{filled_text_field, FilledTextFieldOptions};
-use crate::render::icons::{paint_icon, SCHOOL_OUTLINED, SCHOOL_ROUNDED};
+use crate::render::icons::{paint_icon, LINK_OUTLINED, SCHOOL_OUTLINED, SCHOOL_ROUNDED};
 use crate::render::settings::show_settings_list_row;
 use crate::render::strings::resolve_string;
 use crate::render::theme::with_alpha;
@@ -424,6 +424,129 @@ fn show_glasmio_recent_card(
     action
 }
 
+/// `CustomUrlEntryRow` 直译(:908 起) + 列表位置(:477-491): 最近学校卡后、
+/// 首个字母分组前恒显示(有无搜索词都显示, 整个列表的空态在调用方更早
+/// 短路返回, 不会走到这里, 空态逻辑本批不改)。按经典/玻璃分派, 点击只
+/// 把焦点交给搜索框, 不产生 `SchoolSelectAction`(对位安卓
+/// `onClick = { focusRequester.requestFocus() }`, 不跳转)。
+fn show_custom_url_entry_row(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    style: SettingsStyle,
+) -> bool {
+    if style.is_glasmio() {
+        // 玻璃外观(:908 起玻璃分支): 单行分组列表容器, 行首 24dp
+        // `LINK_OUTLINED` primary, 标题/副标题走 `show_settings_list_row`
+        // (与 `show_glasmio_school_row` 复用同一前导尺寸覆盖参数), 不画
+        // 上分隔线, 行下也没有发丝线——`show_settings_list_row` 本身不画
+        // 底部分隔线, 这里只需把 `show_top_separator` 固定传 false。
+        show_settings_list_row(
+            ui,
+            scheme,
+            style,
+            &resolve_string("custom_url_entry"),
+            Some(&resolve_string("custom_url_entry_hint")),
+            None,
+            true,
+            false,
+            false,
+            Some(&LINK_OUTLINED),
+            Some(24.0),
+        )
+    } else {
+        show_classic_custom_url_entry_row(ui, scheme)
+    }
+}
+
+/// 自定义教务链接入口行经典外观: 整行可点, 内边距上下 14 左右 4、垂直
+/// 居中; 36 见方圆角 `ShapeToken::Small` primary 底, 中间 `LINK_OUTLINED`
+/// 20 on_primary; 间距 12; 标题 `custom_url_entry` BodyLarge Medium 字重
+/// primary; 副标题 `custom_url_entry_hint` BodySmall on_surface_variant
+/// 单行截断。行下一条发丝线(outline_variant 乘 alpha::HAIRLINE), 与
+/// `show_classic_school_row` 同款手法: 先量文字定行高, 再放入横排。
+fn show_classic_custom_url_entry_row(ui: &mut egui::Ui, scheme: &WakeUpColorScheme) -> bool {
+    const ROW_PAD_V: f32 = 14.0;
+    const ROW_PAD_H: f32 = 4.0;
+    const ICON_BOX: f32 = 36.0;
+    const ICON_SIZE: f32 = 20.0;
+    const ICON_GAP: f32 = 12.0;
+
+    let total_width = ui.available_width();
+    let text_width = (total_width - ROW_PAD_H * 2.0 - ICON_BOX - ICON_GAP).max(1.0);
+
+    let title_galley = {
+        let mut format = text_format(TypeToken::BodyLarge);
+        format.font_id.family = medium_family();
+        format.color = scheme.primary;
+        ui.painter().layout_no_wrap(
+            resolve_string("custom_url_entry"),
+            format.font_id,
+            format.color,
+        )
+    };
+    let subtitle_galley = {
+        let mut format = text_format(TypeToken::BodySmall);
+        format.color = scheme.on_surface_variant;
+        let mut job =
+            egui::text::LayoutJob::single_section(resolve_string("custom_url_entry_hint"), format);
+        job.wrap = egui::text::TextWrapping::from_wrap_mode_and_width(
+            egui::TextWrapMode::Truncate,
+            text_width,
+        );
+        ui.painter().layout_job(job)
+    };
+    let text_height = title_galley.size().y + subtitle_galley.size().y;
+    let row_height = text_height.max(ICON_BOX);
+
+    let row_response = egui::Frame::new()
+        .inner_margin(Margin::symmetric(ROW_PAD_H as i8, ROW_PAD_V as i8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(row_height);
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (box_rect, _) = ui.allocate_exact_size(Vec2::splat(ICON_BOX), Sense::hover());
+                ui.painter().rect_filled(
+                    box_rect,
+                    corner_radius(ShapeToken::Small),
+                    scheme.primary,
+                );
+                paint_icon(
+                    ui.painter(),
+                    &LINK_OUTLINED,
+                    Rect::from_center_size(box_rect.center(), Vec2::splat(ICON_SIZE)),
+                    scheme.on_primary,
+                );
+                ui.add_space(ICON_GAP);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(text_width, text_height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(text_width);
+                        ui.add(egui::Label::new(title_galley.clone()));
+                        ui.add(egui::Label::new(subtitle_galley.clone()));
+                    },
+                );
+            });
+        })
+        .response;
+
+    let interact = ui.interact(
+        row_response.rect,
+        ui.scope_id().with("classic_custom_url_entry_row"),
+        Sense::click(),
+    );
+
+    let (divider_rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(
+        divider_rect,
+        0.0,
+        with_alpha(scheme.outline_variant, alpha::HAIRLINE),
+    );
+
+    interact.clicked()
+}
+
 /// `SectionHeader` 直译(:1010-1028): 外边距上下 8、左右 4; 字母用
 /// titleSmall 加粗(`bold_family`)、primary, 背后 `primaryContainer`
 /// 乘发丝透明度(`alpha::HAIRLINE`)的小底块, 圆角 extraSmall, 内边距左右
@@ -560,10 +683,14 @@ pub fn show_school_select(
     // 搜索框(:374-391 非 Glasmio 分支): 占位 search_school_url、
     // supportingText school_pinyin_hint, 左右 16、上下 8; 原来单独画的那行
     // 提示文字已删除, 并入 `filled_text_field` 的 supporting_text。
+    // `consume_focus_request`: 本帧开始时取走上一帧自定义教务链接入口行
+    // 点击写入的待聚焦请求, 画完输入框后若为真则让它拿到输入焦点, 一次性
+    // 消费(对位安卓 `focusRequester.requestFocus()`, 不重复抢焦点)。
+    let consume_focus_request = state.focus_search;
     egui::Frame::new()
         .inner_margin(Margin::symmetric(16, 8))
         .show(ui, |ui| {
-            filled_text_field(
+            let field_response = filled_text_field(
                 ui,
                 scheme,
                 &mut state.query,
@@ -574,7 +701,13 @@ pub fn show_school_select(
                     ..Default::default()
                 },
             );
+            if consume_focus_request {
+                field_response.text.request_focus();
+            }
         });
+    if consume_focus_request {
+        state.focus_search = false;
+    }
 
     let filtered = filtered_schools(&state.query, schools);
     let supported_count = schools
@@ -695,6 +828,15 @@ pub fn show_school_select(
                                 action = recent_action;
                             }
                         }
+                    }
+
+                    // 自定义教务链接入口行(school-select-look-custom-url 批):
+                    // 最近学校卡后、首个字母分组前恒显示, 有无搜索词都显示
+                    // (:477-491)。点击只把焦点交给搜索框, 不产生
+                    // `SchoolSelectAction`, 因此不写 `action`。
+                    if show_custom_url_entry_row(ui, scheme, style) {
+                        state.focus_search = true;
+                        ui.ctx().request_repaint();
                     }
 
                     for section in &sections {
@@ -1263,6 +1405,93 @@ mod tests {
         assert!(
             find_rect_with_fill(&output.shapes, s.surface_container),
             "经典最近学校卡应能找到 surface_container 底色矩形"
+        );
+    }
+
+    #[test]
+    fn custom_url_entry_row_visible_with_and_without_search_query() {
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let schools = five_section_schools();
+        let ctx = egui::Context::default();
+        let mut state = SchoolSelectState::new();
+        let title = resolve_string("custom_url_entry");
+
+        // 点击前先空画两帧, 让滚动区/字体布局状态稳定。
+        for _ in 0..2 {
+            run_frame(&ctx, 480.0, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+        let output = run_frame_capture(&ctx, 480.0, 600.0, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+        });
+        assert!(
+            find_text_pos(&output.shapes, &title).is_some(),
+            "无搜索词时应能找到自定义教务链接入口标题"
+        );
+
+        state.query = "A1".to_string();
+        for _ in 0..2 {
+            run_frame(&ctx, 480.0, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+        let output = run_frame_capture(&ctx, 480.0, 600.0, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+        });
+        assert!(
+            find_text_pos(&output.shapes, &title).is_some(),
+            "有搜索词时自定义教务链接入口标题也应仍能找到"
+        );
+    }
+
+    #[test]
+    fn clicking_custom_url_entry_focuses_search_box_and_returns_no_action() {
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let schools = five_section_schools();
+        let ctx = egui::Context::default();
+        let mut state = SchoolSelectState::new();
+
+        // 点击前先空画两帧。
+        for _ in 0..2 {
+            run_frame(&ctx, 480.0, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+        let title = resolve_string("custom_url_entry");
+        let output = run_frame_capture(&ctx, 480.0, 600.0, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+        });
+        let title_pos =
+            find_text_pos(&output.shapes, &title).expect("应能找到入口标题, 定位点击坐标");
+        let click = egui::pos2(title_pos.x + 2.0, title_pos.y + 2.0);
+
+        let action = run_frame_action(&ctx, 480.0, 600.0, vec![press_at(click)], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[])
+        });
+        assert!(action.is_none(), "点击自定义教务链接入口不应产生选中动作");
+
+        // 再画两帧(第一帧消费 focus_search 请求焦点, 第二帧确认聚焦已
+        // 生效), 然后发 Event::Text, 应写进 state.query。
+        for _ in 0..2 {
+            run_frame(&ctx, 480.0, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+        run_frame(
+            &ctx,
+            480.0,
+            600.0,
+            vec![egui::Event::Text("z".to_string())],
+            |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            },
+        );
+        assert_eq!(
+            state.query, "z",
+            "点击入口后搜索框应获得焦点, 发 Event::Text 应能写进 query"
         );
     }
 }
