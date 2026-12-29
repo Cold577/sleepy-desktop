@@ -33,9 +33,8 @@ use sleepy_core::prefs::store::UiStyle as CoreUiStyle;
 use sleepy_glass::control::{Component, GlassControl, GlassMaterialRole};
 use sleepy_glass::pipeline::decide::PipelineTier;
 
-use crate::glass_host::component::{component_pane, resolve_component, Backdrop};
+use crate::glass_host::component::{resolve_component, Backdrop};
 use crate::glass_host::dock_frame::scene_capture_shapes;
-use crate::glass_host::pipeline::tint_only_pane_shape;
 use crate::glass_host::seat_frame::SeatFrameExecutor;
 use crate::theme::mode::ThemeResolution;
 
@@ -376,18 +375,6 @@ fn glass_shell(
                 // 第一帧(尺寸测量帧, 外框宽/高为 0 或不是有限值)不加回调。
                 if rect_ok {
                     match glass_tier {
-                        Some(PipelineTier::TintOnly) => {
-                            let pane = component_pane(
-                                material,
-                                [outer_rect.width(), outer_rect.height()],
-                                [GLASS_CORNER_RADIUS_DP; 4],
-                                false,
-                                density,
-                                PipelineTier::TintOnly,
-                            );
-                            let shape = tint_only_pane_shape(outer_rect, &pane.fallback, density);
-                            ui.painter().set(material_idx, shape);
-                        }
                         Some(tier @ (PipelineTier::Full | PipelineTier::BlurVibrancy)) => {
                             let capture_layers =
                                 glass_backdrop_layers(ui.ctx(), scrim_layer, panel_layer);
@@ -413,7 +400,7 @@ fn glass_shell(
                                 );
                             }
                         }
-                        None => {}
+                        Some(PipelineTier::TintOnly) | None => {}
                     }
                 }
             }
@@ -1240,9 +1227,10 @@ mod tests {
         out.textures_delta.clear();
     }
 
-    /// `TintOnly` 档: 没有 `Callback`, 面板底色不是 `surface_container_high`。
+    /// `TintOnly` 档: resolve_component 对该档一律返回 None(降级为经典形态),
+    /// 没有 `Callback`, 面板回到 `surface_container_high` 不透明底。
     #[test]
-    fn glass_tint_only_tier_has_no_callback_and_non_default_fill() {
+    fn glass_tint_only_tier_falls_back_to_opaque_panel() {
         let ctx = app_ctx();
         let _ = run_dialog_with_tier(
             &ctx,
@@ -1283,13 +1271,13 @@ mod tests {
             .collect();
         assert!(
             !panel_rect_fills.is_empty(),
-            "TintOnly 档应画出与面板外框同尺寸的矩形(tint_only_pane_shape)"
+            "降级为经典形态后仍应画出与面板外框同尺寸的填充矩形"
         );
         assert!(
             panel_rect_fills
                 .iter()
-                .all(|fill| *fill != scheme.surface_container_high),
-            "TintOnly 档面板底色不应仍是 surface_container_high 不透明底"
+                .any(|fill| *fill == scheme.surface_container_high),
+            "TintOnly 档降级为经典形态, 面板底色应回到 surface_container_high 不透明底"
         );
     }
 }
