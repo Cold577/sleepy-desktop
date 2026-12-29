@@ -5,6 +5,7 @@
 //! 纯 CPU 无头 egui Context, 点击前先空画两帧, 让布局与字体图集稳定。
 
 use egui::{Context, Event, Modifiers, PointerButton, RawInput, Shape};
+use sleepy_app::render::settings::mine_separator_color;
 use sleepy_app::screens::mine::settings::layout::SettingsStyle;
 use sleepy_app::screens::widgets::edit::{build_edit_sections, EditSection, EditState};
 use sleepy_app::screens::widgets::ui::{show_edit_page, EditPaintAction};
@@ -33,6 +34,156 @@ fn base_input() -> RawInput {
 
 fn style() -> SettingsStyle {
     SettingsStyle::resolve(false, false)
+}
+
+fn glass_style() -> SettingsStyle {
+    SettingsStyle::resolve(true, true)
+}
+
+fn paint_with_style(
+    c: &Context,
+    input: RawInput,
+    scheme: &WakeUpColorScheme,
+    state: &EditState,
+    sections: &[EditSection],
+    style: SettingsStyle,
+) -> (egui::FullOutput, Option<EditPaintAction>) {
+    let mut action = None;
+    let mut out = c.run_ui(input, |ui| {
+        action = show_edit_page(ui, scheme, style, state, sections, None);
+    });
+    out.textures_delta.clear();
+    (out, action)
+}
+
+/// display_mode_option_row 的分隔线矩形: mine_separator_color 填充、高度 1dp
+/// 的矩形(经典/玻璃用同一颜色函数, 按 style 区分取值, 这里只按形状+填充色筛选,
+/// 不关心具体是哪个 style 的颜色, 调用方按自己传入的 style 取正确颜色比较)。
+fn divider_rects(output: &egui::FullOutput, color: egui::Color32) -> Vec<egui::Rect> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            Shape::Rect(r) if r.fill == color && (r.rect.height() - 1.0).abs() < 0.01 => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// 经典主题三个选项行(Alias 分区「原名」「别名」两行, Compact 分区两行)上方
+/// 都不应画分隔线图元(DisplayModeOption 经典分支完全不读 showTopSeparator)。
+#[test]
+fn classic_option_rows_have_no_top_divider() {
+    let c = ctx();
+    let scheme = light_scheme();
+    let state = edit_state();
+    let sections = build_edit_sections(state.receiver_simple_name.as_deref());
+
+    for _ in 0..2 {
+        let _ = paint(&c, base_input(), &scheme, &state, &sections);
+    }
+    let (probe, _) = paint(&c, base_input(), &scheme, &state, &sections);
+    let classic_separator = mine_separator_color(&scheme, style(), false);
+    assert!(
+        divider_rects(&probe, classic_separator).is_empty(),
+        "经典主题的选项行不应画出分隔线矩形"
+    );
+}
+
+/// 玻璃主题下, 第二行起(index>0)应画出分隔线; 第一行(index==0)不画。
+#[test]
+fn glass_option_rows_show_divider_from_second_row() {
+    let c = ctx();
+    let scheme = light_scheme();
+    let state = edit_state();
+    let sections = build_edit_sections(state.receiver_simple_name.as_deref());
+
+    for _ in 0..2 {
+        let _ = paint_with_style(&c, base_input(), &scheme, &state, &sections, glass_style());
+    }
+    let (probe, _) = paint_with_style(&c, base_input(), &scheme, &state, &sections, glass_style());
+    let glass_separator = mine_separator_color(&scheme, glass_style(), false);
+    assert!(
+        !divider_rects(&probe, glass_separator).is_empty(),
+        "玻璃主题的选项行(Alias/Compact 均有 2 行)从第二行起应画出分隔线"
+    );
+}
+
+/// Alias 分区「原名」「别名」两个选项行首尾相接, 不留 item_spacing 缝隙
+/// (误差不超过 0.5)。
+#[test]
+fn adjacent_option_rows_abut_without_gap() {
+    let c = ctx();
+    let scheme = light_scheme();
+    let state = edit_state();
+    let sections = build_edit_sections(state.receiver_simple_name.as_deref());
+
+    for _ in 0..2 {
+        let _ = paint(&c, base_input(), &scheme, &state, &sections);
+    }
+    let (probe, _) = paint(&c, base_input(), &scheme, &state, &sections);
+    let first_center = text_center(&probe, "原名");
+    let second_center = text_center(&probe, "别名");
+    // 两行行高相同(均无副标题), 中心间距即为行高; 用行高一半还原行底/行顶,
+    // 再断言行底==行顶(首尾相接)。两行都是 52 的最小行高(无换行文本)。
+    const ROW_H: f32 = 52.0;
+    let first_bottom = first_center.y + ROW_H / 2.0;
+    let second_top = second_center.y - ROW_H / 2.0;
+    assert!(
+        (first_bottom - second_top).abs() < 0.5,
+        "相邻选项行应首尾相接, 实际缝隙 {}",
+        (first_bottom - second_top).abs()
+    );
+}
+
+/// 重置行最小高不小于 52, 且左侧 16 内边距区域(最左 4 像素处)也能触发重置。
+#[test]
+fn reset_row_min_height_and_left_padding_clickable() {
+    let c = ctx();
+    let scheme = light_scheme();
+    let state = edit_state();
+    let sections = vec![EditSection::Appearance];
+
+    for _ in 0..2 {
+        let _ = paint(&c, base_input(), &scheme, &state, &sections);
+    }
+    let (probe, _) = paint(&c, base_input(), &scheme, &state, &sections);
+    let reset_text = sleepy_app::render::strings::resolve_string("widget_reset_appearance");
+    let reset_center = text_center(&probe, &reset_text);
+
+    let left_edge = egui::pos2(4.0, reset_center.y);
+    let press = RawInput {
+        events: vec![
+            Event::PointerMoved(left_edge),
+            Event::PointerButton {
+                pos: left_edge,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+        ],
+        ..base_input()
+    };
+    let _ = paint(&c, press, &scheme, &state, &sections);
+    let release = RawInput {
+        events: vec![Event::PointerButton {
+            pos: left_edge,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }],
+        ..base_input()
+    };
+    let (_, action) = paint(&c, release, &scheme, &state, &sections);
+    assert_eq!(
+        action,
+        Some(EditPaintAction::SetAppearance(
+            sleepy_app::screens::widgets::edit::reset_appearance()
+        )),
+        "点重置行最左侧 4 像素处(左右 16 内边距之内)也应触发重置"
+    );
 }
 
 /// 同时挂 Schedule/Alias/Compact 三个分区(Compact 要求 receiver 命中

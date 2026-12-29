@@ -17,7 +17,10 @@
 //! - 行为设置行: 标题 + 右侧开关(置顶/穿透/锁定位, desktop 新增标记不额外绘制)。
 
 use crate::render::icons;
-use crate::render::settings::{reminder_sub_divider, settings_section_title, settings_toggle_row};
+use crate::render::settings::{
+    mine_separator_color, reminder_sub_divider, settings_section_title, settings_toggle_row,
+    DIVIDER_INSET_DP,
+};
 use crate::screens::mine::settings::layout::{group_corner_dp, SettingsStyle};
 use crate::screens::widgets::create::{CreateRequest, PinOutcome};
 use crate::screens::widgets::edit::{
@@ -158,7 +161,13 @@ fn radio_row(
 /// 不照搬)。整行一个命中矩形, 没有圆形单选: 选中时标题 primary 色、行尾画
 /// CHECK_OUTLINED(经典 20dp/玻璃 17dp, primary), 未选中标题 on_surface 且不画
 /// 对勾。标题可换行, 行高随内容增高但不压到对勾(对勾按行高居中)。
-/// show_top_separator 为真时先画一条 reminder_sub_divider(玻璃下该函数自己早退)。
+/// show_top_separator: 安卓经典的 DisplayModeOption(SettingsCards.kt:318-368)完全
+/// 不读 showTopSeparator, 只有玻璃分支转调 SettingsPreferenceEntry 时才画(该函数
+/// 玻璃分支 SettingsLayout.kt:492 走 glasmioGroupedListSeparator(colors.separator,
+/// visible = showTopSeparator); 库内部缩进/粗细不可读, 按本仓库同类设置行分隔线的
+/// 既有取值(DIVIDER_INSET_DP/mine_separator_color, show_settings_list_row 同款)取
+/// 左右缩进 16、粗细 1、颜色 colors.separator 对应的 mine_separator_color)。经典
+/// 分支不画, 不复用 reminder_sub_divider(它对经典/玻璃的取舍与这里相反)。
 fn display_mode_option_row(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,
@@ -170,11 +179,19 @@ fn display_mode_option_row(
     const MIN_HEIGHT_DP: f32 = 52.0;
     const H_PAD_DP: f32 = 16.0;
     const V_PAD_DP: f32 = 8.0;
-    const CHECK_GAP_DP: f32 = 8.0;
+    // 文字与对勾间距: 经典 SettingsLayout.kt:409 controlGap=12、玻璃分支
+    // SettingsLayout.kt:513 Spacer(Modifier.width(12.dp)), 两边都是 12。
+    const CHECK_GAP_DP: f32 = 12.0;
     let check_size = if style.is_glasmio() { 17.0 } else { 20.0 };
 
-    if show_top_separator {
-        reminder_sub_divider(ui, scheme, style);
+    if style.is_glasmio() && show_top_separator {
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().rect_filled(
+            rect.shrink2(egui::vec2(DIVIDER_INSET_DP, 0.0)),
+            0.0,
+            mine_separator_color(scheme, style, ui.ctx().global_style().visuals.dark_mode),
+        );
     }
 
     let text = crate::render::strings::resolve_string(label);
@@ -1319,34 +1336,50 @@ fn edit_sections(
                                 }
                             });
                     }
-                    // 重置行(:378-387): 整行可点, 标题 primary 色, 无右箭头, 左右 16。
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin::symmetric(16, 0))
-                        .show(ui, |ui| {
-                            let reset_desired = egui::vec2(ui.available_width(), 48.0);
-                            let (reset_rect, reset_resp) =
-                                ui.allocate_exact_size(reset_desired, egui::Sense::click());
-                            if ui.is_rect_visible(reset_rect) {
-                                ui.painter().text(
-                                    egui::pos2(reset_rect.left(), reset_rect.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    crate::render::strings::resolve_string(
-                                        "widget_reset_appearance",
-                                    ),
-                                    text_format(TypeToken::BodyMedium).font_id,
-                                    scheme.primary,
-                                );
-                            }
-                            if reset_resp.clicked() {
-                                action = Some(EditPaintAction::SetAppearance(reset_appearance()));
-                            }
-                        });
+                    // 重置行上方分隔线(SettingsListRow 同款左右缩进 16, 只有经典画;
+                    // 这里之前没有画过, 不是重复); 玻璃不画。
+                    if !style.is_glasmio() {
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 1.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(
+                            rect.shrink2(egui::vec2(DIVIDER_INSET_DP, 0.0)),
+                            0.0,
+                            mine_separator_color(
+                                scheme,
+                                style,
+                                ui.ctx().global_style().visuals.dark_mode,
+                            ),
+                        );
+                    }
+                    // 重置行(:378-387): 最小高 48→52, 整行(含左右 16 内边距)都可点,
+                    // 标题 primary 色, 无右箭头。不再用 Frame 的 inner_margin 收窄点击
+                    // 区域, 改为在满宽矩形里手动留出文字左缩进。
+                    const RESET_ROW_MIN_HEIGHT_DP: f32 = 52.0;
+                    let reset_desired = egui::vec2(ui.available_width(), RESET_ROW_MIN_HEIGHT_DP);
+                    let (reset_rect, reset_resp) =
+                        ui.allocate_exact_size(reset_desired, egui::Sense::click());
+                    if ui.is_rect_visible(reset_rect) {
+                        ui.painter().text(
+                            egui::pos2(reset_rect.left() + 16.0, reset_rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            crate::render::strings::resolve_string("widget_reset_appearance"),
+                            text_format(TypeToken::BodyMedium).font_id,
+                            scheme.primary,
+                        );
+                    }
+                    if reset_resp.clicked() {
+                        action = Some(EditPaintAction::SetAppearance(reset_appearance()));
+                    }
                 });
             }
             EditSection::Schedule => {
                 settings_section_title(ui, scheme, style, "widget_edit_schedule");
                 ui.add_space(8.0);
                 card_frame(scheme, style).inner_margin(0.0).show(ui, |ui| {
+                    // 相邻选项行首尾相接, 不留 egui 默认的 item_spacing 缝隙。
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     for (index, option) in build_schedule_options(state).into_iter().enumerate() {
                         if display_mode_option_row(
                             ui,
@@ -1365,6 +1398,7 @@ fn edit_sections(
                 settings_section_title(ui, scheme, style, "widget_edit_alias");
                 ui.add_space(8.0);
                 card_frame(scheme, style).inner_margin(0.0).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     for (index, option) in
                         build_alias_options(state.use_alias).into_iter().enumerate()
                     {
@@ -1385,6 +1419,7 @@ fn edit_sections(
                 settings_section_title(ui, scheme, style, "widget_edit_compact_window");
                 ui.add_space(8.0);
                 card_frame(scheme, style).inner_margin(0.0).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     for (index, option) in build_compact_options(state.compact_today_first)
                         .into_iter()
                         .enumerate()
