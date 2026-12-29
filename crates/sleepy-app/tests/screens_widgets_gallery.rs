@@ -147,13 +147,16 @@ fn collapsed_title_appends_multi_size_suffix_only_for_multi_size_groups() {
     let gs = groups();
     let weekgrid = gs.iter().find(|g| g.key == "WeekGrid").unwrap();
     assert_eq!(
-        collapsed_display_name(weekgrid, "本周课表（网格）"),
+        collapsed_display_name(weekgrid, "本周课表（网格）", "%1$s（多尺寸）"),
         "本周课表（网格）（多尺寸）"
     );
     // 单尺寸组: 只显示基础名, 无后缀(:377)。
     let mut single = weekgrid.clone();
     single.is_multi_size = false;
-    assert_eq!(collapsed_display_name(&single, "今日课程"), "今日课程");
+    assert_eq!(
+        collapsed_display_name(&single, "今日课程", "%1$s（多尺寸）"),
+        "今日课程"
+    );
 }
 
 #[test]

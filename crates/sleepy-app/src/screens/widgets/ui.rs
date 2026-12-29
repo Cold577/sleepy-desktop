@@ -703,26 +703,43 @@ fn gallery_card(
     enabled && (clicked_by_pointer || keyboard_clicked)
 }
 
-/// 展开组头: 左基名(TitleMedium+SemiBold, 单行省略) + 右展开态箭头(朝上)。
-/// 整行可点, 点击回传真, 由调用方决定收起(基线 WidgetGalleryScreen.kt:431-446
-/// AccordionHeader(expanded=true, onToggle=onCollapse), 文字样式 :437-442)。
-/// 箭头几何复用 GALLERY_CHEVRON_SIZE_DP/GAP(与折叠卡 AccordionChevron 同口径);
-/// 图标换 KEYBOARD_ARROW_UP_ROUNDED(本层 paint_icon 不支持旋转网格, 用「朝上」
-/// 符号表达 classic AccordionChevron 旋转 180° 后的视觉落点, 见
-/// render/expandable_card.rs:172-183 旋转角口径与 :310-320 LiquidGlass 换符号先例)。
-fn expanded_group_header(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, title: &str) -> bool {
+/// 展开组头(AccordionHeader, contentPadding=0): 左基名(TitleMedium+SemiBold,
+/// 单行省略) + 右端一个 GALLERY_HEADER_BUTTON_DP 见方的箭头按钮框, 框内图标
+/// 居中, 行高取「标题高」与 GALLERY_HEADER_BUTTON_DP 的较大值(基线
+/// WidgetGalleryScreen.kt:431-446 AccordionHeader(expanded=true,
+/// onToggle=onCollapse), heightIn(min=48dp)口径同 AccordionControls.kt:190
+/// header_min_height_dp 经典/玻璃均 48; 文字样式 :437-442)。整行可点, 点击
+/// 回传真, 由调用方决定收起。本组头出现时已经是展开终态, 不画任何展开/收起
+/// 过渡动画(没有从 0 态长出来的过程, 不同于 render/settings.rs 里带
+/// animate_bool 的甲块折叠卡)。
+/// 箭头风格按 group_corner_dp(style) 同一 is_glasmio() 判据二选一:
+/// - 经典(!is_glasmio): EXPAND_MORE_OUTLINED, 24dp, 旋转 180° 画成朝上
+///   (与折叠卡 AccordionChevron 同一图标, 旋转口径同
+///   render/settings.rs:1288-1305 "顶点绕中心变换"先例, 这里旋 180° 等价于
+///   每个顶点改成「2*中心-原位置」的点反演, 不用三角函数)。
+/// - 玻璃(is_glasmio): KEYBOARD_ARROW_UP_ROUNDED, 20dp, 不旋转(玻璃态展开/
+///   收起换符号不转圈, 同 render/settings.rs:1266-1276 先例)。
+/// 两种风格箭头颜色都是 on_surface_variant。
+const GALLERY_HEADER_BUTTON_DP: f32 = 48.0;
+const GALLERY_HEADER_TITLE_GAP_DP: f32 = 8.0;
+
+fn expanded_group_header(
+    ui: &mut egui::Ui,
+    scheme: &WakeUpColorScheme,
+    title: &str,
+    style: SettingsStyle,
+) -> bool {
     let resolved_title = crate::render::strings::resolve_string(title);
     let mut format = text_format(TypeToken::TitleMedium);
     format.font_id.family = crate::theme::fonts::bold_family();
     format.color = scheme.on_surface;
     let available = ui.available_width();
-    let chevron_reserve = GALLERY_CHEVRON_SIZE_DP + GALLERY_CHEVRON_GAP_DP;
-    let title_width = (available - chevron_reserve).max(1.0);
+    let title_width = (available - GALLERY_HEADER_BUTTON_DP - GALLERY_HEADER_TITLE_GAP_DP).max(1.0);
     let mut job = egui::text::LayoutJob::single_section(resolved_title, format);
     job.wrap.max_width = title_width;
     job.wrap.max_rows = 1;
     let galley = ui.painter().layout_job(job);
-    let row_height = galley.rect.size().y.max(GALLERY_CHEVRON_SIZE_DP);
+    let row_height = galley.rect.size().y.max(GALLERY_HEADER_BUTTON_DP);
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(available, row_height), egui::Sense::click());
     if ui.is_rect_visible(rect) {
@@ -731,19 +748,43 @@ fn expanded_group_header(ui: &mut egui::Ui, scheme: &WakeUpColorScheme, title: &
             rect.min.y + (row_height - galley.rect.size().y) * 0.5,
         );
         ui.painter().galley(text_pos, galley, scheme.on_surface);
-        let chevron_rect = egui::Rect::from_min_size(
+        let button_rect = egui::Rect::from_min_size(
             egui::pos2(
-                rect.max.x - GALLERY_CHEVRON_SIZE_DP,
-                rect.min.y + (row_height - GALLERY_CHEVRON_SIZE_DP) * 0.5,
+                rect.max.x - GALLERY_HEADER_BUTTON_DP,
+                rect.center().y - GALLERY_HEADER_BUTTON_DP * 0.5,
             ),
-            egui::vec2(GALLERY_CHEVRON_SIZE_DP, GALLERY_CHEVRON_SIZE_DP),
+            egui::vec2(GALLERY_HEADER_BUTTON_DP, GALLERY_HEADER_BUTTON_DP),
         );
-        crate::render::icons::paint_icon(
-            ui.painter(),
-            &crate::render::icons::KEYBOARD_ARROW_UP_ROUNDED,
-            chevron_rect,
-            scheme.on_surface_variant,
-        );
+        if style.is_glasmio() {
+            let icon_dp = 20.0f32;
+            let icon_rect =
+                egui::Rect::from_center_size(button_rect.center(), egui::vec2(icon_dp, icon_dp));
+            crate::render::icons::paint_icon(
+                ui.painter(),
+                &crate::render::icons::KEYBOARD_ARROW_UP_ROUNDED,
+                icon_rect,
+                scheme.on_surface_variant,
+            );
+        } else {
+            let icon_dp = 24.0f32;
+            let icon_rect =
+                egui::Rect::from_center_size(button_rect.center(), egui::vec2(icon_dp, icon_dp));
+            let pixels_per_point = ui.ctx().pixels_per_point();
+            let mut mesh = icons::icon_mesh_scaled(
+                &crate::render::icons::EXPAND_MORE_OUTLINED,
+                icon_rect,
+                scheme.on_surface_variant,
+                pixels_per_point,
+            );
+            // 旋转 180° 等价于「点反演」: 新位置 = 中心 + (中心 - 原位置),
+            // 不用三角函数, 也不借 Pos2 的标量乘法(epaint Pos2 未必实现该
+            // 运算符, Vec2 减法/加法是稳的)。
+            let center = icon_rect.center();
+            for vertex in &mut mesh.vertices {
+                vertex.pos = center + (center - vertex.pos);
+            }
+            ui.painter().add(egui::Shape::mesh(mesh));
+        }
     }
     resp.clicked()
 }
@@ -812,7 +853,11 @@ pub fn show_gallery_interactive(
                                 );
                                 let title =
                                     crate::screens::widgets::gallery::collapsed_display_name(
-                                        group, &full,
+                                        group,
+                                        &full,
+                                        &crate::render::strings::resolve_string(
+                                            "widget_multi_size_suffix",
+                                        ),
                                     );
                                 let card_key = format!("group_{}", group.key);
                                 if gallery_card(
@@ -860,7 +905,7 @@ pub fn show_gallery_interactive(
                                 // AccordionHeader(expanded=true, onToggle=onCollapse): 整行可点,
                                 // 点击回传组 key; 外层 route_seam/widget_gallery.rs 对「再收到
                                 // 同一 key」已有收起语义(:19-22), 这里复用同一回传通道。
-                                if expanded_group_header(ui, scheme, &title) {
+                                if expanded_group_header(ui, scheme, &title, style) {
                                     clicked = Some(group.key.to_string());
                                 }
                                 ui.add_space(GALLERY_GROUP_HEADER_GAP_DP);

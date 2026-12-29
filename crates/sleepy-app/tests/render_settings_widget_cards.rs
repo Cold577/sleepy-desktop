@@ -427,9 +427,21 @@ fn classic_appearance_chevron_is_not_glasmio_sized() {
     let meshes = appearance_chevron_meshes(&shapes, header_rect);
     assert_eq!(meshes.len(), 1, "经典主题标题行也应只有一枚箭头网格");
     let (bounds, color, _) = meshes[0].clone();
+    // EXPAND_MORE_OUTLINED 路径("M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6-1.41-1.41z",
+    // 24x24 viewBox)的实际外框: x∈[6,18] width=12, y∈[8.59,16] height=7.41,
+    // 旋转 180°(绕图标矩形中心点反演)不改变外框尺寸, 只改变位置。按
+    // viewBox 比例折算: 24dp 图标外框宽 = 12*(24/24) = 12; 17dp 图标外框宽
+    // = 12*(17/24) = 8.5。两者中点 = (12+8.5)/2 = 10.25, 用作「是否仍是
+    // 24dp 大图标」的尺寸阈值, 比旧版写死的 17.5(来自另一枚图标
+    // KEYBOARD_ARROW_UP/DOWN_ROUNDED 的 17dp 口径)更贴合 EXPAND_MORE_OUTLINED
+    // 自身的两档尺寸。
     assert!(
-        bounds.width() > 17.5 || color == scheme.on_surface_variant,
-        "经典主题箭头应仍是 24dp 大图标 on_surface_variant 着色, 不应被改成玻璃画法\
-         (实得外框 {bounds:?}, 颜色 {color:?})"
+        bounds.width() > 10.25,
+        "经典主题箭头应仍是 24dp 大图标(外框宽度应大于 24dp/17dp 两档宽度\
+         (12/8.5)的中点 10.25), 不应被改成玻璃态的 17dp 小图标(实得外框 {bounds:?})"
+    );
+    assert_eq!(
+        color, scheme.on_surface_variant,
+        "经典主题箭头颜色应为 on_surface_variant, 不应被改成玻璃画法的颜色"
     );
 }

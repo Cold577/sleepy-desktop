@@ -232,3 +232,100 @@ fn expanded_group_header_and_row_gaps_match_android_baseline() {
         "行与行之间应为 12dp, 实得 {row1_to_row2}"
     );
 }
+
+/// 展开组头箭头按钮框 48dp 见方、右边贴组头右边缘: 不论经典(EXPAND_MORE_OUTLINED
+/// 24dp 旋转 180°)还是玻璃(KEYBOARD_ARROW_UP_ROUNDED 20dp 不旋转), 箭头网格的
+/// 包围盒中心到组头右边缘都应是 GALLERY_HEADER_BUTTON_DP/2=24dp(按钮框居中);
+/// 两种主题画出来的网格顶点应不同(不同图标/不同尺寸)。
+#[test]
+fn expanded_group_header_chevron_button_is_centered_24dp_from_right_edge() {
+    fn probe(style: SettingsStyle) -> (f32, Vec<egui::Pos2>) {
+        let ctx = new_context();
+        let scheme = light_scheme();
+        let groups = build_groups();
+        let target = groups
+            .iter()
+            .find(|g| g.is_multi_size)
+            .expect("需要至少一个多尺寸组")
+            .clone();
+        let key = target.key.clone();
+        let interaction = sleepy_app::screens::widgets::gallery::GalleryInteraction::default();
+
+        let paint = |ui: &mut egui::Ui| {
+            let rows = build_gallery_rows(&groups, Some(key.as_str()));
+            show_gallery(ui, &scheme, &groups, &rows, &interaction, style);
+        };
+        for _ in 0..2 {
+            let mut warm = ctx.run_ui(base_input(), |ui| paint(ui));
+            warm.textures_delta.clear();
+        }
+        let mut out = ctx.run_ui(base_input(), |ui| paint(ui));
+        out.textures_delta.clear();
+
+        let full_title =
+            sleepy_app::render::strings::resolve_string(target.primary_variant.display_name_res);
+        let header_title =
+            sleepy_app::screens::widgets::gallery::expanded_display_name(&target, &full_title);
+        let text_rect = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.job.text == header_title => {
+                    Some(c.shape.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .expect("应能画出展开组头标题文字");
+
+        // 组底板背景矩形(fill = surface_container, 无纹理), 右边缘减去
+        // GALLERY_GROUP_CARD_INSET_DP(16) 就是组头内容区的右边缘。
+        let group_rect = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Rect(r) if r.fill == scheme.surface_container && r.brush.is_none() => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("应能画出组底板背景");
+        let row_right_edge = group_rect.max.x - 16.0;
+
+        let meshes: Vec<Vec<egui::Pos2>> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Mesh(mesh) if !mesh.vertices.is_empty() => {
+                    let bounds = mesh.calc_bounds();
+                    if y_overlaps(&bounds, &text_rect) {
+                        Some(mesh.vertices.iter().map(|v| v.pos).collect())
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(meshes.len(), 1, "组头标题行应只画出一枚箭头网格");
+        let positions = meshes.into_iter().next().unwrap();
+        let bounds = egui::Rect::from_points(&positions);
+        (row_right_edge - bounds.center().x, positions)
+    }
+
+    let classic = SettingsStyle::resolve(false, false);
+    let glass = SettingsStyle::resolve(true, true);
+    let (classic_dist, classic_positions) = probe(classic);
+    let (glass_dist, glass_positions) = probe(glass);
+    assert!(
+        (classic_dist - 24.0).abs() <= 1.0,
+        "经典主题箭头网格中心到组头右边缘应为 24dp, 实得 {classic_dist}"
+    );
+    assert!(
+        (glass_dist - 24.0).abs() <= 1.0,
+        "玻璃主题箭头网格中心到组头右边缘应为 24dp, 实得 {glass_dist}"
+    );
+    assert_ne!(
+        classic_positions, glass_positions,
+        "经典/玻璃两种主题应画出不同的箭头网格(不同图标/不同尺寸)"
+    );
+}

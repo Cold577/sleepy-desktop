@@ -97,11 +97,17 @@ pub fn build_gallery_rows(
     rows
 }
 
-/// 折叠卡标题(:375-379): 基础名 + 多尺寸组追加「（多尺寸）」后缀。
-pub fn collapsed_display_name(group: &WidgetGalleryGroup, full_label: &str) -> String {
+/// 折叠卡标题(:375-379): 基础名 + 多尺寸组按资源格式串 widget_multi_size_suffix
+/// (`%1$s` 占位基名)追加后缀; 单尺寸组只出基名。格式串由调用方传入(本函数
+/// 不碰 render::strings, 保持本文件纯逻辑层, 不消费资源单点)。
+pub fn collapsed_display_name(
+    group: &WidgetGalleryGroup,
+    full_label: &str,
+    suffix_format: &str,
+) -> String {
     let base = extract_base_name(full_label);
     if group.is_multi_size {
-        format!("{base}（多尺寸）")
+        suffix_format.replace("%1$s", &base)
     } else {
         base
     }
