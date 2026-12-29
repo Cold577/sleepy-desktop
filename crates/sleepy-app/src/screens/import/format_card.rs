@@ -1,6 +1,6 @@
 //! screens-5 导入支持格式卡决策模型 (ImportSheet.kt:1178-1183 ImportFormat,
 //! :1097-1175 FormatRow 消费的行序/键)。本层只给枚举与键, 纯决策, 禁 GUI。
-//! 行序按 2026-12-29 用户定令(页面展示序, 对位 :962-994 SupportedFormatsGrouped
+//! 行序按页面展示序(对位 :962-994 SupportedFormatsGrouped
 //! 的 rows 列表字面量序, 安卓源码里的 private enum class 声明序与此不同,
 //! 展示序才是真源)。
 
@@ -16,7 +16,7 @@ pub enum ImportFormat {
 }
 
 impl ImportFormat {
-    /// 展示序(用户定令固定序): PLAIN、WAKEUP_SHARE、WAKEUP_JSON、ICS、CSV、HTML。
+    /// 展示序(固定序, 对位 :962-994): PLAIN、WAKEUP_SHARE、WAKEUP_JSON、ICS、CSV、HTML。
     pub const ALL: [ImportFormat; 6] = [
         ImportFormat::Plain,
         ImportFormat::WakeupShare,

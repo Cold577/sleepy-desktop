@@ -954,8 +954,8 @@ fn import_entry_paste_button_disabled_container_differs_from_enabled() {
     );
 }
 
-// u13-draft 支持格式卡: 六行顺序与文案(用户定令 PLAIN/WAKEUP_SHARE/
-// WAKEUP_JSON/ICS/CSV/HTML, 对位 :962-994 展示序, 非 :1181-1183 枚举声明序)。
+// u13-draft 支持格式卡: 六行顺序与文案(PLAIN/WAKEUP_SHARE/WAKEUP_JSON/
+// ICS/CSV/HTML, 对位 :962-994 展示序, 非 :1181-1183 枚举声明序)。
 #[test]
 fn format_card_rows_follow_decreed_order_and_text() {
     use sleepy_app::screens::import::entry::{EntryContext, ImportEntryState};
@@ -1414,4 +1414,169 @@ fn format_help_dialog_close_button_returns_close() {
         Some(FormatHelpDialogAction::Close),
         "「知道了」应关闭弹窗"
     );
+}
+
+// u13-draft 续: 格式详情弹窗改走 egui::Modal, 背景遮罩应挡住背后点击;
+// 逐条要求超宽时应换行而不撑宽弹窗。弹窗有淡入, 断言前先多画几帧
+// (每帧 textures_delta.clear(), 并清零 animation_time 保证淡入立即到位)。
+fn modal_probe(width: f32, height: f32, mut paint: impl FnMut(&mut egui::Ui)) -> Vec<Shape> {
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let input = |t: f64| RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(width, height),
+        )),
+        time: Some(t),
+        ..Default::default()
+    };
+    for t in 0..3 {
+        let mut warm = ctx.run_ui(input(t as f64), |ui| paint(ui));
+        warm.textures_delta.clear();
+    }
+    let mut out = ctx.run_ui(input(3.0), |ui| paint(ui));
+    out.textures_delta.clear();
+    let mut flat = Vec::new();
+    for clipped in &out.shapes {
+        flatten(&clipped.shape, &mut flat);
+    }
+    flat
+}
+
+fn text_shapes(shapes: &[Shape]) -> Vec<(String, Pos2, egui::Vec2, usize)> {
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text(t) => Some((
+                t.galley.job.text.clone(),
+                t.pos,
+                t.galley.size(),
+                t.galley.rows.len(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn format_help_dialog_bullets_wrap_within_content_area() {
+    use sleepy_app::render::import::show_format_help_dialog;
+    use sleepy_app::screens::import::format_card::ImportFormat;
+    let scheme = light_scheme();
+    for format in ImportFormat::ALL {
+        let shapes = modal_probe(360.0, 700.0, |ui| {
+            show_format_help_dialog(ui.ctx(), &scheme, format, false, "en");
+        });
+        // 弹窗容器(ExtraLarge 圆角 28, surface_container_high 底)右边界
+        // 近似弹窗内容区右边(容器内边距 24, 本断言只需要「不超出容器」,
+        // 容器矩形即为上限的更严格超集)。
+        let container_right = painted_rects(&shapes)
+            .iter()
+            .find(|r| r.fill == scheme.surface_container_high)
+            .map(|r| r.rect.right())
+            .unwrap_or_else(|| panic!("{:?} 应画出弹窗容器", format.dbg_name()));
+        let texts = text_shapes(&shapes);
+        assert!(
+            texts
+                .iter()
+                .all(|(_, pos, size, _)| pos.x + size.x <= container_right + 0.5),
+            "{:?} 存在文字越出弹窗容器右边: {:?}",
+            format.dbg_name(),
+            texts
+                .iter()
+                .filter(|(_, pos, size, _)| pos.x + size.x > container_right + 0.5)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            texts.iter().any(|(_, _, _, rows)| *rows >= 2),
+            "{:?} 应至少有一条要求换成两行以上",
+            format.dbg_name()
+        );
+    }
+}
+
+#[test]
+fn format_help_dialog_close_button_fits_narrow_viewport() {
+    use sleepy_app::render::import::show_format_help_dialog;
+    use sleepy_app::render::strings::resolve_string_locale;
+    use sleepy_app::screens::import::format_card::ImportFormat;
+    let scheme = light_scheme();
+    let shapes = modal_probe(900.0, 360.0, |ui| {
+        show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Csv, false, "zh-CN");
+    });
+    let label = resolve_string_locale("format_help_close", "zh-CN");
+    let (_, pos, size, _) = text_shapes(&shapes)
+        .into_iter()
+        .find(|(text, ..)| *text == label)
+        .unwrap_or_else(|| panic!("「知道了」按钮文字应上屏"));
+    assert!(
+        pos.x >= 0.0 && pos.y >= 0.0,
+        "按钮文字左上角应在视口内: {pos:?}"
+    );
+    assert!(
+        pos.x + size.x <= 900.0 && pos.y + size.y <= 360.0,
+        "按钮文字应完全落在 900x360 视口内: pos={pos:?} size={size:?}"
+    );
+}
+
+#[test]
+fn format_help_dialog_modal_blocks_background_click() {
+    use sleepy_app::render::import::{show_format_help_dialog, FormatHelpDialogAction};
+    use sleepy_app::screens::import::format_card::ImportFormat;
+    let scheme = light_scheme();
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    ctx.all_styles_mut(|style| style.animation_time = 0.0);
+    let base = || RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(900.0, 1400.0),
+        )),
+        ..Default::default()
+    };
+    let paint =
+        |ui: &mut egui::Ui, bg_clicked: &mut bool, action: &mut Option<FormatHelpDialogAction>| {
+            // 弹窗背后铺满一个可点击区域(对位导入页等背景内容)。
+            let bg_rect = ui.max_rect();
+            let bg_response = ui.interact(bg_rect, egui::Id::new("bg_probe"), egui::Sense::click());
+            if bg_response.clicked() {
+                *bg_clicked = true;
+            }
+            *action = show_format_help_dialog(ui.ctx(), &scheme, ImportFormat::Csv, false, "zh-CN");
+        };
+    let mut bg_clicked = false;
+    let mut action = None;
+    for _ in 0..3 {
+        let mut out = ctx.run_ui(base(), |ui| paint(ui, &mut bg_clicked, &mut action));
+        out.textures_delta.clear();
+    }
+    // 弹窗居中, 左上角空白处点一次: 应命中 Modal 遮罩, 不下穿到背景。
+    let outside = egui::pos2(5.0, 5.0);
+    let mut press = base();
+    press.events = vec![
+        egui::Event::PointerMoved(outside),
+        egui::Event::PointerButton {
+            pos: outside,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: outside,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    bg_clicked = false;
+    action = None;
+    let mut out = ctx.run_ui(press, |ui| paint(ui, &mut bg_clicked, &mut action));
+    out.textures_delta.clear();
+    assert_eq!(
+        action,
+        Some(FormatHelpDialogAction::Close),
+        "点遮罩应关闭弹窗"
+    );
+    assert!(!bg_clicked, "点遮罩不应下穿到背后点击区域");
 }

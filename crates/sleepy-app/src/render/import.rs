@@ -1146,7 +1146,7 @@ pub fn ai_prompt_text(locale: &str) -> String {
 }
 
 /// strings.xml 里格式示例块存字面 `\n`/`\t`(ICS DESCRIPTION 转义惯例同款,
-/// 非真换行/制表符), 画之前统一还原——对位用户定令步骤 2。
+/// 非真换行/制表符), 画之前统一还原。
 fn unescape_example(text: &str) -> String {
     text.replace("\\n", "\n").replace("\\t", "\t")
 }
@@ -1169,6 +1169,15 @@ pub enum FormatHelpDialogAction {
 }
 
 const FORMAT_HELP_BODY_MAX_HEIGHT: f32 = 440.0;
+/// 正文滚动区高度地板, 窄视口下也留出可读的最小可滚动高度。
+const FORMAT_HELP_BODY_MIN_HEIGHT: f32 = 48.0;
+/// 弹窗宽度/正文可用高度相对视口的留边(左右各 16、上下各 16, 对位 M3
+/// AlertDialog 外边距折算)。
+const FORMAT_HELP_VIEWPORT_MARGIN: f32 = 32.0;
+/// 弹窗除正文滚动区外的固定高度(标题行 + 标题下留白 16 + 正文下留白 24 +
+/// 「知道了」按钮 40 + 弹窗内边距上下各 24): 约 16(标题字号/行高近似) +
+/// 16 + 24 + 40 + 48 = 144, 另加滚动区与按钮之间的呼吸量, 标定 156。
+const FORMAT_HELP_CHROME_HEIGHT_DP: f32 = 156.0;
 const FORMAT_HELP_ITEM_GAP: f32 = 12.0;
 const FORMAT_HELP_BULLET_GAP: f32 = 8.0;
 const FORMAT_HELP_EXAMPLE_PAD: f32 = 12.0;
@@ -1206,23 +1215,18 @@ pub fn show_format_help_dialog(
     use crate::render::strings_arrays::resolve_array;
     use crate::screens::import::format_card::ImportFormat;
 
-    // 背景遮罩(M3 AlertDialog scrim, 桌面既有浮起遮罩同款 with_alpha 折算)。
-    ctx.layer_painter(egui::LayerId::new(
-        egui::Order::PanelResizeLine,
-        egui::Id::new("format_help_scrim"),
-    ))
-    .rect_filled(
-        ctx.screen_rect(),
-        0.0,
-        crate::render::theme::with_alpha(scheme.scrim, FORMAT_HELP_SCRIM_ALPHA),
-    );
-
-    let mut action = None;
-    let dialog_width = ctx
-        .viewport_rect()
-        .width()
-        .clamp(DIALOG_MIN_WIDTH_DP, DIALOG_MAX_WIDTH_DP);
-    let content_width = dialog_width - 2.0 * DIALOG_PADDING_DP;
+    let viewport = ctx.viewport_rect();
+    let raw_width = (viewport.width() - FORMAT_HELP_VIEWPORT_MARGIN).max(0.0);
+    let dialog_width = if raw_width < DIALOG_MIN_WIDTH_DP {
+        raw_width
+    } else {
+        raw_width.min(DIALOG_MAX_WIDTH_DP)
+    };
+    let content_width = (dialog_width - 2.0 * DIALOG_PADDING_DP).max(0.0);
+    let scroll_max_height =
+        (viewport.height() - FORMAT_HELP_VIEWPORT_MARGIN - FORMAT_HELP_CHROME_HEIGHT_DP)
+            .min(FORMAT_HELP_BODY_MAX_HEIGHT)
+            .max(FORMAT_HELP_BODY_MIN_HEIGHT);
     let example_corner = if glass {
         FORMAT_HELP_EXAMPLE_CORNER_DP
     } else {
@@ -1234,93 +1238,86 @@ pub fn show_format_help_dialog(
         AI_BLOCK_CORNER_CLASSIC_DP
     };
 
-    let area_response = egui::Area::new(egui::Id::unique("format_help_dialog"))
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+    let mut action = None;
+    let frame = egui::Frame::new()
+        .fill(scheme.surface_container_high)
+        .corner_radius(corner_radius(ShapeToken::ExtraLarge))
+        .inner_margin(egui::Margin::same(DIALOG_PADDING_DP as i8));
+    let backdrop_color = crate::render::theme::with_alpha(scheme.scrim, FORMAT_HELP_SCRIM_ALPHA);
+    let modal_response = egui::Modal::new(egui::Id::unique("format_help_dialog"))
+        .frame(frame)
+        .backdrop_color(backdrop_color)
         .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(scheme.surface_container_high)
-                .corner_radius(corner_radius(ShapeToken::ExtraLarge))
-                .inner_margin(egui::Margin::same(DIALOG_PADDING_DP as i8))
+            ui.set_width(content_width);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let title = resolve_string_locale(format.name_key(), locale);
+            styled_label(ui, &title, TypeToken::TitleLarge, scheme.on_surface);
+            ui.add_space(DIALOG_TITLE_BOTTOM_DP);
+            egui::ScrollArea::vertical()
+                .id_salt("format_help_body")
+                .max_height(scroll_max_height)
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    ui.set_width(content_width);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    let title = resolve_string_locale(format.name_key(), locale);
-                    styled_label(ui, &title, TypeToken::TitleLarge, scheme.on_surface);
-                    ui.add_space(DIALOG_TITLE_BOTTOM_DP);
-                    egui::ScrollArea::vertical()
-                        .id_salt("format_help_body")
-                        .max_height(FORMAT_HELP_BODY_MAX_HEIGHT)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = FORMAT_HELP_ITEM_GAP;
-                            let when_text = resolve_string_locale(format.when_key(), locale);
-                            styled_label(
-                                ui,
-                                &when_text,
-                                TypeToken::BodyMedium,
-                                scheme.on_surface_variant,
-                            );
-                            paint_semibold_label(
-                                ui,
-                                &resolve_string_locale("format_help_spec", locale),
-                                scheme.on_surface,
-                            );
-                            // resolve_array 用短标签("zh"/"en"/"es"/"ja"/"zh-TW"),
-                            // 与 resolve_string_locale 内部 ui_locale_tag 同口径转换,
-                            // 调用方传入的偏好语言("zh-CN" 等)需先折算。
-                            let array_locale = crate::render::strings::ui_locale_tag(locale);
-                            let specs = resolve_array(format.spec_array_key(), array_locale)
-                                .unwrap_or_default();
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = FORMAT_HELP_BULLET_GAP;
-                                for item in &specs {
-                                    paint_help_bullet(ui, item, scheme);
-                                }
-                            });
-                            paint_semibold_label(
-                                ui,
-                                &resolve_string_locale("format_help_example", locale),
-                                scheme.on_surface,
-                            );
-                            let example = unescape_example(&resolve_string_locale(
-                                format.example_key(),
-                                locale,
-                            ));
-                            egui::Frame::new()
-                                .fill(scheme.surface_container)
-                                .corner_radius(example_corner)
-                                .inner_margin(egui::Margin::same(FORMAT_HELP_EXAMPLE_PAD as i8))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    let job = egui::text::LayoutJob::single_section(
-                                        example,
-                                        monospace_format(
-                                            text_format(TypeToken::BodySmall).font_id.size,
-                                            scheme.on_surface,
-                                        ),
-                                    );
-                                    ui.add(egui::Label::new(job).wrap());
-                                });
-                            if format == ImportFormat::Plain {
-                                ui.add_space(0.0);
-                                paint_ai_prompt_block(ui, scheme, locale, ai_block_corner);
-                            }
-                        });
-                    ui.add_space(DIALOG_TEXT_BOTTOM_DP);
-                    let close_label = resolve_string_locale("format_help_close", locale);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if paint_text_button(
-                            ui,
-                            &close_label,
-                            scheme.primary,
-                            FORMAT_HELP_CLOSE_BUTTON_H,
-                        ) {
-                            action = Some(FormatHelpDialogAction::Close);
+                    ui.spacing_mut().item_spacing.y = FORMAT_HELP_ITEM_GAP;
+                    let when_text = resolve_string_locale(format.when_key(), locale);
+                    styled_label(
+                        ui,
+                        &when_text,
+                        TypeToken::BodyMedium,
+                        scheme.on_surface_variant,
+                    );
+                    paint_semibold_label(
+                        ui,
+                        &resolve_string_locale("format_help_spec", locale),
+                        scheme.on_surface,
+                    );
+                    // resolve_array 用短标签("zh"/"en"/"es"/"ja"/"zh-TW"),
+                    // 与 resolve_string_locale 内部 ui_locale_tag 同口径转换,
+                    // 调用方传入的偏好语言("zh-CN" 等)需先折算。
+                    let array_locale = crate::render::strings::ui_locale_tag(locale);
+                    let specs =
+                        resolve_array(format.spec_array_key(), array_locale).unwrap_or_default();
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = FORMAT_HELP_BULLET_GAP;
+                        for item in &specs {
+                            paint_help_bullet(ui, item, scheme);
                         }
                     });
+                    paint_semibold_label(
+                        ui,
+                        &resolve_string_locale("format_help_example", locale),
+                        scheme.on_surface,
+                    );
+                    let example =
+                        unescape_example(&resolve_string_locale(format.example_key(), locale));
+                    egui::Frame::new()
+                        .fill(scheme.surface_container)
+                        .corner_radius(example_corner)
+                        .inner_margin(egui::Margin::same(FORMAT_HELP_EXAMPLE_PAD as i8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let job = egui::text::LayoutJob::single_section(
+                                example,
+                                monospace_format(
+                                    text_format(TypeToken::BodySmall).font_id.size,
+                                    scheme.on_surface,
+                                ),
+                            );
+                            ui.add(egui::Label::new(job).wrap());
+                        });
+                    if format == ImportFormat::Plain {
+                        paint_ai_prompt_block(ui, scheme, locale, ai_block_corner);
+                    }
                 });
+            ui.add_space(DIALOG_TEXT_BOTTOM_DP);
+            let close_label = resolve_string_locale("format_help_close", locale);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if paint_text_button(ui, &close_label, scheme.primary, FORMAT_HELP_CLOSE_BUTTON_H) {
+                    action = Some(FormatHelpDialogAction::Close);
+                }
+            });
         });
-    if action.is_none() && area_response.response.clicked_elsewhere() {
+    if action.is_none() && modal_response.should_close() {
         action = Some(FormatHelpDialogAction::Close);
     }
     action
@@ -1336,10 +1333,10 @@ fn paint_semibold_label(ui: &mut egui::Ui, text: &str, color: Color32) {
     ui.add(egui::Label::new(job));
 }
 
-/// 逐条要求行: 圆点 primary, 右距 8, 文字 bodySmall 可换行(对位用户定令
-/// 步骤 2 「每条前圆点 primary 右距 8，bodySmall」)。
+/// 逐条要求行(ImportSheet.kt:1097-1175 FormatRow): 圆点 primary, 右距 8,
+/// 文字 bodySmall 可换行。
 fn paint_help_bullet(ui: &mut egui::Ui, text: &str, scheme: &WakeUpColorScheme) {
-    ui.horizontal(|ui| {
+    ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = FORMAT_HELP_BULLET_GAP;
         let bullet_font = text_format(TypeToken::BodySmall).font_id;
         ui.label(
@@ -1347,7 +1344,15 @@ fn paint_help_bullet(ui: &mut egui::Ui, text: &str, scheme: &WakeUpColorScheme) 
                 .font(bullet_font)
                 .color(scheme.primary),
         );
-        styled_label(ui, text, TypeToken::BodySmall, scheme.on_surface);
+        // 横排默认不换行, 长条目会把弹窗撑宽; ui.label 已把光标推过圆点
+        // 宽度与 item_spacing, available_width 即剩余宽度, 不再重复扣减。
+        // 第二行与首行同一个 Label 左缘对齐(文字起点, 非圆点)。
+        let text_width = ui.available_width().max(0.0);
+        let mut format = text_format(TypeToken::BodySmall);
+        format.color = scheme.on_surface;
+        let mut job = egui::text::LayoutJob::single_section(text.to_string(), format);
+        job.wrap.max_width = text_width;
+        ui.add(egui::Label::new(job).wrap());
     });
 }
 
