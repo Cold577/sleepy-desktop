@@ -714,7 +714,9 @@ fn paint_paste_button(
     let container = if enabled {
         scheme.primary
     } else {
-        scheme.primary.gamma_multiply(PASTE_BUTTON_DISABLED_ALPHA)
+        scheme
+            .on_surface
+            .gamma_multiply(PASTE_BUTTON_DISABLED_ALPHA)
     };
     ui.painter()
         .rect_filled(rect, corner_radius(ShapeToken::Large), container);
@@ -929,7 +931,7 @@ fn paint_format_row(
     }
     let response = ui.interact(
         button_rect,
-        ui.id().with(("format_detail", format.dbg_name())),
+        ui.scope_id().with(("format_detail", format.dbg_name())),
         egui::Sense::click(),
     );
     crate::render::icons::paint_icon(
@@ -1002,7 +1004,8 @@ fn paint_format_row_glass(
     );
     let response = ui.interact(
         button_rect,
-        ui.id().with(("format_detail_glass", format.dbg_name())),
+        ui.scope_id()
+            .with(("format_detail_glass", format.dbg_name())),
         egui::Sense::click(),
     );
     crate::render::icons::paint_icon(

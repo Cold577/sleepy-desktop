@@ -949,8 +949,8 @@ fn import_entry_paste_button_disabled_container_differs_from_enabled() {
     assert_ne!(disabled_fill, scheme.primary, "禁用态底色应与启用态不同");
     assert_eq!(
         disabled_fill,
-        scheme.primary.gamma_multiply(0.12),
-        "禁用态底色应为 primary 乘 0.12"
+        scheme.on_surface.gamma_multiply(0.12),
+        "禁用态底色应为 on_surface 乘 0.12"
     );
 }
 
