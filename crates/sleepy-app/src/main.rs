@@ -4361,7 +4361,11 @@ impl ShellApp {
                 styled_label(
                     ui,
                     &sleepy_app::render::strings::resolve_string_locale(
-                        subpage_title(page),
+                        if page == Subpage::ImportEntry {
+                            import_entry_subpage_title_key(self.import_adding_courses)
+                        } else {
+                            subpage_title(page)
+                        },
                         &self.repo.prefs().get_language(),
                     ),
                     TypeToken::TitleLarge,
@@ -7069,6 +7073,17 @@ fn course_neutral_argb(scheme: &WakeUpColorScheme) -> u32 {
     to_argb_color(scheme.secondary_container)
 }
 
+/// ImportEntry 子页标题键: 加课模式(ImportSheet.kt:315 addingCourses=true)用
+/// add_course_title, 建表模式用 create_table_title; 对位 Android
+/// `if (addingCourses) R.string.add_course_title else R.string.create_table_title`。
+fn import_entry_subpage_title_key(adding_courses: bool) -> &'static str {
+    if adding_courses {
+        "add_course_title"
+    } else {
+        "create_table_title"
+    }
+}
+
 /// 子页标题 (strings.xml zh 真源)。
 fn subpage_title(page: Subpage) -> &'static str {
     match page {
@@ -7083,7 +7098,7 @@ fn subpage_title(page: Subpage) -> &'static str {
         Subpage::Mine(MineRoute::General) => "通用",
         Subpage::Mine(MineRoute::Backup) => "备份与恢复",
         Subpage::Mine(MineRoute::About) => "关于",
-        Subpage::ImportEntry => "导入课表/作息表",
+        Subpage::ImportEntry => "create_table_title",
         Subpage::EditTable => "编辑课表",
         Subpage::WidgetManagement => "widget_manage_title",
         Subpage::WidgetEdit(_) => "widget_edit_title",
@@ -7975,6 +7990,14 @@ mod import_parse_wiring {
         );
         assert!(state.dismiss_allowed());
         assert!(app.import_parsed.is_none());
+    }
+
+    #[test]
+    fn import_entry_subpage_title_matches_adding_courses_mode() {
+        // ImportSheet.kt:315 addingCourses 分支对位: 加课模式用
+        // add_course_title, 建表模式用 create_table_title。
+        assert_eq!("add_course_title", import_entry_subpage_title_key(true));
+        assert_eq!("create_table_title", import_entry_subpage_title_key(false));
     }
 
     #[test]
