@@ -554,7 +554,6 @@ fn gallery_card_press_origin_id(card_key: &str) -> egui::Id {
 /// 全画廊只有一张卡能按压(互斥态在 GalleryInteraction 里), 按住移动超过
 /// GALLERY_CARD_PRESS_MOVE_CANCEL_DP 就作废本次按压, 松手不算点击; 冷却期间
 /// (enabled=false)外观不变淡, 仅禁止点击。
-#[allow(clippy::too_many_arguments)]
 fn gallery_card(
     ui: &mut egui::Ui,
     scheme: &WakeUpColorScheme,

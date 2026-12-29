@@ -343,7 +343,10 @@ fn cooldown_blocks_click_until_pin_cooldown_ms_elapses() {
     });
     pressed_cooling.textures_delta.clear();
     let mut released_cooling = ctx.run_ui(pointer_release(pos), |ui| {
-        clicked_while_cooling = paint(ui, &mut interaction).or(clicked_while_cooling);
+        let result = paint(ui, &mut interaction);
+        if result.is_some() {
+            clicked_while_cooling = result;
+        }
     });
     released_cooling.textures_delta.clear();
     assert_eq!(clicked_while_cooling, None, "冷却中的卡点击不应返回");
@@ -371,7 +374,10 @@ fn cooldown_blocks_click_until_pin_cooldown_ms_elapses() {
     });
     pressed_after.textures_delta.clear();
     let mut released_after = ctx.run_ui(pointer_release(pos), |ui| {
-        clicked_after_expiry = paint(ui, &mut interaction).or(clicked_after_expiry);
+        let result = paint(ui, &mut interaction);
+        if result.is_some() {
+            clicked_after_expiry = result;
+        }
     });
     released_after.textures_delta.clear();
     assert_eq!(

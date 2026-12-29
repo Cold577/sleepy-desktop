@@ -14177,13 +14177,12 @@ mod widget_edit_scroll_confirm_dialog {
                     .partial_cmp(&(b.y - title_y).abs())
                     .unwrap()
             })
-            .map(|pos| {
+            .inspect(|pos| {
                 let diff = (pos.y - title_y).abs();
                 assert!(
                     diff <= 40.0,
                     "滚动开关轨道与滚动行标题纵坐标相差 {diff}, 超出 40 的容差"
                 );
-                pos
             })
             .expect("应画出滚动开关轨道")
     }
