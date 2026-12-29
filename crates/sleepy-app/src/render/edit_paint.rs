@@ -812,6 +812,7 @@ pub fn show_course_editor(
                                     scheme,
                                     "irregular_duration_label",
                                     &mut block.duration_text,
+                                    true,
                                 );
                             }
                         }
