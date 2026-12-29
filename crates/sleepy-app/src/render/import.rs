@@ -618,3 +618,55 @@ pub(crate) fn dialog_action_buttons(
     }
     clicked
 }
+
+/// ExistingTables 弹窗(ImportSheet.kt:766-826)动作: 选中某张课表 / 取消 / 本帧无点击。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExistingTablesDialogAction {
+    None,
+    Selected(i64),
+    Cancel,
+}
+
+/// 从现有课表加课弹窗: 标题 add_course_from_existing; 列出除目标表外的
+/// 全部课表, 每张一个文字按钮(:778-824); 空列表显示 add_course_no_source
+/// (:781); 仅底部取消按钮(无 confirmButton, :820-824); 列表区走
+/// scroll_area_height_limit 同口径(窗口可用高度不足时滚动区随之收缩,
+/// 取消按钮始终留在可见区域, 对位 edit_paint.rs irregular_node_pick 弹窗)。
+pub fn show_existing_tables_dialog(
+    ctx: &egui::Context,
+    sources: &[(i64, String)],
+) -> ExistingTablesDialogAction {
+    use crate::render::strings::resolve_string;
+    let mut action = ExistingTablesDialogAction::None;
+    egui::Window::new(resolve_string("add_course_from_existing"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            // 预留高度口径同 irregular_node_pick(标题栏+列表/按钮间距+取消
+            // 按钮默认 interact_size.y=20, 合计约 62)。
+            let scroll_limit = crate::render::scroll_limit::scroll_area_height_limit(
+                360.0,
+                ctx.content_rect().height(),
+                62.0,
+            );
+            egui::ScrollArea::vertical()
+                .max_height(scroll_limit)
+                .min_scrolled_height(scroll_limit)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if sources.is_empty() {
+                        ui.label(resolve_string("add_course_no_source"));
+                    }
+                    for (id, name) in sources {
+                        if ui.add(egui::Button::new(name.as_str()).wrap()).clicked() {
+                            action = ExistingTablesDialogAction::Selected(*id);
+                        }
+                    }
+                });
+            if ui.button(resolve_string("cancel")).clicked() {
+                action = ExistingTablesDialogAction::Cancel;
+            }
+        });
+    action
+}
