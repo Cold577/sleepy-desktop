@@ -4333,10 +4333,23 @@ impl ShellApp {
                         self.close_subpage();
                     }
                 }
+                // course-edit 批: 子页标题按编辑态在页内决定(render/edit_paint.rs
+                // 不再自画标题, 避免与外壳标题重复)。简版表单(非全量编辑)取
+                // occurrence_add_title, 有 editing_course 取 edit_course, 其余
+                // (新建)取 create_course; 非 CourseEdit 子页不变。
+                let title_key = if page == Subpage::CourseEdit {
+                    match self.course_editor.as_ref() {
+                        Some(editor) if !editor.show_full_editor => "occurrence_add_title",
+                        Some(editor) if editor.editing_course.is_some() => "edit_course",
+                        _ => "create_course",
+                    }
+                } else {
+                    subpage_title(page)
+                };
                 styled_label(
                     ui,
                     &sleepy_app::render::strings::resolve_string_locale(
-                        subpage_title(page),
+                        title_key,
                         &self.repo.prefs().get_language(),
                     ),
                     TypeToken::TitleLarge,

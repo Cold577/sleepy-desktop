@@ -1715,12 +1715,14 @@ fn new_course_has_no_pending_scroll_and_offset_stays_zero() {
     let rects = block_card_rects(&out, scheme.surface_container_high);
     assert_eq!(rects.len(), 1, "新建课程只有一张默认时段卡: {rects:?}");
 
-    // 页面标题(heading)之前现在还有基础信息卡/周次范围卡, 时段卡本就不在
-    // 内容顶部, rects[0].top() 不该拿来跟 0 比。改成跟另一个从未触发过
-    // land() 滚动逻辑的独立 Context/编辑器画出的同一张页面比, 用页面
-    // 第一行文字(标题)的位置是否一致, 验证"没有发生滚动"(ScrollArea 偏移
-    // 为 0)这件事, 不再假定时段卡贴在内容顶部。
-    let title_text = resolve_string("create_course");
+    // 页面标题改由外壳(main.rs paint_subpage)单画一次, show_course_editor
+    // 自身不再画标题(course-editor-look 批), 内容顶部现在是基础信息卡的
+    // 卡片标题 course_basic_info。rects[0].top() 不该拿来跟 0 比, 时段卡
+    // 本就不在内容顶部。改成跟另一个从未触发过 land() 滚动逻辑的独立
+    // Context/编辑器画出的同一张页面比, 用页面第一行文字(基础信息卡标题)
+    // 的位置是否一致, 验证"没有发生滚动"(ScrollArea 偏移为 0)这件事,
+    // 不再假定时段卡贴在内容顶部。
+    let title_text = resolve_string("course_basic_info");
     let landed_title_y = text_pos(&out, &title_text).y;
 
     let c2 = ctx();

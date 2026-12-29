@@ -10,6 +10,7 @@ use crate::render::segmented::{show_segmented_at, SegmentOption};
 use crate::render::strings::resolve_string;
 use crate::render::time_picker_field::time_field_with_dialog;
 use crate::screens::edit::course_editor::CourseEditor;
+use crate::screens::edit::meeting_block::MeetingBlockDraft;
 use crate::screens::edit::save_dialogs::Question;
 use crate::theme::course_color::android_parse_color;
 use crate::theme::palette::color_from_argb;
@@ -222,811 +223,767 @@ pub fn show_course_editor(
     glass: bool,
 ) -> Vec<CourseEditAction> {
     let mut actions = Vec::new();
-    let title_key = if editor.editing_course.is_some() {
-        "edit_course"
-    } else {
-        "create_course"
-    };
+    let source_hex = editor.group_source_color_hex();
+    let time_json = editor.effective_time_json(Some(base_time_json));
+    let candidates = sleepy_core::time_table::edge_candidates(&time_json);
     if !editor.show_full_editor {
-        // 简版表单(SingleOccurrenceCourseForm): 标题/摘要/课名/别名/老师/地点/备注 + 保存/更多。
-        ui.heading(resolve_string("occurrence_add_title"));
-        ui.colored_label(scheme.on_surface_variant, simple_summary);
-        field(ui, scheme, "course_name_required", &mut editor.course_name);
-        if same_name {
-            actions.extend(show_same_name_prompt(ui, scheme));
-        }
-        field(ui, scheme, "course_alias", &mut editor.course_alias);
-        if let Some(b) = editor.blocks.first_mut() {
-            field(ui, scheme, "course_teacher", &mut b.teacher);
-            field(ui, scheme, "course_room", &mut b.room);
-            // 简版表单安卓只写了 minLines = 2, 没有上限(:128-150), 内容多高
-            // 框就多高。
-            multiline_field(ui, scheme, "course_note", &mut b.note, (2, usize::MAX));
-        }
-        if ui
-            .add_enabled(
-                can_save && !editor.saving,
-                egui::Button::new(resolve_string("save_course")),
-            )
-            .clicked()
-        {
-            actions.push(CourseEditAction::Save);
-        }
-        if ui.button(resolve_string("occurrence_add_more")).clicked() {
-            actions.push(CourseEditAction::ShowMore);
-        }
-        return actions;
-    }
-    ui.heading(resolve_string(title_key));
-    // 校验卡(收起也可见, 前 4 条 + 剩余计数)。
-    if !editor.validation_issues.is_empty() {
-        let validation_corner = if glass {
-            26.0
-        } else {
-            corner_radius(ShapeToken::Large)
-        };
+        // 简版表单(SingleOccurrenceCourseForm 56-150 + ColorSection 2201-2314):
+        // 一张卡片(摘要/校验提示/课名/同名提示/别名/老师/地点/备注/颜色一节)
+        // + 两个整宽按钮(保存/更多)。保存中时卡片内容不可编辑, 不叠加
+        // add_enabled_ui 变淡(对照安卓 fieldColors() 禁用态与正常态同色)。
+        let enabled = !editor.saving;
         egui::Frame::new()
-            .corner_radius(validation_corner)
-            .fill(scheme.error_container)
-            .inner_margin(egui::Margin::same(14))
+            .corner_radius(corner_radius(ShapeToken::ExtraLarge))
+            .fill(scheme.surface_container)
+            .inner_margin(egui::Margin::same(16))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.spacing_mut().item_spacing.y = 0.0;
                 styled_label(
                     ui,
-                    &resolve_string("fix_issues_first"),
-                    TypeToken::TitleSmall,
-                    scheme.on_error_container,
+                    simple_summary,
+                    TypeToken::BodyMedium,
+                    scheme.on_surface_variant,
                 );
-                for issue in editor.validation_issues.iter().take(4) {
-                    styled_label(
-                        ui,
-                        &format!("• {}", issue.message),
-                        TypeToken::BodySmall,
-                        scheme.on_error_container,
-                    );
+                ui.add_space(12.0);
+                for issue in editor.validation_issues.iter() {
+                    styled_label(ui, &issue.message, TypeToken::BodySmall, scheme.error);
+                    ui.add_space(12.0);
                 }
-                if editor.validation_issues.len() > 4 {
-                    styled_label(
+                field(
+                    ui,
+                    scheme,
+                    "course_name_required",
+                    &mut editor.course_name,
+                    enabled,
+                );
+                ui.add_space(12.0);
+                if same_name {
+                    actions.extend(show_same_name_prompt(ui, scheme));
+                    ui.add_space(12.0);
+                }
+                field(
+                    ui,
+                    scheme,
+                    "course_alias",
+                    &mut editor.course_alias,
+                    enabled,
+                );
+                ui.add_space(12.0);
+                if let Some(b) = editor.blocks.first_mut() {
+                    field(ui, scheme, "course_teacher", &mut b.teacher, enabled);
+                    ui.add_space(12.0);
+                    field(ui, scheme, "course_room", &mut b.room, enabled);
+                    ui.add_space(12.0);
+                    // 简版表单安卓只写了 minLines = 2, 没有上限(:128-150), 内容多高
+                    // 框就多高。
+                    multiline_field(
                         ui,
-                        &fill(
-                            "more_unexpanded",
-                            &[&(editor.validation_issues.len() - 4).to_string()],
-                        ),
-                        TypeToken::LabelSmall,
-                        scheme.on_error_container,
+                        scheme,
+                        "course_note",
+                        &mut b.note,
+                        (2, usize::MAX),
+                        enabled,
                     );
+                    ui.add_space(12.0);
+                    let id = b.id;
+                    block_color_section(ui, scheme, b, id, &source_hex, enabled, &mut actions);
                 }
             });
-        ui.add_space(14.0);
-    }
-    // 基础信息卡。
-    section(
-        ui,
-        scheme,
-        "course_basic_info",
-        "course_basic_info_sub",
-        |ui| {
-            field(ui, scheme, "course_name_required", &mut editor.course_name);
-            if same_name {
-                actions.extend(show_same_name_prompt(ui, scheme));
-            }
-            field(ui, scheme, "course_alias", &mut editor.course_alias);
-            // 组色节(安卓 2141-2199/2316-2333): 色块 + hex/自动 + 改组色/恢复默认。
-            let source = editor.group_source_color_hex();
-            let has_custom = crate::theme::course_color::has_custom_color_hex(&source);
-            let (reset_clicked, change_clicked) =
-                group_color_section(ui, scheme, &source, has_custom);
-            if reset_clicked {
-                actions.push(CourseEditAction::ResetGroupColor);
-            }
-            if change_clicked {
-                // 修复轮 1 P1: 基线 :581-589 先 ColorPickerDialog 再全组确认, 禁直落常量。
-                actions.push(CourseEditAction::OpenGroupPicker);
-            }
-        },
-    );
-    ui.add_space(14.0);
-    // 周次范围卡。
-    section(ui, scheme, "week_range", "week_range_sub", |ui| {
-        let start = editor.start_week.clamp(1, max_week);
-        let end = editor.end_week.clamp(start, max_week);
-        let summary = if start == end {
-            fill("slot_summary_week_single", &[&start.to_string()])
+        ui.add_space(16.0);
+        let save_label = if editor.saving {
+            "occurrence_busy"
         } else {
-            fill(
-                "slot_summary_week_range",
-                &[&start.to_string(), &end.to_string()],
-            )
+            "save_course"
         };
-        let baseline = editor
-            .editing_course
-            .as_ref()
-            .map(|c| (c.start_week, c.end_week));
-        int_range_slider(
-            ui,
-            scheme,
-            &summary,
-            (start, end),
-            (1, max_week),
-            baseline,
-            glass,
-            |s, e| {
-                editor.start_week = s;
-                editor.end_week = e;
-            },
-        );
         if action_button(
             ui,
             scheme,
             None,
-            &resolve_string("apply_to_all_slots"),
+            &resolve_string(save_label),
+            scheme.primary,
+            scheme.on_primary,
+            can_save && !editor.saving,
+        ) {
+            actions.push(CourseEditAction::Save);
+        }
+        ui.add_space(8.0);
+        if action_button(
+            ui,
+            scheme,
+            None,
+            &resolve_string("occurrence_add_more"),
             scheme.secondary_container,
             scheme.on_secondary_container,
-            true,
+            !editor.saving,
         ) {
-            actions.push(CourseEditAction::ApplyWeeksToAll);
+            actions.push(CourseEditAction::ShowMore);
         }
-    });
-    ui.add_space(14.0);
-    // 时段卡。生效时间表 = 课表 timeJson + 暂存新建槽位 + 槽位时间编辑(:315-323)。
-    let time_json = editor.effective_time_json(Some(base_time_json));
-    let max_std = sleepy_core::time_table::max_standard_node(&time_json);
-    let candidates = sleepy_core::time_table::edge_candidates(&time_json);
-    let source_hex = editor.group_source_color_hex();
-    ui.horizontal(|ui| {
-        ui.add_space(4.0);
-        ui.vertical(|ui| {
-            styled_label(
-                ui,
-                &resolve_string("meeting_slots"),
-                TypeToken::TitleMedium,
-                scheme.on_surface,
-            );
-            ui.add_space(4.0);
-            styled_label(
-                ui,
-                &resolve_string("meeting_slots_sub"),
-                TypeToken::BodySmall,
-                scheme.on_surface_variant,
-            );
-        });
-        ui.add_space(4.0);
-    });
-    let ids: Vec<i32> = editor.blocks.iter().map(|b| b.id).collect();
-    let can_remove = editor.can_remove();
-    for (index, block) in editor.blocks.iter_mut().enumerate() {
-        let id = block.id;
-        let title = fill("slot_n", &[&(index + 1).to_string()]);
-        let issues: Vec<String> = editor
-            .validation_issues
-            .iter()
-            .filter(|i| i.block_id == Some(id))
-            .map(|i| i.message.clone())
-            .collect();
-        let fill_color = if issues.is_empty() {
-            scheme.surface_container_high
-        } else {
-            scheme.error_container
-        };
-        let effective_range = if block.is_irregular_node {
-            candidates
-                .iter()
-                .find(|c| c.node == block.selected_edge_node && c.exists)
-                .map(|c| (c.start.clone(), c.end.clone()))
-        } else {
-            None
-        };
-        let (calendar_summary, detail_summary) =
-            crate::screens::edit::meeting_block::meeting_block_summary(
-                block,
-                effective_range
-                    .as_ref()
-                    .map(|(s, e)| (s.as_str(), e.as_str())),
-            );
-        let card_corner = if glass {
-            26.0
-        } else {
-            corner_radius(ShapeToken::Large)
-        };
-        let card_frame = egui::Frame::new()
-            .corner_radius(card_corner)
-            .fill(fill_color)
-            .inner_margin(egui::Margin::same(14))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                // 卡头顺序不变量: 标题+摘要 [删除叉] [折叠箭头]; 三者互不重叠各自独立
-                // 命中区, 点删除叉只删除, 不会同时触发折叠。
-                let mut toggle_clicked = false;
-                let mut remove_clicked = false;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.set_min_height(48.0);
-                    let reserved = 48.0 + 8.0 + if can_remove { 48.0 + 8.0 } else { 0.0 };
-                    let title_width = (ui.available_width() - reserved).max(1.0);
-                    let title_area = ui.allocate_ui_with_layout(
-                        egui::vec2(title_width, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(title_width);
-                            styled_label(ui, &title, TypeToken::TitleSmall, scheme.on_surface);
-                            ui.add_space(3.0);
-                            styled_label_wrapped(
-                                ui,
-                                &calendar_summary,
-                                TypeToken::LabelSmall,
-                                scheme.on_surface_variant,
-                                title_width,
-                                2,
-                            );
-                            ui.add_space(3.0);
-                            styled_label_wrapped(
-                                ui,
-                                &detail_summary,
-                                TypeToken::BodySmall,
-                                scheme.on_surface_variant,
-                                title_width,
-                                2,
-                            );
-                        },
-                    );
-                    let title_hit = ui.interact(
-                        title_area.response.rect,
-                        ui.scope_id().with(("block_header_toggle", id)),
-                        egui::Sense::click(),
-                    );
-                    if title_hit.clicked() {
-                        toggle_clicked = true;
-                    }
-                    if can_remove {
-                        let delete_icon = if glass {
-                            &crate::render::icons::CLOSE_ROUNDED
-                        } else {
-                            &crate::render::icons::CLOSE_OUTLINED
-                        };
-                        if icon_tap_button(ui, delete_icon, scheme.on_surface_variant).clicked() {
-                            remove_clicked = true;
-                        }
-                    }
-                    if glass {
-                        let chevron_icon = if block.expanded {
-                            &crate::render::icons::KEYBOARD_ARROW_UP_ROUNDED
-                        } else {
-                            &crate::render::icons::KEYBOARD_ARROW_DOWN_ROUNDED
-                        };
-                        if icon_tap_button(ui, chevron_icon, scheme.on_surface_variant).clicked() {
-                            toggle_clicked = true;
-                        }
-                    } else {
-                        // AccordionChevron(:74-90): 展开 0→180 度带动画, 经典主题
-                        // 靠旋转而不是换图标表示状态。
-                        let progress = ui.ctx().animate_bool(
-                            ui.scope_id().with(("block_chevron", id)),
-                            block.expanded,
-                        );
-                        if rotating_icon_tap_button(
-                            ui,
-                            &crate::render::icons::EXPAND_MORE_OUTLINED,
-                            scheme.on_surface_variant,
-                            progress,
-                        )
-                        .clicked()
-                        {
-                            toggle_clicked = true;
-                        }
-                    }
-                });
-                if toggle_clicked {
-                    actions.push(CourseEditAction::ToggleBlock(id));
-                }
-                if remove_clicked {
-                    actions.push(CourseEditAction::RemoveBlock(id));
-                }
-                if block.expanded {
-                    let mut day_cells: Vec<Option<(bool, String)>> = (1..=7)
-                        .map(|day| {
-                            let selected = block.days.contains(&day);
-                            let label = crate::screens::today::model::localized_day(
-                                day,
-                                &crate::screens::today::model::DAY_NAMES,
-                            );
-                            Some((selected, label))
-                        })
-                        .collect();
-                    day_cells.push(None); // 周一到周四四格, 周五到周日补一个空位凑四格。
-                    for flat in tile_grid(ui, scheme, &day_cells, 4, 8.0, 8.0, 40.0) {
-                        let day = flat as i32 + 1;
-                        if day <= 7 {
-                            if block.days.contains(&day) {
-                                block.days.retain(|d| *d != day);
-                            } else {
-                                block.days.push(day);
-                            }
-                        }
-                    }
-                    // ---- 修复轮 1 接线: 逐卡节次双头滑杆(MeetingBlockEditor :1518-1549) ----
-                    // 标准卡才渲染滑杆; 非常规节次卡走槽位选择。
-                    if !block.is_irregular_node {
-                        let (node_start, node_end) =
-                            crate::screens::edit::occurrence_editor::slider_display(
-                                block.start_node,
-                                block.step,
-                                max_std,
-                            );
-                        let node_summary_text =
-                            crate::screens::edit::occurrence_editor::node_summary(
-                                node_start, node_end,
-                            );
-                        // 幽灵基线: 两值皆非 null 才有(新卡 null → 无幽灵)。
-                        let baseline = match (block.initial_start_node, block.initial_step) {
-                            (Some(i0), Some(i1)) => Some((i0, i0 + i1 - 1)),
-                            _ => None,
-                        };
-                        int_range_slider(
-                            ui,
-                            scheme,
-                            &node_summary_text,
-                            (node_start, node_end),
-                            (1, max_std),
-                            baseline,
-                            glass,
-                            |s, e| {
-                                actions.push(CourseEditAction::BlockNodeSlider(id, s, e));
-                            },
-                        );
-                    }
-                    // ---- 非常规选项折叠栏(:1761-1968): 栏头摘要消费已锁 irregular_options_summary ----
-                    let summary = crate::screens::edit::meeting_block::irregular_options_summary(
-                        block.is_irregular_node,
-                        block.is_irregular_time,
-                        &block.start_time,
-                        &block.end_time,
-                        &resolve_string("irregular_node_switch"),
-                        &if block.selected_edge_node != 0 {
-                            fill("edge_node_label", &[&block.selected_edge_node.to_string()])
-                        } else {
-                            String::new()
-                        },
-                        &resolve_string("irregular_time_switch"),
-                    );
-                    let sub = if summary.is_empty() {
-                        resolve_string("irregular_options_section_sub")
-                    } else {
-                        summary
-                    };
-                    // 栏头(:1762-1830): 标题+摘要整行可点, 箭头只是视觉, 不另设命中区,
-                    // 与命中区重叠会造成同一次点击被两个 Response 分别计一次。
-                    let irregular_header_width = (ui.available_width() - 48.0 - 8.0).max(1.0);
-                    let irregular_header = ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.vertical(|ui| {
-                            ui.set_width(irregular_header_width);
-                            let mut title_format = text_format(TypeToken::BodyMedium);
-                            title_format.color = scheme.on_surface;
-                            title_format.font_id.family = crate::theme::fonts::medium_family();
-                            let title_job = egui::text::LayoutJob::single_section(
-                                resolve_string("irregular_options_section"),
-                                title_format,
-                            );
-                            ui.add(egui::Label::new(title_job));
-                            ui.add_space(2.0);
-                            styled_label(
-                                ui,
-                                &sub,
-                                TypeToken::LabelSmall,
-                                scheme.on_surface_variant,
-                            );
-                        });
-                        let (icon_rect, _) =
-                            ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::hover());
-                        if ui.is_rect_visible(icon_rect) {
-                            let painted_rect = egui::Rect::from_center_size(
-                                icon_rect.center(),
-                                egui::vec2(24.0, 24.0),
-                            );
-                            if glass {
-                                let chevron_icon = if block.irregular_options_expanded {
-                                    &crate::render::icons::KEYBOARD_ARROW_UP_ROUNDED
-                                } else {
-                                    &crate::render::icons::KEYBOARD_ARROW_DOWN_ROUNDED
-                                };
-                                crate::render::icons::paint_icon(
-                                    ui.painter(),
-                                    chevron_icon,
-                                    painted_rect,
-                                    scheme.on_surface_variant,
-                                );
-                            } else {
-                                // AccordionChevron(:74-90): 展开 0→180 度带动画。
-                                let progress = ui.ctx().animate_bool(
-                                    ui.scope_id().with(("irregular_chevron", id)),
-                                    block.irregular_options_expanded,
-                                );
-                                paint_rotating_icon(
-                                    ui.painter(),
-                                    &crate::render::icons::EXPAND_MORE_OUTLINED,
-                                    painted_rect,
-                                    scheme.on_surface_variant,
-                                    progress,
-                                );
-                            }
-                        }
-                    });
-                    let irregular_header_hit = ui.interact(
-                        irregular_header.response.rect,
-                        ui.scope_id().with(("irregular_options_toggle", id)),
-                        egui::Sense::click(),
-                    );
-                    if irregular_header_hit.clicked() {
-                        block.irregular_options_expanded = !block.irregular_options_expanded;
-                        actions.push(CourseEditAction::ToggleIrregularOptions(id));
-                    }
-                    if block.irregular_options_expanded {
-                        if let Some(next) = switch_row(
-                            ui,
-                            scheme,
-                            "irregular_node_switch",
-                            Some("irregular_node_switch_sub"),
-                            block.is_irregular_node,
-                        ) {
-                            actions.push(CourseEditAction::ToggleIrregularNode(id, next));
-                        }
-                        if block.is_irregular_node {
-                            let candidates = &candidates;
-                            if let Some(selected) = candidates
-                                .iter()
-                                .find(|c| c.node == block.selected_edge_node && c.exists)
-                            {
-                                ui.label(fill(
-                                    "edge_node_range",
-                                    &[&selected.node.to_string(), &selected.start, &selected.end],
-                                ));
-                                if ui
-                                    .button(
-                                        resolve_string("irregular_slot_edit_title")
-                                            .replace("%1$d", &selected.node.to_string()),
-                                    )
-                                    .clicked()
-                                {
-                                    actions.push(CourseEditAction::OpenSlotEdit(
-                                        id,
-                                        selected.start.clone(),
-                                        selected.end.clone(),
-                                    ));
-                                }
-                            } else {
-                                ui.label(fill(
-                                    "edge_node_label",
-                                    &[&block.selected_edge_node.to_string()],
-                                ));
-                            }
-                        }
-                        if let Some(next) = switch_row(
-                            ui,
-                            scheme,
-                            "irregular_time_switch",
-                            Some("irregular_time_switch_sub"),
-                            block.is_irregular_time,
-                        ) {
-                            actions.push(CourseEditAction::ToggleIrregularTime(id, next));
-                        }
-                        if block.is_irregular_time {
-                            ui.horizontal(|ui| {
-                                // B04/G07-011 接线: 起止时间改走 TimePickerField(弹 24h 表盘)。
-                                crate::render::time_picker_field::time_field_with_dialog(
-                                    ui,
-                                    scheme,
-                                    egui::Id::unique(("block_start_time", id)),
-                                    &mut block.start_time,
-                                    &resolve_string("start_time"),
-                                    60.0,
-                                    false,
-                                );
-                                crate::render::time_picker_field::time_field_with_dialog(
-                                    ui,
-                                    scheme,
-                                    egui::Id::unique(("block_end_time", id)),
-                                    &mut block.end_time,
-                                    &resolve_string("end_time"),
-                                    60.0,
-                                    false,
-                                );
-                            });
-                            field(
-                                ui,
-                                scheme,
-                                "irregular_duration_label",
-                                &mut block.duration_text,
-                            );
-                        }
-                    }
-                    // ---- 每卡周次(:1566-1584): 按周次(3)时隐藏滑杆改多选 ----
-                    if block.week_type != 3 {
-                        ui.add_space(4.0); // 每卡周次滑杆整体上方另加 4。
-                        let bw_start = block.start_week.clamp(1, max_week);
-                        let bw_end = (block.end_week).clamp(bw_start, max_week);
-                        let bw_summary = if bw_start == bw_end {
-                            fill("slot_summary_week_single", &[&bw_start.to_string()])
-                        } else {
-                            fill(
-                                "slot_summary_week_range",
-                                &[&bw_start.to_string(), &bw_end.to_string()],
-                            )
-                        };
-                        // 幽灵基线(:1580-1583 initialStartWeek/initialEndWeek), 与节次
-                        // 滑杆同判据; 新卡 null 永不画。
-                        let bw_baseline = match (block.initial_start_week, block.initial_end_week) {
-                            (Some(i0), Some(i1)) => Some((i0, i1)),
-                            _ => None,
-                        };
-                        int_range_slider(
-                            ui,
-                            scheme,
-                            &bw_summary,
-                            (bw_start, bw_end),
-                            (1, max_week),
-                            bw_baseline,
-                            glass,
-                            |s, e| {
-                                actions.push(CourseEditAction::BlockWeekSlider(id, s, e));
-                            },
-                        );
-                    }
-                    // 单双周 + 按周次 4 态(:1587-1604)。
-                    let week_type_options = [
-                        (0, "week_every"),
-                        (1, "week_odd"),
-                        (2, "week_even"),
-                        (3, "week_custom"),
-                    ]
-                    .map(|(ty, key)| SegmentOption::new(ty, resolve_string(key)));
-                    if let Some(next) = show_segmented_at(
+    } else {
+        if !editor.validation_issues.is_empty() {
+            let validation_corner = if glass {
+                26.0
+            } else {
+                corner_radius(ShapeToken::Large)
+            };
+            egui::Frame::new()
+                .corner_radius(validation_corner)
+                .fill(scheme.error_container)
+                .inner_margin(egui::Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    styled_label(
                         ui,
-                        scheme,
-                        glass,
-                        ("week_type", id),
-                        &week_type_options,
-                        &block.week_type,
-                        ui.available_width(),
-                        None,
-                        Some(scheme.surface_container_highest),
-                    ) {
-                        actions.push(CourseEditAction::SetWeekType(id, next));
+                        &resolve_string("fix_issues_first"),
+                        TypeToken::TitleSmall,
+                        scheme.on_error_container,
+                    );
+                    for issue in editor.validation_issues.iter().take(4) {
+                        styled_label(
+                            ui,
+                            &format!("• {}", issue.message),
+                            TypeToken::BodySmall,
+                            scheme.on_error_container,
+                        );
                     }
-                    if block.week_type == 3 {
+                    if editor.validation_issues.len() > 4 {
                         styled_label(
                             ui,
                             &fill(
-                                "week_pick_summary",
-                                &[&block
-                                    .selected_weeks
-                                    .iter()
-                                    .filter(|w| **w >= 1 && **w <= max_week)
-                                    .count()
-                                    .to_string()],
+                                "more_unexpanded",
+                                &[&(editor.validation_issues.len() - 4).to_string()],
                             ),
-                            TypeToken::LabelMedium,
-                            scheme.on_surface_variant,
+                            TypeToken::LabelSmall,
+                            scheme.on_error_container,
                         );
-                        ui.add_space(8.0);
-                        let mut week_cells: Vec<Option<(bool, String)>> = (1..=max_week)
-                            .map(|week| {
-                                let selected = block.selected_weeks.contains(&week);
-                                Some((selected, week.to_string()))
+                    }
+                });
+            ui.add_space(14.0);
+        }
+        // 基础信息卡。
+        section(
+            ui,
+            scheme,
+            "course_basic_info",
+            "course_basic_info_sub",
+            |ui| {
+                field(
+                    ui,
+                    scheme,
+                    "course_name_required",
+                    &mut editor.course_name,
+                    true,
+                );
+                if same_name {
+                    actions.extend(show_same_name_prompt(ui, scheme));
+                }
+                field(ui, scheme, "course_alias", &mut editor.course_alias, true);
+                // 组色节(安卓 2141-2199/2316-2333): 色块 + hex/自动 + 改组色/恢复默认。
+                let source = editor.group_source_color_hex();
+                let has_custom = crate::theme::course_color::has_custom_color_hex(&source);
+                let (reset_clicked, change_clicked) =
+                    group_color_section(ui, scheme, &source, has_custom);
+                if reset_clicked {
+                    actions.push(CourseEditAction::ResetGroupColor);
+                }
+                if change_clicked {
+                    // 修复轮 1 P1: 基线 :581-589 先 ColorPickerDialog 再全组确认, 禁直落常量。
+                    actions.push(CourseEditAction::OpenGroupPicker);
+                }
+            },
+        );
+        ui.add_space(14.0);
+        // 周次范围卡。
+        section(ui, scheme, "week_range", "week_range_sub", |ui| {
+            let start = editor.start_week.clamp(1, max_week);
+            let end = editor.end_week.clamp(start, max_week);
+            let summary = if start == end {
+                fill("slot_summary_week_single", &[&start.to_string()])
+            } else {
+                fill(
+                    "slot_summary_week_range",
+                    &[&start.to_string(), &end.to_string()],
+                )
+            };
+            let baseline = editor
+                .editing_course
+                .as_ref()
+                .map(|c| (c.start_week, c.end_week));
+            int_range_slider(
+                ui,
+                scheme,
+                &summary,
+                (start, end),
+                (1, max_week),
+                baseline,
+                glass,
+                |s, e| {
+                    editor.start_week = s;
+                    editor.end_week = e;
+                },
+            );
+            if action_button(
+                ui,
+                scheme,
+                None,
+                &resolve_string("apply_to_all_slots"),
+                scheme.secondary_container,
+                scheme.on_secondary_container,
+                true,
+            ) {
+                actions.push(CourseEditAction::ApplyWeeksToAll);
+            }
+        });
+        ui.add_space(14.0);
+        // 时段卡。生效时间表 = 课表 timeJson + 暂存新建槽位 + 槽位时间编辑(:315-323)。
+        let max_std = sleepy_core::time_table::max_standard_node(&time_json);
+        ui.horizontal(|ui| {
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                styled_label(
+                    ui,
+                    &resolve_string("meeting_slots"),
+                    TypeToken::TitleMedium,
+                    scheme.on_surface,
+                );
+                ui.add_space(4.0);
+                styled_label(
+                    ui,
+                    &resolve_string("meeting_slots_sub"),
+                    TypeToken::BodySmall,
+                    scheme.on_surface_variant,
+                );
+            });
+            ui.add_space(4.0);
+        });
+        let ids: Vec<i32> = editor.blocks.iter().map(|b| b.id).collect();
+        let can_remove = editor.can_remove();
+        for (index, block) in editor.blocks.iter_mut().enumerate() {
+            let id = block.id;
+            let title = fill("slot_n", &[&(index + 1).to_string()]);
+            let issues: Vec<String> = editor
+                .validation_issues
+                .iter()
+                .filter(|i| i.block_id == Some(id))
+                .map(|i| i.message.clone())
+                .collect();
+            let fill_color = if issues.is_empty() {
+                scheme.surface_container_high
+            } else {
+                scheme.error_container
+            };
+            let effective_range = if block.is_irregular_node {
+                candidates
+                    .iter()
+                    .find(|c| c.node == block.selected_edge_node && c.exists)
+                    .map(|c| (c.start.clone(), c.end.clone()))
+            } else {
+                None
+            };
+            let (calendar_summary, detail_summary) =
+                crate::screens::edit::meeting_block::meeting_block_summary(
+                    block,
+                    effective_range
+                        .as_ref()
+                        .map(|(s, e)| (s.as_str(), e.as_str())),
+                );
+            let card_corner = if glass {
+                26.0
+            } else {
+                corner_radius(ShapeToken::Large)
+            };
+            let card_frame = egui::Frame::new()
+                .corner_radius(card_corner)
+                .fill(fill_color)
+                .inner_margin(egui::Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    // 卡头顺序不变量: 标题+摘要 [删除叉] [折叠箭头]; 三者互不重叠各自独立
+                    // 命中区, 点删除叉只删除, 不会同时触发折叠。
+                    let mut toggle_clicked = false;
+                    let mut remove_clicked = false;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.set_min_height(48.0);
+                        let reserved = 48.0 + 8.0 + if can_remove { 48.0 + 8.0 } else { 0.0 };
+                        let title_width = (ui.available_width() - reserved).max(1.0);
+                        let title_area = ui.allocate_ui_with_layout(
+                            egui::vec2(title_width, 0.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_width(title_width);
+                                styled_label(ui, &title, TypeToken::TitleSmall, scheme.on_surface);
+                                ui.add_space(3.0);
+                                styled_label_wrapped(
+                                    ui,
+                                    &calendar_summary,
+                                    TypeToken::LabelSmall,
+                                    scheme.on_surface_variant,
+                                    title_width,
+                                    2,
+                                );
+                                ui.add_space(3.0);
+                                styled_label_wrapped(
+                                    ui,
+                                    &detail_summary,
+                                    TypeToken::BodySmall,
+                                    scheme.on_surface_variant,
+                                    title_width,
+                                    2,
+                                );
+                            },
+                        );
+                        let title_hit = ui.interact(
+                            title_area.response.rect,
+                            ui.scope_id().with(("block_header_toggle", id)),
+                            egui::Sense::click(),
+                        );
+                        if title_hit.clicked() {
+                            toggle_clicked = true;
+                        }
+                        if can_remove {
+                            let delete_icon = if glass {
+                                &crate::render::icons::CLOSE_ROUNDED
+                            } else {
+                                &crate::render::icons::CLOSE_OUTLINED
+                            };
+                            if icon_tap_button(ui, delete_icon, scheme.on_surface_variant).clicked()
+                            {
+                                remove_clicked = true;
+                            }
+                        }
+                        if glass {
+                            let chevron_icon = if block.expanded {
+                                &crate::render::icons::KEYBOARD_ARROW_UP_ROUNDED
+                            } else {
+                                &crate::render::icons::KEYBOARD_ARROW_DOWN_ROUNDED
+                            };
+                            if icon_tap_button(ui, chevron_icon, scheme.on_surface_variant)
+                                .clicked()
+                            {
+                                toggle_clicked = true;
+                            }
+                        } else {
+                            // AccordionChevron(:74-90): 展开 0→180 度带动画, 经典主题
+                            // 靠旋转而不是换图标表示状态。
+                            let progress = ui.ctx().animate_bool(
+                                ui.scope_id().with(("block_chevron", id)),
+                                block.expanded,
+                            );
+                            if rotating_icon_tap_button(
+                                ui,
+                                &crate::render::icons::EXPAND_MORE_OUTLINED,
+                                scheme.on_surface_variant,
+                                progress,
+                            )
+                            .clicked()
+                            {
+                                toggle_clicked = true;
+                            }
+                        }
+                    });
+                    if toggle_clicked {
+                        actions.push(CourseEditAction::ToggleBlock(id));
+                    }
+                    if remove_clicked {
+                        actions.push(CourseEditAction::RemoveBlock(id));
+                    }
+                    if block.expanded {
+                        let mut day_cells: Vec<Option<(bool, String)>> = (1..=7)
+                            .map(|day| {
+                                let selected = block.days.contains(&day);
+                                let label = crate::screens::today::model::localized_day(
+                                    day,
+                                    &crate::screens::today::model::DAY_NAMES,
+                                );
+                                Some((selected, label))
                             })
                             .collect();
-                        let remainder = week_cells.len() % 7;
-                        if remainder != 0 {
-                            for _ in 0..(7 - remainder) {
-                                week_cells.push(None);
+                        day_cells.push(None); // 周一到周四四格, 周五到周日补一个空位凑四格。
+                        for flat in tile_grid(ui, scheme, &day_cells, 4, 8.0, 8.0, 40.0) {
+                            let day = flat as i32 + 1;
+                            if day <= 7 {
+                                if block.days.contains(&day) {
+                                    block.days.retain(|d| *d != day);
+                                } else {
+                                    block.days.push(day);
+                                }
                             }
                         }
-                        for flat in tile_grid(ui, scheme, &week_cells, 7, 6.0, 8.0, 40.0) {
-                            let week = flat as i32 + 1;
-                            if week <= max_week {
-                                actions.push(CourseEditAction::ToggleWeekOnBlock(id, week));
-                            }
-                        }
-                    }
-                    field(ui, scheme, "course_teacher", &mut block.teacher);
-                    field(ui, scheme, "course_room", &mut block.room);
-                    multiline_field(ui, scheme, "course_note", &mut block.note, (2, 4));
-                    // ---- 每卡颜色三态(ColorSection :2200-2312) ----
-                    // 颜色开关行(安卓 2210-2245): 左标题 course_color(labelLarge),
-                    // 右侧 color_custom_switch(labelSmall)与开关相距 8, 不是标题的
-                    // 副标题, 这里不借 switch_row, 单独画。
-                    let mut use_different =
-                        block.color_mode != sleepy_core::model::course_color_mode::GROUP;
-                    let before_switch = use_different;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        styled_label(
-                            ui,
-                            &resolve_string("course_color"),
-                            TypeToken::LabelLarge,
-                            scheme.on_surface_variant,
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            crate::render::settings::material_switch(
+                        // ---- 修复轮 1 接线: 逐卡节次双头滑杆(MeetingBlockEditor :1518-1549) ----
+                        // 标准卡才渲染滑杆; 非常规节次卡走槽位选择。
+                        if !block.is_irregular_node {
+                            let (node_start, node_end) =
+                                crate::screens::edit::occurrence_editor::slider_display(
+                                    block.start_node,
+                                    block.step,
+                                    max_std,
+                                );
+                            let node_summary_text =
+                                crate::screens::edit::occurrence_editor::node_summary(
+                                    node_start, node_end,
+                                );
+                            // 幽灵基线: 两值皆非 null 才有(新卡 null → 无幽灵)。
+                            let baseline = match (block.initial_start_node, block.initial_step) {
+                                (Some(i0), Some(i1)) => Some((i0, i0 + i1 - 1)),
+                                _ => None,
+                            };
+                            int_range_slider(
                                 ui,
                                 scheme,
-                                &mut use_different,
-                            );
-                            ui.add_space(8.0);
-                            styled_label(
-                                ui,
-                                &resolve_string("color_custom_switch"),
-                                TypeToken::LabelSmall,
-                                scheme.on_surface_variant,
-                            );
-                        });
-                    });
-                    if use_different != before_switch {
-                        let mode = if use_different {
-                            sleepy_core::model::course_color_mode::AUTO
-                        } else {
-                            sleepy_core::model::course_color_mode::GROUP
-                        };
-                        actions.push(CourseEditAction::BlockColorMode(id, mode));
-                    }
-                    if block.color_mode == sleepy_core::model::course_color_mode::GROUP {
-                        centered_row(ui, ui.available_width(), 20.0, |ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            let swatch_color =
-                                if crate::theme::course_color::has_custom_color_hex(&source_hex) {
-                                    android_parse_color(&source_hex)
-                                        .map(color_from_argb)
-                                        .unwrap_or(scheme.surface_variant)
-                                } else {
-                                    scheme.surface_variant
-                                };
-                            color_swatch(ui, 20.0, swatch_color);
-                            ui.add_space(8.0);
-                            styled_label(
-                                ui,
-                                &if crate::theme::course_color::has_custom_color_hex(&source_hex) {
-                                    source_hex.clone()
-                                } else {
-                                    resolve_string("color_group_auto")
+                                &node_summary_text,
+                                (node_start, node_end),
+                                (1, max_std),
+                                baseline,
+                                glass,
+                                |s, e| {
+                                    actions.push(CourseEditAction::BlockNodeSlider(id, s, e));
                                 },
-                                TypeToken::LabelSmall,
-                                scheme.on_surface_variant,
                             );
-                        });
-                    } else {
-                        // 自动色点(安卓 2493-2515)/自定义色点(安卓 2516-2541): 32dp 圆,
-                        // 自动点选中 primary_container 底+on_primary_container "自" 字,
-                        // 未选 surface_variant 底+on_surface_variant 字; 自定义点有色
-                        // 显示该色, 否则 surface_variant 底 + "＋"; "自" 11sp/"＋" 16sp
-                        // 都是常规字重, 不套字阶(安卓 2493-2541)。
-                        centered_row(ui, ui.available_width(), 48.0, |ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            let is_auto =
-                                block.color_mode == sleepy_core::model::course_color_mode::AUTO;
-                            if color_mode_dot(
-                                ui,
-                                is_auto,
-                                scheme.primary_container,
-                                scheme.on_primary_container,
-                                scheme.surface_variant,
-                                scheme.on_surface_variant,
-                                Some(&resolve_string("label_from")),
-                                11.0,
-                            ) {
-                                actions.push(CourseEditAction::BlockColorMode(
-                                    id,
-                                    sleepy_core::model::course_color_mode::AUTO,
-                                ));
-                            }
-                            ui.add_space(10.0);
-                            let is_custom = block.color_mode
-                                == sleepy_core::model::course_color_mode::CUSTOM
-                                && !block.color.is_empty();
-                            let custom_fill = if is_custom {
-                                android_parse_color(&block.color)
-                                    .map(color_from_argb)
-                                    .unwrap_or(scheme.surface_variant)
-                            } else {
-                                scheme.surface_variant
-                            };
-                            if color_mode_dot(
-                                ui,
-                                true,
-                                custom_fill,
-                                scheme.on_surface_variant,
-                                custom_fill,
-                                scheme.on_surface_variant,
-                                if is_custom { None } else { Some("＋") },
-                                16.0,
-                            ) {
-                                actions.push(CourseEditAction::OpenBlockPicker(id));
-                            }
-                            if is_custom {
-                                ui.add_space(10.0);
+                        }
+                        // ---- 非常规选项折叠栏(:1761-1968): 栏头摘要消费已锁 irregular_options_summary ----
+                        let summary =
+                            crate::screens::edit::meeting_block::irregular_options_summary(
+                                block.is_irregular_node,
+                                block.is_irregular_time,
+                                &block.start_time,
+                                &block.end_time,
+                                &resolve_string("irregular_node_switch"),
+                                &if block.selected_edge_node != 0 {
+                                    fill(
+                                        "edge_node_label",
+                                        &[&block.selected_edge_node.to_string()],
+                                    )
+                                } else {
+                                    String::new()
+                                },
+                                &resolve_string("irregular_time_switch"),
+                            );
+                        let sub = if summary.is_empty() {
+                            resolve_string("irregular_options_section_sub")
+                        } else {
+                            summary
+                        };
+                        // 栏头(:1762-1830): 标题+摘要整行可点, 箭头只是视觉, 不另设命中区,
+                        // 与命中区重叠会造成同一次点击被两个 Response 分别计一次。
+                        let irregular_header_width = (ui.available_width() - 48.0 - 8.0).max(1.0);
+                        let irregular_header = ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.vertical(|ui| {
+                                ui.set_width(irregular_header_width);
+                                let mut title_format = text_format(TypeToken::BodyMedium);
+                                title_format.color = scheme.on_surface;
+                                title_format.font_id.family = crate::theme::fonts::medium_family();
+                                let title_job = egui::text::LayoutJob::single_section(
+                                    resolve_string("irregular_options_section"),
+                                    title_format,
+                                );
+                                ui.add(egui::Label::new(title_job));
+                                ui.add_space(2.0);
                                 styled_label(
                                     ui,
-                                    &block.color,
+                                    &sub,
                                     TypeToken::LabelSmall,
                                     scheme.on_surface_variant,
                                 );
+                            });
+                            let (icon_rect, _) = ui
+                                .allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::hover());
+                            if ui.is_rect_visible(icon_rect) {
+                                let painted_rect = egui::Rect::from_center_size(
+                                    icon_rect.center(),
+                                    egui::vec2(24.0, 24.0),
+                                );
+                                if glass {
+                                    let chevron_icon = if block.irregular_options_expanded {
+                                        &crate::render::icons::KEYBOARD_ARROW_UP_ROUNDED
+                                    } else {
+                                        &crate::render::icons::KEYBOARD_ARROW_DOWN_ROUNDED
+                                    };
+                                    crate::render::icons::paint_icon(
+                                        ui.painter(),
+                                        chevron_icon,
+                                        painted_rect,
+                                        scheme.on_surface_variant,
+                                    );
+                                } else {
+                                    // AccordionChevron(:74-90): 展开 0→180 度带动画。
+                                    let progress = ui.ctx().animate_bool(
+                                        ui.scope_id().with(("irregular_chevron", id)),
+                                        block.irregular_options_expanded,
+                                    );
+                                    paint_rotating_icon(
+                                        ui.painter(),
+                                        &crate::render::icons::EXPAND_MORE_OUTLINED,
+                                        painted_rect,
+                                        scheme.on_surface_variant,
+                                        progress,
+                                    );
+                                }
                             }
                         });
+                        let irregular_header_hit = ui.interact(
+                            irregular_header.response.rect,
+                            ui.scope_id().with(("irregular_options_toggle", id)),
+                            egui::Sense::click(),
+                        );
+                        if irregular_header_hit.clicked() {
+                            block.irregular_options_expanded = !block.irregular_options_expanded;
+                            actions.push(CourseEditAction::ToggleIrregularOptions(id));
+                        }
+                        if block.irregular_options_expanded {
+                            if let Some(next) = switch_row(
+                                ui,
+                                scheme,
+                                "irregular_node_switch",
+                                Some("irregular_node_switch_sub"),
+                                block.is_irregular_node,
+                            ) {
+                                actions.push(CourseEditAction::ToggleIrregularNode(id, next));
+                            }
+                            if block.is_irregular_node {
+                                let candidates = &candidates;
+                                if let Some(selected) = candidates
+                                    .iter()
+                                    .find(|c| c.node == block.selected_edge_node && c.exists)
+                                {
+                                    ui.label(fill(
+                                        "edge_node_range",
+                                        &[
+                                            &selected.node.to_string(),
+                                            &selected.start,
+                                            &selected.end,
+                                        ],
+                                    ));
+                                    if ui
+                                        .button(
+                                            resolve_string("irregular_slot_edit_title")
+                                                .replace("%1$d", &selected.node.to_string()),
+                                        )
+                                        .clicked()
+                                    {
+                                        actions.push(CourseEditAction::OpenSlotEdit(
+                                            id,
+                                            selected.start.clone(),
+                                            selected.end.clone(),
+                                        ));
+                                    }
+                                } else {
+                                    ui.label(fill(
+                                        "edge_node_label",
+                                        &[&block.selected_edge_node.to_string()],
+                                    ));
+                                }
+                            }
+                            if let Some(next) = switch_row(
+                                ui,
+                                scheme,
+                                "irregular_time_switch",
+                                Some("irregular_time_switch_sub"),
+                                block.is_irregular_time,
+                            ) {
+                                actions.push(CourseEditAction::ToggleIrregularTime(id, next));
+                            }
+                            if block.is_irregular_time {
+                                ui.horizontal(|ui| {
+                                    // B04/G07-011 接线: 起止时间改走 TimePickerField(弹 24h 表盘)。
+                                    crate::render::time_picker_field::time_field_with_dialog(
+                                        ui,
+                                        scheme,
+                                        egui::Id::unique(("block_start_time", id)),
+                                        &mut block.start_time,
+                                        &resolve_string("start_time"),
+                                        60.0,
+                                        false,
+                                    );
+                                    crate::render::time_picker_field::time_field_with_dialog(
+                                        ui,
+                                        scheme,
+                                        egui::Id::unique(("block_end_time", id)),
+                                        &mut block.end_time,
+                                        &resolve_string("end_time"),
+                                        60.0,
+                                        false,
+                                    );
+                                });
+                                field(
+                                    ui,
+                                    scheme,
+                                    "irregular_duration_label",
+                                    &mut block.duration_text,
+                                );
+                            }
+                        }
+                        // ---- 每卡周次(:1566-1584): 按周次(3)时隐藏滑杆改多选 ----
+                        if block.week_type != 3 {
+                            ui.add_space(4.0); // 每卡周次滑杆整体上方另加 4。
+                            let bw_start = block.start_week.clamp(1, max_week);
+                            let bw_end = (block.end_week).clamp(bw_start, max_week);
+                            let bw_summary = if bw_start == bw_end {
+                                fill("slot_summary_week_single", &[&bw_start.to_string()])
+                            } else {
+                                fill(
+                                    "slot_summary_week_range",
+                                    &[&bw_start.to_string(), &bw_end.to_string()],
+                                )
+                            };
+                            // 幽灵基线(:1580-1583 initialStartWeek/initialEndWeek), 与节次
+                            // 滑杆同判据; 新卡 null 永不画。
+                            let bw_baseline =
+                                match (block.initial_start_week, block.initial_end_week) {
+                                    (Some(i0), Some(i1)) => Some((i0, i1)),
+                                    _ => None,
+                                };
+                            int_range_slider(
+                                ui,
+                                scheme,
+                                &bw_summary,
+                                (bw_start, bw_end),
+                                (1, max_week),
+                                bw_baseline,
+                                glass,
+                                |s, e| {
+                                    actions.push(CourseEditAction::BlockWeekSlider(id, s, e));
+                                },
+                            );
+                        }
+                        // 单双周 + 按周次 4 态(:1587-1604)。
+                        let week_type_options = [
+                            (0, "week_every"),
+                            (1, "week_odd"),
+                            (2, "week_even"),
+                            (3, "week_custom"),
+                        ]
+                        .map(|(ty, key)| SegmentOption::new(ty, resolve_string(key)));
+                        if let Some(next) = show_segmented_at(
+                            ui,
+                            scheme,
+                            glass,
+                            ("week_type", id),
+                            &week_type_options,
+                            &block.week_type,
+                            ui.available_width(),
+                            None,
+                            Some(scheme.surface_container_highest),
+                        ) {
+                            actions.push(CourseEditAction::SetWeekType(id, next));
+                        }
+                        if block.week_type == 3 {
+                            styled_label(
+                                ui,
+                                &fill(
+                                    "week_pick_summary",
+                                    &[&block
+                                        .selected_weeks
+                                        .iter()
+                                        .filter(|w| **w >= 1 && **w <= max_week)
+                                        .count()
+                                        .to_string()],
+                                ),
+                                TypeToken::LabelMedium,
+                                scheme.on_surface_variant,
+                            );
+                            ui.add_space(8.0);
+                            let mut week_cells: Vec<Option<(bool, String)>> = (1..=max_week)
+                                .map(|week| {
+                                    let selected = block.selected_weeks.contains(&week);
+                                    Some((selected, week.to_string()))
+                                })
+                                .collect();
+                            let remainder = week_cells.len() % 7;
+                            if remainder != 0 {
+                                for _ in 0..(7 - remainder) {
+                                    week_cells.push(None);
+                                }
+                            }
+                            for flat in tile_grid(ui, scheme, &week_cells, 7, 6.0, 8.0, 40.0) {
+                                let week = flat as i32 + 1;
+                                if week <= max_week {
+                                    actions.push(CourseEditAction::ToggleWeekOnBlock(id, week));
+                                }
+                            }
+                        }
+                        field(ui, scheme, "course_teacher", &mut block.teacher, true);
+                        field(ui, scheme, "course_room", &mut block.room, true);
+                        multiline_field(ui, scheme, "course_note", &mut block.note, (2, 4), true);
+                        block_color_section(ui, scheme, block, id, &source_hex, true, &mut actions);
                     }
-                }
-                for (index, issue) in issues.iter().enumerate() {
-                    if index > 0 {
-                        ui.add_space(4.0);
+                    for (index, issue) in issues.iter().enumerate() {
+                        if index > 0 {
+                            ui.add_space(4.0);
+                        }
+                        styled_label(ui, issue, TypeToken::LabelSmall, scheme.error);
                     }
-                    styled_label(ui, issue, TypeToken::LabelSmall, scheme.error);
-                }
-            });
-        // 落地滚动(安卓 :472-486 animateScrollToItem, 对齐列表顶部): 卡片刚
-        // 展开的第一帧高度可能还没稳定, 所以用卡片外框 Frame 的响应矩形(整张
-        // 卡的顶边位置), 不依赖卡内内容高度; 滚一次就清空, 不会被新增时段
-        // 再次触发(land() 只在命中新卡时才写入这个字段)。
-        if editor.pending_scroll_block_id == Some(id) {
-            ui.scroll_to_rect(card_frame.response.rect, Some(egui::Align::TOP));
-            ui.ctx().request_repaint();
-            editor.pending_scroll_block_id = None;
+                });
+            // 落地滚动(安卓 :472-486 animateScrollToItem, 对齐列表顶部): 卡片刚
+            // 展开的第一帧高度可能还没稳定, 所以用卡片外框 Frame 的响应矩形(整张
+            // 卡的顶边位置), 不依赖卡内内容高度; 滚一次就清空, 不会被新增时段
+            // 再次触发(land() 只在命中新卡时才写入这个字段)。
+            if editor.pending_scroll_block_id == Some(id) {
+                ui.scroll_to_rect(card_frame.response.rect, Some(egui::Align::TOP));
+                ui.ctx().request_repaint();
+                editor.pending_scroll_block_id = None;
+            }
+            ui.add_space(12.0);
         }
-        ui.add_space(12.0);
-    }
-    let _ = ids;
-    let add_slot_icon = if glass {
-        &crate::render::icons::ADD_ROUNDED
-    } else {
-        &crate::render::icons::ADD_OUTLINED
-    };
-    if action_button(
-        ui,
-        scheme,
-        Some(add_slot_icon),
-        &resolve_string("add_slot"),
-        scheme.secondary_container,
-        scheme.on_secondary_container,
-        true,
-    ) {
-        actions.push(CourseEditAction::AddSlot);
-    }
-    ui.add_space(8.0);
-    let save_label = if editor.editing_course.is_some() {
-        "save_course"
-    } else {
-        "create_course_btn"
-    };
-    let check_icon = if glass {
-        &crate::render::icons::CHECK_ROUNDED
-    } else {
-        &crate::render::icons::CHECK_OUTLINED
-    };
-    if action_button(
-        ui,
-        scheme,
-        Some(check_icon),
-        &resolve_string(save_label),
-        scheme.primary,
-        scheme.on_primary,
-        can_save && !editor.saving,
-    ) {
-        actions.push(CourseEditAction::Save);
-    }
-    if editor.editing_course.is_some() {
-        ui.add_space(8.0);
-        let delete_icon = if glass {
-            &crate::render::icons::DELETE_ROUNDED
+        let _ = ids;
+        let add_slot_icon = if glass {
+            &crate::render::icons::ADD_ROUNDED
         } else {
-            &crate::render::icons::DELETE_OUTLINED
+            &crate::render::icons::ADD_OUTLINED
         };
         if action_button(
             ui,
             scheme,
-            Some(delete_icon),
-            &resolve_string("delete_course"),
-            scheme.error_container,
-            scheme.on_error_container,
+            Some(add_slot_icon),
+            &resolve_string("add_slot"),
+            scheme.secondary_container,
+            scheme.on_secondary_container,
             true,
         ) {
-            actions.push(CourseEditAction::DeleteCourse);
+            actions.push(CourseEditAction::AddSlot);
+        }
+        ui.add_space(8.0);
+        let save_label = if editor.editing_course.is_some() {
+            "save_course"
+        } else {
+            "create_course_btn"
+        };
+        let check_icon = if glass {
+            &crate::render::icons::CHECK_ROUNDED
+        } else {
+            &crate::render::icons::CHECK_OUTLINED
+        };
+        if action_button(
+            ui,
+            scheme,
+            Some(check_icon),
+            &resolve_string(save_label),
+            scheme.primary,
+            scheme.on_primary,
+            can_save && !editor.saving,
+        ) {
+            actions.push(CourseEditAction::Save);
+        }
+        if editor.editing_course.is_some() {
+            ui.add_space(8.0);
+            let delete_icon = if glass {
+                &crate::render::icons::DELETE_ROUNDED
+            } else {
+                &crate::render::icons::DELETE_OUTLINED
+            };
+            if action_button(
+                ui,
+                scheme,
+                Some(delete_icon),
+                &resolve_string("delete_course"),
+                scheme.error_container,
+                scheme.on_error_container,
+                true,
+            ) {
+                actions.push(CourseEditAction::DeleteCourse);
+            }
         }
     }
     // 删除课程确认弹窗。
@@ -2824,7 +2781,142 @@ fn action_button(
     enabled && response.clicked()
 }
 
-fn field(ui: &mut Ui, scheme: &WakeUpColorScheme, label_key: &str, value: &mut String) {
+/// 每卡颜色三态(ColorSection :2200-2312): 完整表单时段卡与简版表单共用
+/// (简版表单只传第一张卡)。`enabled=false`(简版表单保存中)时不接受交互,
+/// 但不叠加变淡(对照安卓 `fieldColors()` 禁用态与正常态同色的口径), 因此
+/// 不经 `add_enabled_ui`, 只在 `enabled` 为真时才把点击结果写进 `actions`。
+fn block_color_section(
+    ui: &mut Ui,
+    scheme: &WakeUpColorScheme,
+    block: &mut MeetingBlockDraft,
+    id: i32,
+    source_hex: &str,
+    enabled: bool,
+    actions: &mut Vec<CourseEditAction>,
+) {
+    // 颜色开关行(安卓 2210-2245): 左标题 course_color(labelLarge),
+    // 右侧 color_custom_switch(labelSmall)与开关相距 8, 不是标题的
+    // 副标题, 这里不借 switch_row, 单独画。
+    let mut use_different = block.color_mode != sleepy_core::model::course_color_mode::GROUP;
+    let before_switch = use_different;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        styled_label(
+            ui,
+            &resolve_string("course_color"),
+            TypeToken::LabelLarge,
+            scheme.on_surface_variant,
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::render::settings::material_switch(ui, scheme, &mut use_different);
+            ui.add_space(8.0);
+            styled_label(
+                ui,
+                &resolve_string("color_custom_switch"),
+                TypeToken::LabelSmall,
+                scheme.on_surface_variant,
+            );
+        });
+    });
+    if enabled && use_different != before_switch {
+        let mode = if use_different {
+            sleepy_core::model::course_color_mode::AUTO
+        } else {
+            sleepy_core::model::course_color_mode::GROUP
+        };
+        actions.push(CourseEditAction::BlockColorMode(id, mode));
+    }
+    if block.color_mode == sleepy_core::model::course_color_mode::GROUP {
+        centered_row(ui, ui.available_width(), 20.0, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let swatch_color = if crate::theme::course_color::has_custom_color_hex(source_hex) {
+                android_parse_color(source_hex)
+                    .map(color_from_argb)
+                    .unwrap_or(scheme.surface_variant)
+            } else {
+                scheme.surface_variant
+            };
+            color_swatch(ui, 20.0, swatch_color);
+            ui.add_space(8.0);
+            styled_label(
+                ui,
+                &if crate::theme::course_color::has_custom_color_hex(source_hex) {
+                    source_hex.to_string()
+                } else {
+                    resolve_string("color_group_auto")
+                },
+                TypeToken::LabelSmall,
+                scheme.on_surface_variant,
+            );
+        });
+    } else {
+        // 自动色点(安卓 2493-2515)/自定义色点(安卓 2516-2541): 32dp 圆,
+        // 自动点选中 primary_container 底+on_primary_container "自" 字,
+        // 未选 surface_variant 底+on_surface_variant 字; 自定义点有色
+        // 显示该色, 否则 surface_variant 底 + "＋"; "自" 11sp/"＋" 16sp
+        // 都是常规字重, 不套字阶(安卓 2493-2541)。
+        centered_row(ui, ui.available_width(), 48.0, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let is_auto = block.color_mode == sleepy_core::model::course_color_mode::AUTO;
+            if color_mode_dot(
+                ui,
+                is_auto,
+                scheme.primary_container,
+                scheme.on_primary_container,
+                scheme.surface_variant,
+                scheme.on_surface_variant,
+                Some(&resolve_string("label_from")),
+                11.0,
+            ) && enabled
+            {
+                actions.push(CourseEditAction::BlockColorMode(
+                    id,
+                    sleepy_core::model::course_color_mode::AUTO,
+                ));
+            }
+            ui.add_space(10.0);
+            let is_custom = block.color_mode == sleepy_core::model::course_color_mode::CUSTOM
+                && !block.color.is_empty();
+            let custom_fill = if is_custom {
+                android_parse_color(&block.color)
+                    .map(color_from_argb)
+                    .unwrap_or(scheme.surface_variant)
+            } else {
+                scheme.surface_variant
+            };
+            if color_mode_dot(
+                ui,
+                true,
+                custom_fill,
+                scheme.on_surface_variant,
+                custom_fill,
+                scheme.on_surface_variant,
+                if is_custom { None } else { Some("＋") },
+                16.0,
+            ) && enabled
+            {
+                actions.push(CourseEditAction::OpenBlockPicker(id));
+            }
+            if is_custom {
+                ui.add_space(10.0);
+                styled_label(
+                    ui,
+                    &block.color,
+                    TypeToken::LabelSmall,
+                    scheme.on_surface_variant,
+                );
+            }
+        });
+    }
+}
+
+fn field(
+    ui: &mut Ui,
+    scheme: &WakeUpColorScheme,
+    label_key: &str,
+    value: &mut String,
+    enabled: bool,
+) {
     let label = resolve_string(label_key);
     crate::render::filled_text_field::filled_text_field(
         ui,
@@ -2833,6 +2925,7 @@ fn field(ui: &mut Ui, scheme: &WakeUpColorScheme, label_key: &str, value: &mut S
         crate::render::filled_text_field::FilledTextFieldOptions {
             label: Some(&label),
             id_salt: Some(label_key),
+            enabled,
             ..Default::default()
         },
     );
@@ -2847,6 +2940,7 @@ fn multiline_field(
     label_key: &str,
     value: &mut String,
     lines: (usize, usize),
+    enabled: bool,
 ) {
     let label = resolve_string(label_key);
     crate::render::filled_text_field::filled_text_field(
@@ -2857,6 +2951,7 @@ fn multiline_field(
             label: Some(&label),
             id_salt: Some(label_key),
             lines: Some(lines),
+            enabled,
             ..Default::default()
         },
     );
