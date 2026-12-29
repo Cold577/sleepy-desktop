@@ -1421,7 +1421,10 @@ fn edge_candidate_row(
     response
 }
 
-/// ColorPickerDialog 绘制(:54-152): SV 面板 + 色相滑条 + 预览/hex + 确定/取消。
+/// 颜色选择弹窗(基线 ColorPickerDialog.kt:54-215): 外壳换成
+/// `course_edit_modal`(带遮罩, 点遮罩/Esc 等同安卓 `onDismissRequest`对应
+/// `PickerCancel`, 同一帧已有按钮动作时以按钮为准)。正文列间距 12(:95),
+/// 宽度全等于 content_width。
 pub fn show_color_picker(
     ui: &mut Ui,
     scheme: &WakeUpColorScheme,
@@ -1429,42 +1432,26 @@ pub fn show_color_picker(
     title: &str,
 ) -> Option<CourseEditAction> {
     let mut action = None;
-    egui::Window::new(title)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ui.ctx(), |ui| {
-            // 内容列 spacedBy(12.dp)(:95)。
+    let should_close = course_edit_modal(
+        ui,
+        scheme,
+        egui::Id::unique(("course_color_picker", title)),
+        title,
+        |ui, content_width| {
             ui.spacing_mut().item_spacing = egui::vec2(12.0, 12.0);
             // SV 面板: 横=饱和度, 纵=明度(背景=当前色相), height(200.dp)(:108)。
-            let (w, h) = (260.0, 200.0);
-            let (resp, painter) =
-                ui.allocate_painter(egui::vec2(w, h), egui::Sense::click_and_drag());
+            let (resp, painter) = ui.allocate_painter(
+                egui::vec2(content_width, COLOR_PICKER_SV_HEIGHT_DP),
+                egui::Sense::click_and_drag(),
+            );
             let rect = resp.rect;
-            let base =
-                crate::theme::custom::CustomSchemeDeriver::hsv_to_color(picker.hue, 1.0, 1.0);
-            let n = 16;
-            for i in 0..n {
-                for j in 0..n {
-                    let s = (i as f32 + 0.5) / n as f32;
-                    let v = 1.0 - (j as f32 + 0.5) / n as f32;
-                    painter.rect_filled(
-                        egui::Rect::from_min_max(
-                            egui::pos2(
-                                rect.left() + rect.width() * i as f32 / n as f32,
-                                rect.top() + rect.height() * j as f32 / n as f32,
-                            ),
-                            egui::pos2(
-                                rect.left() + rect.width() * (i as f32 + 1.0) / n as f32,
-                                rect.top() + rect.height() * (j as f32 + 1.0) / n as f32,
-                            ),
-                        ),
-                        0.0,
-                        crate::theme::custom::CustomSchemeDeriver::hsv_to_color(picker.hue, s, v),
-                    );
-                }
-            }
-            let _ = base;
+            paint_sv_panel_gradient(&painter, rect, picker.hue);
+            paint_rounded_corner_masks(
+                &painter,
+                rect,
+                corner_radius(ShapeToken::Large),
+                scheme.surface_container_high,
+            );
             // 指示器(:195-202): 白圆 r10 + 黑 hairline 描边 r10 / 2。
             let indicator = egui::pos2(
                 rect.left() + picker.saturation * rect.width(),
@@ -1481,7 +1468,8 @@ pub fn show_color_picker(
                     ),
                 ),
             );
-            if resp.dragged() {
+            // 面板除拖动外, 单击也取色(安卓 detectTapGestures :160-166)。
+            if resp.dragged() || resp.clicked() {
                 if let Some(p) = resp.interact_pointer_pos() {
                     picker.set_sv(
                         ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0),
@@ -1490,23 +1478,12 @@ pub fn show_color_picker(
                 }
             }
             // 色相滑条 height(48.dp)(:120)。
-            let (slider, painter) =
-                ui.allocate_painter(egui::vec2(w, 48.0), egui::Sense::click_and_drag());
+            let (slider, painter) = ui.allocate_painter(
+                egui::vec2(content_width, COLOR_PICKER_HUE_HEIGHT_DP),
+                egui::Sense::click_and_drag(),
+            );
             let r = slider.rect;
-            for i in 0..64 {
-                painter.rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(r.left() + r.width() * i as f32 / 64.0, r.top()),
-                        egui::pos2(r.left() + r.width() * (i as f32 + 1.0) / 64.0, r.bottom()),
-                    ),
-                    0.0,
-                    crate::theme::custom::CustomSchemeDeriver::hsv_to_color(
-                        360.0 * i as f32 / 64.0,
-                        1.0,
-                        1.0,
-                    ),
-                );
-            }
+            paint_hue_strip_gradient(&painter, r);
             // 指示器(:262-270): 白圆 r10 + 当前色相圆 r8, cy = height/2。
             let thumb = egui::pos2(r.left() + picker.hue / 360.0 * r.width(), r.center().y);
             painter.circle_filled(thumb, 10.0, egui::Color32::WHITE);
@@ -1542,34 +1519,198 @@ pub fn show_color_picker(
             }
             // 预览 + hex + 幽灵基线标记。
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = COLOR_PICKER_PREVIEW_GAP_DP;
                 // 预览 Box size(40.dp) clip(CircleShape)(:131-132)。
                 let (preview, _) =
                     ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
                 ui.painter()
                     .circle_filled(preview.center(), 20.0, picker.current_color());
                 // hex 文本 labelLarge + onSurfaceVariant(:136-140)。
-                let mut hex_format = crate::theme::type_scale::text_format(
-                    crate::theme::type_scale::TypeToken::LabelLarge,
-                );
+                let mut hex_format = text_format(TypeToken::LabelLarge);
                 hex_format.color = scheme.on_surface_variant;
                 ui.label(egui::text::LayoutJob::single_section(
                     picker.current_hex(),
                     hex_format,
                 ));
             });
-            ui.horizontal(|ui| {
-                if ui
-                    .add(egui::Button::new(resolve_string("ok")).fill(scheme.primary))
-                    .clicked()
-                {
-                    action = Some(CourseEditAction::PickerConfirm);
-                }
-                if ui.button(resolve_string("cancel")).clicked() {
-                    action = Some(CourseEditAction::PickerCancel);
-                }
-            });
-        });
+            let cancel_label = resolve_string("cancel");
+            let confirm_label = resolve_string("ok");
+            let spec = DialogActionSpec {
+                dismiss: Some(cancel_label.as_str()),
+                third: None,
+                confirm: &confirm_label,
+                destructive: false,
+                third_destructive: false,
+            };
+            if let Some(choice) = show_dialog_actions(ui, scheme, &spec, content_width) {
+                action = Some(match choice {
+                    DialogActionChoice::Confirm => CourseEditAction::PickerConfirm,
+                    DialogActionChoice::Dismiss | DialogActionChoice::Third => {
+                        CourseEditAction::PickerCancel
+                    }
+                });
+            }
+        },
+    );
+    if should_close && action.is_none() {
+        action = Some(CourseEditAction::PickerCancel);
+    }
     action
+}
+
+/// SV 面板高度(:108 `.height(200.dp)`)。
+const COLOR_PICKER_SV_HEIGHT_DP: f32 = 200.0;
+/// 色相滑条高度(:120 `.height(48.dp)`)。
+const COLOR_PICKER_HUE_HEIGHT_DP: f32 = 48.0;
+/// 预览圆与 hex 文字间距(:97 `spacedBy(12.dp)`)。
+const COLOR_PICKER_PREVIEW_GAP_DP: f32 = 12.0;
+/// SV 面板渐变网格细分数(每边顶点数-1); 细分越多渐变越连续。
+const COLOR_PICKER_SV_GRID_N: usize = 16;
+/// 色相条渐变色标数(0/60/120/180/240/300/360 度, 饱和度明度恒 1)。
+const COLOR_PICKER_HUE_STOPS: usize = 7;
+/// 圆角遮罩补片的弧线细分段数。
+const COLOR_PICKER_CORNER_SEGMENTS: usize = 8;
+
+/// SV 面板连续渐变(取代旧的 16x16 纯色块, 不再有可见格线): 17x17 顶点网格,
+/// 每个顶点色 = hsv_to_color(hue, s, v), s=横向 0..1, v=纵向 1..0, 相邻顶点
+/// 连成两个三角形。
+fn paint_sv_panel_gradient(painter: &egui::Painter, rect: egui::Rect, hue: f32) {
+    let n = COLOR_PICKER_SV_GRID_N;
+    let mut mesh = egui::Mesh::default();
+    mesh.reserve_vertices((n + 1) * (n + 1));
+    mesh.reserve_triangles(2 * n * n);
+    for j in 0..=n {
+        let v = 1.0 - j as f32 / n as f32;
+        for i in 0..=n {
+            let s = i as f32 / n as f32;
+            let pos = egui::pos2(
+                rect.left() + rect.width() * i as f32 / n as f32,
+                rect.top() + rect.height() * j as f32 / n as f32,
+            );
+            let color = crate::theme::custom::CustomSchemeDeriver::hsv_to_color(hue, s, v);
+            mesh.colored_vertex(pos, color);
+        }
+    }
+    let idx = |i: usize, j: usize| -> u32 { (j * (n + 1) + i) as u32 };
+    for j in 0..n {
+        for i in 0..n {
+            let a = idx(i, j);
+            let b = idx(i + 1, j);
+            let c = idx(i, j + 1);
+            let d = idx(i + 1, j + 1);
+            mesh.add_triangle(a, b, c);
+            mesh.add_triangle(b, d, c);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// 色相条连续渐变(取代旧的 64 段纯色矩形): 7 个色标横向插值, 不加圆角(安卓
+/// HueSlider 本就不裁角)。
+fn paint_hue_strip_gradient(painter: &egui::Painter, rect: egui::Rect) {
+    let stops = COLOR_PICKER_HUE_STOPS;
+    let mut mesh = egui::Mesh::default();
+    mesh.reserve_vertices(2 * stops);
+    mesh.reserve_triangles(2 * (stops - 1));
+    for k in 0..stops {
+        let hue = 360.0 * k as f32 / (stops - 1) as f32;
+        let x = rect.left() + rect.width() * k as f32 / (stops - 1) as f32;
+        let color = crate::theme::custom::CustomSchemeDeriver::hsv_to_color(hue, 1.0, 1.0);
+        mesh.colored_vertex(egui::pos2(x, rect.top()), color);
+        mesh.colored_vertex(egui::pos2(x, rect.bottom()), color);
+    }
+    for k in 0..stops - 1 {
+        let top_a = (2 * k) as u32;
+        let bot_a = (2 * k + 1) as u32;
+        let top_b = (2 * k + 2) as u32;
+        let bot_b = (2 * k + 3) as u32;
+        mesh.add_triangle(top_a, top_b, bot_a);
+        mesh.add_triangle(top_b, bot_b, bot_a);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// SV 面板四角圆角遮罩(安卓 `.clip(shapes.large)` :111, egui 矩形渐变不能按
+/// 圆角裁剪, 改在四角画补片盖掉直角, 效果等价于圆角裁剪): 每个角一个小扇形
+/// Mesh, 从矩形角点(`apex`)出发, 沿圆弧(半径=`radius`, 圆心在角内侧距两边
+/// 各 `radius`)扫过两条切线间的范围, 补片色=`fill`(弹窗底色, 与面板外的
+/// 背景一致)。
+fn paint_rounded_corner_masks(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: f32,
+    fill: egui::Color32,
+) {
+    let r = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    if r <= 0.0 {
+        return;
+    }
+    let corners = [
+        // (角点, 圆心, 起始角度, 结束角度) 角度单位度, 屏幕坐标系(y 向下)。
+        (
+            rect.left_top(),
+            rect.left_top() + egui::vec2(r, r),
+            -90.0,
+            -180.0,
+        ),
+        (
+            rect.right_top(),
+            rect.right_top() + egui::vec2(-r, r),
+            -90.0,
+            0.0,
+        ),
+        (
+            rect.right_bottom(),
+            rect.right_bottom() + egui::vec2(-r, -r),
+            0.0,
+            90.0,
+        ),
+        (
+            rect.left_bottom(),
+            rect.left_bottom() + egui::vec2(r, -r),
+            90.0,
+            180.0,
+        ),
+    ];
+    for (apex, center, angle_start, angle_end) in corners {
+        painter.add(egui::Shape::mesh(corner_mask_mesh(
+            apex,
+            center,
+            r,
+            angle_start,
+            angle_end,
+            COLOR_PICKER_CORNER_SEGMENTS,
+            fill,
+        )));
+    }
+}
+
+/// 单个圆角补片 Mesh: 顶点 0=角点(扇心), 其余沿圆弧从 `angle_start` 到
+/// `angle_end`(度)均匀取 `segments+1` 个点, 组成 `segments` 个以角点为扇心
+/// 的三角形。
+fn corner_mask_mesh(
+    apex: egui::Pos2,
+    center: egui::Pos2,
+    radius: f32,
+    angle_start: f32,
+    angle_end: f32,
+    segments: usize,
+    fill: egui::Color32,
+) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    mesh.reserve_vertices(segments + 2);
+    mesh.reserve_triangles(segments);
+    mesh.colored_vertex(apex, fill);
+    for k in 0..=segments {
+        let t = k as f32 / segments as f32;
+        let angle = (angle_start + (angle_end - angle_start) * t).to_radians();
+        let p = center + radius * egui::vec2(angle.cos(), angle.sin());
+        mesh.colored_vertex(p, fill);
+    }
+    for k in 0..segments {
+        mesh.add_triangle(0, (k + 1) as u32, (k + 2) as u32);
+    }
+    mesh
 }
 
 /// 拖拽会话里正占用的那只拇指(响应 id 为键存进 ctx 临时数据); 整段拖拽只动
