@@ -19,7 +19,8 @@
 //! (对位安卓各自的 `onDismissRequest`), 本函数不替调用方决定关闭动作。
 
 use egui::{
-    Align2, Area, Color32, FontFamily, FontId, Frame, Id, LayerId, Margin, Order, Sense, TextFormat,
+    Align2, Area, Color32, FontFamily, FontId, Frame, Id, LayerId, Margin, Order, ScrollArea,
+    Sense, TextFormat,
 };
 
 use crate::shell::nav::UiStyle;
@@ -56,10 +57,66 @@ const CLASSIC_TITLE_BOTTOM_DP: f32 = 16.0;
 /// 正文接按钮行的间距, 与改造前三个文件里的 `DIALOG_BUTTON_TOP_DP` 同值
 /// 同口径(安卓同一个 `AlertDialog` 的 `contentPadding`, 不额外叠加)。
 const CLASSIC_BODY_BUTTON_GAP_DP: f32 = 24.0;
+/// 桌面窗口可比移动端窄, 两种外壳的面板都不应顶到窗口边缘——经典外壳
+/// 的宽度夹紧和两种外壳的正文高度上限都要留出上下左右的呼吸边距;
+/// 安卓侧没有这个夹紧场景, 数值是本批补的经验值, 未在安卓侧找到对应
+/// 数值。玻璃外壳左右已经有同值的 `GLASS_SIDE_MARGIN_DP`, 这里共用它。
+const WINDOW_EDGE_MARGIN_DP: f32 = 16.0;
 /// 经典主题挡板: 仓库既有 `egui::Modal` 默认值(`egui-0.38.0`
 /// `containers/modal.rs::Modal::new` 的 `backdrop_color`)。安卓经典走
 /// 平台 `Window` 默认 `dimAmount`, 这个数值本批未逐值核实。
 const CLASSIC_SCRIM: Color32 = Color32::from_black_alpha(100);
+/// 正文滚动区没有上一帧几何数据时的默认上限高度假设, 第二帧起改用真实的
+/// 上一帧测量值。
+const BODY_MAX_HEIGHT_FALLBACK_DP: f32 = 200.0;
+/// 正文滚动区上限高度的下限, 避免视口极矮时算出负数或过小的滚动区。
+const BODY_MAX_HEIGHT_MIN_DP: f32 = 48.0;
+/// 上一帧"非正文部分高度"写回 `ctx.data` 时的最小变化量, 小于这个差值
+/// 不写回也不 `request_repaint`, 避免每帧因为浮点抖动一直重绘。
+const CHROME_HEIGHT_EPSILON_DP: f32 = 0.5;
+
+fn chrome_height_id(dialog_id: &str) -> Id {
+    Id::new("dialog_shell_chrome_height").with(dialog_id)
+}
+
+/// 正文滚动区的高度上限 = 视口高 - 上下窗口边距 - 非正文部分高度(标题/
+/// 间距/按钮区等), 且不小于 `BODY_MAX_HEIGHT_MIN_DP`。非正文部分高度来自
+/// 上一帧"面板总高 - 滚动区 `inner_rect` 高度", 存在 `ctx.data` 里, 没有
+/// 上一帧数据时先用 `BODY_MAX_HEIGHT_FALLBACK_DP` 兜底。
+fn body_max_height(ctx: &egui::Context, dialog_id: &str) -> f32 {
+    let viewport_height = ctx.viewport_rect().height();
+    let chrome_height = ctx
+        .data_mut(|d| d.get_temp::<f32>(chrome_height_id(dialog_id)))
+        .unwrap_or(BODY_MAX_HEIGHT_FALLBACK_DP);
+    (viewport_height - 2.0 * WINDOW_EDGE_MARGIN_DP - chrome_height).max(BODY_MAX_HEIGHT_MIN_DP)
+}
+
+/// 画完一帧后记录"非正文部分高度", 供下一帧的 [`body_max_height`] 用。
+/// 数值与上次相差不超过 `CHROME_HEIGHT_EPSILON_DP` 时不写回、不请求
+/// 重绘, 避免因为这点几何抖动一直重绘。
+fn store_chrome_height(
+    ctx: &egui::Context,
+    dialog_id: &str,
+    panel_height: f32,
+    body_shown_height: f32,
+) {
+    let chrome_height = (panel_height - body_shown_height).max(0.0);
+    let id = chrome_height_id(dialog_id);
+    let changed = ctx.data_mut(|d| {
+        let prev = d.get_temp::<f32>(id);
+        let changed = match prev {
+            Some(prev) => (prev - chrome_height).abs() > CHROME_HEIGHT_EPSILON_DP,
+            None => true,
+        };
+        if changed {
+            d.insert_temp(id, chrome_height);
+        }
+        changed
+    });
+    if changed {
+        ctx.request_repaint();
+    }
+}
 
 fn scrim_color(ui_style: UiStyle, dark: bool) -> Color32 {
     match ui_style {
@@ -145,13 +202,17 @@ fn classic_shell(
     let dialog_width = ctx
         .viewport_rect()
         .width()
-        .clamp(CLASSIC_MIN_WIDTH_DP, CLASSIC_MAX_WIDTH_DP);
+        .clamp(CLASSIC_MIN_WIDTH_DP, CLASSIC_MAX_WIDTH_DP)
+        .min((ctx.viewport_rect().width() - 2.0 * WINDOW_EDGE_MARGIN_DP).max(0.0));
     let content_width = dialog_width - 2.0 * CLASSIC_PADDING_DP;
-    Area::new(Id::unique("dialog_shell_panel").with(dialog_id))
+    let body_max_height = body_max_height(ctx, dialog_id);
+    let mut body_shown_height = 0.0_f32;
+    let mut panel_height = 0.0_f32;
+    let response = Area::new(Id::unique("dialog_shell_panel").with(dialog_id))
         .order(Order::Foreground)
         .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
-            Frame::new()
+            let panel_response = Frame::new()
                 .fill(scheme.surface_container_high)
                 .corner_radius(corner_radius(ShapeToken::ExtraLarge))
                 .inner_margin(Margin::same(CLASSIC_PADDING_DP as i8))
@@ -162,12 +223,25 @@ fn classic_shell(
                     title_format.color = scheme.on_surface;
                     styled_label(ui, title, title_format);
                     ui.add_space(CLASSIC_TITLE_BOTTOM_DP);
-                    body(ui, content_width);
+                    let scroll_out = ScrollArea::vertical()
+                        .id_salt(Id::new("dialog_shell_body_scroll").with(dialog_id))
+                        .auto_shrink([false, true])
+                        .max_height(body_max_height)
+                        .min_scrolled_height(body_max_height)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            body(ui, content_width);
+                        });
+                    body_shown_height = scroll_out.inner_rect.height();
                     ui.add_space(CLASSIC_BODY_BUTTON_GAP_DP);
                     buttons(ui, content_width);
                 });
+            panel_height = panel_response.response.rect.height();
+            panel_response.response
         })
-        .response
+        .response;
+    store_chrome_height(ctx, dialog_id, panel_height, body_shown_height);
+    response
 }
 
 fn glass_shell(
@@ -184,11 +258,14 @@ fn glass_shell(
         .max(0.0);
     let content_width = (outer_width - 2.0 * GLASS_CONTENT_PAD_LEFT_RIGHT as f32).max(0.0);
     let button_width = (outer_width - 2.0 * GLASS_BUTTON_PAD as f32).max(0.0);
-    Area::new(Id::unique("dialog_shell_panel").with(dialog_id))
+    let body_max_height = body_max_height(ctx, dialog_id);
+    let mut body_shown_height = 0.0_f32;
+    let mut panel_height = 0.0_f32;
+    let response = Area::new(Id::unique("dialog_shell_panel").with(dialog_id))
         .order(Order::Foreground)
         .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
-            Frame::new()
+            let panel_response = Frame::new()
                 .fill(scheme.surface_container_high)
                 .corner_radius(GLASS_CORNER_RADIUS_DP)
                 .show(ui, |ui| {
@@ -206,7 +283,16 @@ fn glass_shell(
                             ui.spacing_mut().item_spacing.y = 0.0;
                             glass_title_label(ui, title, scheme.on_surface);
                             ui.add_space(GLASS_TITLE_BODY_GAP_DP);
-                            body(ui, content_width);
+                            let scroll_out = ScrollArea::vertical()
+                                .id_salt(Id::new("dialog_shell_body_scroll").with(dialog_id))
+                                .auto_shrink([false, true])
+                                .max_height(body_max_height)
+                                .min_scrolled_height(body_max_height)
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    body(ui, content_width);
+                                });
+                            body_shown_height = scroll_out.inner_rect.height();
                         });
                     Frame::new()
                         .inner_margin(Margin::same(GLASS_BUTTON_PAD))
@@ -215,8 +301,12 @@ fn glass_shell(
                             buttons(ui, button_width);
                         });
                 });
+            panel_height = panel_response.response.rect.height();
+            panel_response.response
         })
-        .response
+        .response;
+    store_chrome_height(ctx, dialog_id, panel_height, body_shown_height);
+    response
 }
 
 /// 共用外壳。先画挡板(铺满视口, `Order::Foreground`, 挡住下面内容的点击,
@@ -616,6 +706,223 @@ mod tests {
         assert!(
             (gap - expected).abs() < 0.5,
             "正文到按钮区的 Frame 几何间距({gap}) 应正好是 4+16={expected}"
+        );
+    }
+
+    /// 正文槽超高时(40 行), 面板矩形与按钮文字矩形都应完全落在视口内:
+    /// 标题和按钮始终可见, 正文只在自己的有限高度里滚动, 不会把面板撑出
+    /// 窗口。对位安卓 `GlassOverlayContent.kt:178-219` 的
+    /// `weight(1f, fill = false)` 正文槽。
+    fn panel_and_button_stay_within_viewport(ui_style: UiStyle) {
+        let ctx = app_ctx();
+        let scheme = scheme();
+        let width = 900.0_f32;
+        let height = 300.0_f32;
+        let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, height));
+
+        let draw = |input: RawInput| -> (egui::FullOutput, egui::Response) {
+            let mut response = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                response = Some(dialog_shell(
+                    ui.ctx(),
+                    &scheme,
+                    ui_style,
+                    false,
+                    "dialog_shell_overflow_viewport_test",
+                    "标题",
+                    |ui, _w| {
+                        for i in 0..40 {
+                            ui.label(format!("行{i}"));
+                        }
+                    },
+                    |ui, _w| {
+                        let _ = ui.button("确定");
+                    },
+                ));
+            });
+            out.textures_delta.clear();
+            (out, response.expect("应返回 Response"))
+        };
+
+        let mut last = draw(base_input(width, height));
+        for _ in 0..3 {
+            last = draw(base_input(width, height));
+        }
+        let (frame, response) = last;
+
+        assert!(
+            viewport.contains_rect(response.rect),
+            "面板矩形({:?}) 应完全落在视口({:?})内",
+            response.rect,
+            viewport
+        );
+
+        let button_rect = frame
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.job.text == "确定" => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .expect("应画出「确定」按钮文案");
+        assert!(
+            viewport.contains_rect(button_rect),
+            "「确定」按钮文字矩形({:?}) 应完全落在视口({:?})内",
+            button_rect,
+            viewport
+        );
+    }
+
+    #[test]
+    fn classic_many_lines_panel_and_button_stay_within_viewport() {
+        panel_and_button_stay_within_viewport(UiStyle::Classic);
+    }
+
+    #[test]
+    fn glass_many_lines_panel_and_button_stay_within_viewport() {
+        panel_and_button_stay_within_viewport(UiStyle::LiquidGlass);
+    }
+
+    /// 正文只有一行时, 面板高度不应被 `max_height`/`min_scrolled_height`
+    /// 撑到上限——矮内容要包裹内容, 不是总顶到上限。
+    #[test]
+    fn single_line_body_does_not_stretch_to_max_height() {
+        let ctx = app_ctx();
+        let scheme = scheme();
+        let width = 900.0_f32;
+        let height = 700.0_f32;
+
+        let draw = |input: RawInput| -> egui::Response {
+            let mut response = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                response = Some(dialog_shell(
+                    ui.ctx(),
+                    &scheme,
+                    UiStyle::LiquidGlass,
+                    false,
+                    "dialog_shell_short_body_test",
+                    "标题",
+                    |ui, _w| {
+                        ui.label("一行正文");
+                    },
+                    |ui, _w| {
+                        let _ = ui.button("确定");
+                    },
+                ));
+            });
+            out.textures_delta.clear();
+            response.expect("应返回 Response")
+        };
+
+        let _ = draw(base_input(width, height));
+        let response = draw(base_input(width, height));
+        assert!(
+            response.rect.height() < 300.0,
+            "正文只有一行时面板高度({}) 不应被撑到上限",
+            response.rect.height()
+        );
+    }
+
+    /// 视口 400 宽时, 经典外壳宽度应被 `WINDOW_EDGE_MARGIN_DP` 夹到
+    /// 400-2*16=368, 而不是沿用 `CLASSIC_MIN_WIDTH_DP..=CLASSIC_MAX_WIDTH_DP`
+    /// 原有的夹紧结果(400 落在 280..=560 区间内, 若不夹窗口边距会保持
+    /// 400, 顶到窗口边缘)。
+    #[test]
+    fn classic_width_clamped_by_window_edge_margin() {
+        let ctx = app_ctx();
+        let scheme = scheme();
+        let _ = run_dialog(&ctx, UiStyle::Classic, false, 400.0, 700.0);
+        let frame1 = run_dialog(&ctx, UiStyle::Classic, false, 400.0, 700.0);
+        let (rect, _) = panel_rect_shape(&frame1, scheme.surface_container_high);
+        assert!(
+            (rect.width() - 368.0).abs() < 0.5,
+            "视口 400 宽时经典外壳应夹到 400-2*16=368, 实际 {}",
+            rect.width()
+        );
+    }
+
+    /// 正文超高时在正文中央发滚轮事件, 正文首行的 y 应变小(内容向上移动,
+    /// 露出后面的行)。egui-0.38.1 `Event::MouseWheel` 字段只有
+    /// `unit`/`delta`/`source`/`modifiers`(无 `phase` 字段)。
+    #[test]
+    fn scroll_wheel_moves_body_content_up() {
+        let ctx = app_ctx();
+        let scheme = scheme();
+        let width = 900.0_f32;
+        let height = 300.0_f32;
+
+        let draw = |input: RawInput| -> egui::FullOutput {
+            let mut out = ctx.run_ui(input, |ui| {
+                let _ = dialog_shell(
+                    ui.ctx(),
+                    &scheme,
+                    UiStyle::Classic,
+                    false,
+                    "dialog_shell_scroll_test",
+                    "标题",
+                    |ui, _w| {
+                        for i in 0..40 {
+                            ui.label(format!("行{i}"));
+                        }
+                    },
+                    |ui, _w| {
+                        let _ = ui.button("确定");
+                    },
+                );
+            });
+            out.textures_delta.clear();
+            out
+        };
+
+        let first_line_y = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .find_map(|c| match &c.shape {
+                    Shape::Text(t) if t.galley.job.text == "行0" => Some(t.pos.y),
+                    _ => None,
+                })
+                .expect("应画出「行0」文案")
+        };
+
+        let _ = draw(base_input(width, height));
+        let frame1 = draw(base_input(width, height));
+        let before_y = first_line_y(&frame1);
+        let pointer = frame1
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.job.text == "行0" => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .expect("应画出「行0」文案");
+
+        let scroll_input = RawInput {
+            events: vec![
+                Event::PointerMoved(pointer),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, -40.0),
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Modifiers::default(),
+                },
+            ],
+            ..base_input(width, height)
+        };
+        let _ = draw(scroll_input);
+        // 滚动有平滑过程, 发完滚轮事件后多画十帧再比较。
+        let mut after = draw(base_input(width, height));
+        for _ in 0..9 {
+            after = draw(base_input(width, height));
+        }
+        let after_y = first_line_y(&after);
+        assert!(
+            after_y < before_y - 0.5,
+            "滚轮向下滚动后正文首行 y({after_y}) 应小于滚动前({before_y})"
         );
     }
 }
