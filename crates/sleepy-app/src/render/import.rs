@@ -1225,8 +1225,7 @@ pub fn show_format_help_dialog(
     let content_width = (dialog_width - 2.0 * DIALOG_PADDING_DP).max(0.0);
     let scroll_max_height =
         (viewport.height() - FORMAT_HELP_VIEWPORT_MARGIN - FORMAT_HELP_CHROME_HEIGHT_DP)
-            .min(FORMAT_HELP_BODY_MAX_HEIGHT)
-            .max(FORMAT_HELP_BODY_MIN_HEIGHT);
+            .clamp(FORMAT_HELP_BODY_MIN_HEIGHT, FORMAT_HELP_BODY_MAX_HEIGHT);
     let example_corner = if glass {
         FORMAT_HELP_EXAMPLE_CORNER_DP
     } else {
@@ -1256,6 +1255,7 @@ pub fn show_format_help_dialog(
             egui::ScrollArea::vertical()
                 .id_salt("format_help_body")
                 .max_height(scroll_max_height)
+                .min_scrolled_height(scroll_max_height)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = FORMAT_HELP_ITEM_GAP;
