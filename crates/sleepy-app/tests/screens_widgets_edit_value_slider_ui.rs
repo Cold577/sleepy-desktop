@@ -322,3 +322,145 @@ fn thumb_sizes_match_theme_geometry() {
         "玻璃主题应画出 37x24 拇指"
     );
 }
+
+/// 从拇指中心按下后横移 20 点, 值的变化等于 20 除以每单位像素数再四舍五入
+/// (按下位置锚点 + 同一帧按当前位置折算, 不是直接退回按下时的值)。每单位
+/// 像素数不直接读私有的 pixels_per_value, 改用两个边界值(0/100)的拇指中心
+/// 坐标差推出, 与实现用的是同一套几何, 只是换一条独立路径验证。
+#[test]
+fn drag_started_from_thumb_moves_value_by_pixel_delta_over_pixels_per_value() {
+    let c = ctx();
+    let scheme = light_scheme();
+
+    let state_zero = edit_state(0, 0);
+    for _ in 0..2 {
+        let _ = paint(&c, base_input(), &scheme, &state_zero, classic_style());
+    }
+    let (out_zero, _) = paint(&c, base_input(), &scheme, &state_zero, classic_style());
+    let x_at_zero = classic_thumb_rects(&out_zero, &scheme)
+        .first()
+        .expect("应画出经典拇指(0%)")
+        .center()
+        .x;
+
+    let state_hundred = edit_state(100, 100);
+    for _ in 0..2 {
+        let _ = paint(&c, base_input(), &scheme, &state_hundred, classic_style());
+    }
+    let (out_hundred, _) = paint(&c, base_input(), &scheme, &state_hundred, classic_style());
+    let x_at_hundred = classic_thumb_rects(&out_hundred, &scheme)
+        .first()
+        .expect("应画出经典拇指(100%)")
+        .center()
+        .x;
+    let pixels_per_value = (x_at_hundred - x_at_zero) / 100.0;
+
+    let state = edit_state(50, 50);
+    for _ in 0..2 {
+        let _ = paint(&c, base_input(), &scheme, &state, classic_style());
+    }
+    let (probe, _) = paint(&c, base_input(), &scheme, &state, classic_style());
+    let thumb_pos = classic_thumb_rects(&probe, &scheme)
+        .first()
+        .expect("应画出经典拇指")
+        .center();
+
+    let press = RawInput {
+        events: vec![
+            Event::PointerMoved(thumb_pos),
+            Event::PointerButton {
+                pos: thumb_pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+        ],
+        ..base_input()
+    };
+    let _ = paint(&c, press, &scheme, &state, classic_style());
+
+    let drag_pos = egui::pos2(thumb_pos.x + 20.0, thumb_pos.y);
+    let drag = RawInput {
+        events: vec![Event::PointerMoved(drag_pos)],
+        ..base_input()
+    };
+    let (_, action) = paint(&c, drag, &scheme, &state, classic_style());
+    let expected_delta = (20.0 / pixels_per_value).round() as i32;
+    match action {
+        Some(EditPaintAction::SetAppearance(a)) => {
+            let expected = (50 + expected_delta).clamp(0, 100);
+            assert_eq!(
+                a.opacity, expected,
+                "横移20点应变化 round(20/每单位像素数)={expected_delta}, 实际值: {}",
+                a.opacity
+            );
+        }
+        other => panic!("按下拇指后横移应回传 SetAppearance, 实际: {other:?}"),
+    }
+}
+
+/// 获得焦点后连按两次右方向键, 值加 2; 且方向键不应把焦点移到下一个控件
+/// (set_focus_lock_filter 锁住水平方向键)。
+#[test]
+fn two_right_arrow_presses_after_focus_increment_value_by_two() {
+    let c = ctx();
+    let scheme = light_scheme();
+    let state = edit_state(50, 50);
+    for _ in 0..2 {
+        let _ = paint(&c, base_input(), &scheme, &state, classic_style());
+    }
+
+    // Tab 把焦点移到页面第一个可获焦点部件: 本测试只传 Appearance 一个分区,
+    // preview 为 None 时预览块不画, 滑杆是这个分区里第一个 click_and_drag
+    // (可获焦)部件, 其余都是纯文本标签, 不抢 Tab 停靠点。
+    let tab = Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::default(),
+    };
+    let tab_input = RawInput {
+        events: vec![tab],
+        ..base_input()
+    };
+    let _ = paint(&c, tab_input, &scheme, &state, classic_style());
+
+    let right = Event::Key {
+        key: egui::Key::ArrowRight,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::default(),
+    };
+    let input1 = RawInput {
+        events: vec![right.clone()],
+        ..base_input()
+    };
+    let (_, action1) = paint(&c, input1, &scheme, &state, classic_style());
+    let value_after_first = match action1 {
+        Some(EditPaintAction::SetAppearance(a)) => a.opacity,
+        other => panic!("第一次右方向键应回传 SetAppearance, 实际: {other:?}"),
+    };
+    assert_eq!(
+        value_after_first, 51,
+        "第一次右方向键应把值从50加到51, 实际: {value_after_first}"
+    );
+
+    let state2 = edit_state(value_after_first, 50);
+    let input2 = RawInput {
+        events: vec![right],
+        ..base_input()
+    };
+    let (_, action2) = paint(&c, input2, &scheme, &state2, classic_style());
+    match action2 {
+        Some(EditPaintAction::SetAppearance(a)) => {
+            assert_eq!(
+                a.opacity, 52,
+                "连按两次右方向键相对初始值50应加2, 实际: {}",
+                a.opacity
+            );
+        }
+        other => panic!("第二次右方向键应回传 SetAppearance, 实际: {other:?}"),
+    }
+}

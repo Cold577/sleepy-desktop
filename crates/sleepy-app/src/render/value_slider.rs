@@ -174,8 +174,15 @@ pub fn opacity_value_slider(
         let anchor_id = resp.id.with("value_slider_anchor");
 
         if resp.drag_started() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                let press_x = pos.x - rect.left();
+            // 按下瞬间到判定为"拖动"之间指针已经移动了几个像素(egui 的拖动
+            // 阈值), interact_pointer_pos() 这里拿到的是当前位置而非按下
+            // 位置, 直接当 press_x 用会丢掉这段位移、拇指命中判断也会偏。
+            // 改用按下时的位置做锚点, 取不到再退回当前位置。
+            let press_pos = ui
+                .input(|i| i.pointer.press_origin())
+                .or_else(|| resp.interact_pointer_pos());
+            if let Some(press_pos) = press_pos {
+                let press_x = press_pos.x - rect.left();
                 let thumb_x = if glasmio {
                     glass_thumb_x(width, value)
                 } else {
@@ -201,7 +208,16 @@ pub fn opacity_value_slider(
                         },
                     )
                 });
-                let next = anchor_value.round().clamp(0.0, 100.0) as i32;
+                // 锚点定在按下位置, 但同一帧指针可能已经移动到别处(拖动阈值
+                // 吃掉的那段位移), 这里用当前位置相对锚点的位移再折算一次,
+                // 不能只用 anchor_value, 否则这一帧会跳回按下时的值。
+                let cur_x = resp
+                    .interact_pointer_pos()
+                    .map(|p| p.x - rect.left())
+                    .unwrap_or(press_x);
+                let per_value = pixels_per_value(width, glasmio);
+                let delta_value = (cur_x - press_x) / per_value;
+                let next = (anchor_value + delta_value).round().clamp(0.0, 100.0) as i32;
                 if next != value {
                     out_value = next;
                     changed = true;
@@ -249,6 +265,17 @@ pub fn opacity_value_slider(
         }
 
         if resp.has_focus() {
+            // 照 egui 自带 Slider(slider_core::keyboard_steps)的写法: 锁住
+            // 水平方向键, 按左右方向键时不把焦点移到下一个控件。
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    resp.id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        ..Default::default()
+                    },
+                )
+            });
             let left = ui.input(|i| i.key_pressed(egui::Key::ArrowLeft));
             let right = ui.input(|i| i.key_pressed(egui::Key::ArrowRight));
             if left || right {
