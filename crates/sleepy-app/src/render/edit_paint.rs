@@ -132,6 +132,47 @@ pub fn show_save_dialog(
     answer
 }
 
+/// 保存失败弹窗(`AddCourseScreen.kt:569-577`): 标题
+/// `occurrence_save_error_title`, 正文是错误文字, 只有一个确定键, 点外部
+/// 或确定都清空错误(由调用点据返回值清空 `editor.save_error`)。
+pub fn show_save_error_dialog(ui: &mut Ui, scheme: &WakeUpColorScheme, message: &str) -> bool {
+    let mut confirmed = false;
+    let should_close = course_edit_modal(
+        ui,
+        scheme,
+        egui::Id::unique("course_edit_save_error_dialog"),
+        &resolve_string("occurrence_save_error_title"),
+        |ui, content_width| {
+            egui::ScrollArea::vertical()
+                .id_salt("course_edit_save_error_dialog_message")
+                .max_height(300.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    styled_label(
+                        ui,
+                        message,
+                        TypeToken::BodyMedium,
+                        scheme.on_surface_variant,
+                    );
+                });
+            ui.add_space(16.0);
+            let confirm_label = resolve_string("ok");
+            let spec = DialogActionSpec {
+                dismiss: None,
+                third: None,
+                confirm: &confirm_label,
+                destructive: false,
+                third_destructive: false,
+            };
+            if show_dialog_actions(ui, scheme, &spec, content_width).is_some() {
+                confirmed = true;
+            }
+            ui.add_space(24.0);
+        },
+    );
+    should_close || confirmed
+}
+
 /// 删表确认对话框: 文案消费 tables::table_delete_message(禁重写)。
 pub enum DeleteTableAnswer {
     Confirm,
