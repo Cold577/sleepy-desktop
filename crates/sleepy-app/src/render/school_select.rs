@@ -329,77 +329,97 @@ pub fn show_school_select(
     let mut new_offsets: Vec<(String, f32)> = Vec::with_capacity(sections.len());
     let mut current_scroll_offset = 0.0f32;
 
-    ui.horizontal(|ui| {
+    // 外层只负责把列表区与索引栏区左右并排、顶端对齐(默认按行高纵向居中,
+    // 这里改成 Align::Min 让两者都从计数行下方顶端开始)。
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
 
-        ui.allocate_ui(Vec2::new(list_width, available_height), |ui| {
-            let mut scroll_area = egui::ScrollArea::vertical().id_salt("school_select_list");
-            if let Some(offset) = pending_scroll {
-                scroll_area = scroll_area.vertical_scroll_offset(offset);
-            }
-            let output = scroll_area.show(ui, |ui| {
-                // 列表内容坐标系原点: 本帧第一个控件绘制前的光标位置。分组
-                // 标题的偏移都相对这一点记录, 与滚动区自身的滚动量无关
-                // (ScrollArea 内容布局坐标恒定, 不随滚动偏移重算)。
-                let content_top = ui.cursor().top();
+        // allocate_ui 沿用父级(此刻是左到右)的布局方向, 子区域里的 ScrollArea
+        // 内容又沿用它, 分组标题与学校行因此横着排而不是竖排。这里显式给
+        // 子区域竖排布局, 并 set_width 让 ScrollArea 按列表宽度(而非父级
+        // 剩余宽度)折行。
+        ui.allocate_ui_with_layout(
+            Vec2::new(list_width, available_height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(list_width);
+                let mut scroll_area = egui::ScrollArea::vertical()
+                    .id_salt("school_select_list")
+                    .auto_shrink([false, false]);
+                if let Some(offset) = pending_scroll {
+                    scroll_area = scroll_area.vertical_scroll_offset(offset);
+                }
+                let output = scroll_area.show(ui, |ui| {
+                    // 列表内容坐标系原点: 本帧第一个控件绘制前的光标位置。分组
+                    // 标题的偏移都相对这一点记录, 与滚动区自身的滚动量无关
+                    // (ScrollArea 内容布局坐标恒定, 不随滚动偏移重算)。
+                    let content_top = ui.cursor().top();
 
-                // `showRecentSchools = query.isBlank() && recentSchools.isNotEmpty()`。
-                if query_blank {
-                    let recent = recent_schools(recent_keys, schools);
-                    if !recent.is_empty() {
-                        ui.colored_label(
-                            scheme.on_surface_variant,
-                            resolve_string("recent_import_schools"),
-                        );
-                        ui.colored_label(
-                            scheme.on_surface_variant,
-                            resolve_string("recent_import_schools_hint"),
-                        );
-                        for (index, school) in recent.iter().enumerate() {
+                    // `showRecentSchools = query.isBlank() && recentSchools.isNotEmpty()`。
+                    if query_blank {
+                        let recent = recent_schools(recent_keys, schools);
+                        if !recent.is_empty() {
+                            ui.colored_label(
+                                scheme.on_surface_variant,
+                                resolve_string("recent_import_schools"),
+                            );
+                            ui.colored_label(
+                                scheme.on_surface_variant,
+                                resolve_string("recent_import_schools_hint"),
+                            );
+                            for (index, school) in recent.iter().enumerate() {
+                                if show_school_row(ui, scheme, style, school, index > 0)
+                                    && school.can_import()
+                                {
+                                    action =
+                                        Some(SchoolSelectAction::SchoolSelected(school.clone()));
+                                }
+                            }
+                            ui.add_space(8.0);
+                        }
+                    }
+
+                    for section in &sections {
+                        let header_top = show_section_header(ui, scheme, &section.letter);
+                        new_offsets.push((section.letter.clone(), header_top - content_top));
+                        for (index, school) in section.schools.iter().enumerate() {
                             if show_school_row(ui, scheme, style, school, index > 0)
                                 && school.can_import()
                             {
                                 action = Some(SchoolSelectAction::SchoolSelected(school.clone()));
                             }
                         }
-                        ui.add_space(8.0);
                     }
-                }
-
-                for section in &sections {
-                    let header_top = show_section_header(ui, scheme, &section.letter);
-                    new_offsets.push((section.letter.clone(), header_top - content_top));
-                    for (index, school) in section.schools.iter().enumerate() {
-                        if show_school_row(ui, scheme, style, school, index > 0)
-                            && school.can_import()
-                        {
-                            action = Some(SchoolSelectAction::SchoolSelected(school.clone()));
-                        }
-                    }
-                }
-            });
-            current_scroll_offset = output.state.offset().y;
-        });
+                });
+                current_scroll_offset = output.state.clamped_offset().y;
+            },
+        );
 
         if show_index_bar {
-            ui.allocate_ui(Vec2::new(INDEX_BAR_WIDTH, available_height), |ui| {
-                let letters: Vec<String> = sections
-                    .iter()
-                    .map(|section| section.letter.clone())
-                    .collect();
-                // `activeLetter`(:299-310) 的连续坐标版: 列表顶部落在哪一组
-                // 的区间里就高亮哪个字母, 顶部仍在最近学校卡片区时没有当前
-                // 字母(对位 :299 `firstVisible` 落在 `sectionStartIndex` 之前)。
-                let active_letter = current_letter_for_offset(&new_offsets, current_scroll_offset);
-                show_alphabet_index_bar(
-                    ui,
-                    scheme,
-                    &letters,
-                    active_letter.as_deref(),
-                    &new_offsets,
-                    &mut state.pending_scroll_to,
-                );
-            });
+            ui.allocate_ui_with_layout(
+                Vec2::new(INDEX_BAR_WIDTH, available_height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    let letters: Vec<String> = sections
+                        .iter()
+                        .map(|section| section.letter.clone())
+                        .collect();
+                    // activeLetter(:299-310) 的连续坐标版: 列表顶部落在哪一组
+                    // 的区间里就高亮哪个字母, 顶部仍在最近学校卡片区时没有
+                    // 当前字母(对位 :299 firstVisible 落在 sectionStartIndex
+                    // 之前)。
+                    let active_letter =
+                        current_letter_for_offset(&new_offsets, current_scroll_offset);
+                    show_alphabet_index_bar(
+                        ui,
+                        scheme,
+                        &letters,
+                        active_letter.as_deref(),
+                        &new_offsets,
+                        &mut state.pending_scroll_to,
+                    );
+                },
+            );
         }
     });
 
@@ -567,5 +587,168 @@ mod tests {
         let bottom_target = state.pending_scroll_to;
         assert_eq!(bottom_target, Some(last_offset), "拖到栏底部应命中最后一组");
         assert_ne!(mid_target, bottom_target, "拖动时跟着指针换到不同分组");
+    }
+    /// 捕获一帧的完整输出(含绘制形状), 供按文字内容断言竖排位置用。
+    fn run_frame_capture(
+        ctx: &egui::Context,
+        width: f32,
+        height: f32,
+        events: Vec<egui::Event>,
+        mut body: impl FnMut(&mut egui::Ui),
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                Vec2::new(width, height),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| body(ui));
+        output.textures_delta.clear();
+        output
+    }
+
+    /// 在(可能嵌套的) `Shape::Vec` 里找第一个文字内容与 `text` 完全相等的
+    /// `Shape::Text`, 返回其 `pos`(galley 原点, 通常是首字符左上角)。
+    fn find_text_pos(shapes: &[egui::epaint::ClippedShape], text: &str) -> Option<egui::Pos2> {
+        fn walk(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(ts) => (ts.galley.text() == text).then_some(ts.pos),
+                egui::Shape::Vec(nested) => nested.iter().find_map(|s| walk(s, text)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|cs| walk(&cs.shape, text))
+    }
+
+    /// 二十二所学校各占一个首字母(A..V), 分组数大于二十, 用于校验超出
+    /// 视口时索引栏仍能把最后一组滚进可见区域。
+    fn many_section_schools() -> Vec<School> {
+        ('a'..='v')
+            .enumerate()
+            .map(|(i, c)| {
+                let key = format!("{c}{c}");
+                let name = format!("{}{}大学", c.to_ascii_uppercase(), i);
+                school(&key, &name, "https://x.example")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn section_offsets_increase_by_at_least_one_header_and_row() {
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let schools = five_section_schools();
+        let ctx = egui::Context::default();
+        let mut state = SchoolSelectState::new();
+
+        // 点击前先空画两帧, 让滚动区/字体布局状态稳定。
+        for _ in 0..2 {
+            run_frame(&ctx, 480.0, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+
+        assert_eq!(state.section_offsets.len(), 5, "五所学校各占一组");
+        for pair in state.section_offsets.windows(2) {
+            let prev = pair[0].1;
+            let next = pair[1].1;
+            assert!(
+                next > prev,
+                "分组标题应竖排递增, 不应横排导致偏移持平或变小: {prev} -> {next}"
+            );
+            assert!(
+                next - prev >= 60.0,
+                "相邻分组标题的偏移差应至少 60(一个标题加一行学校): {prev} -> {next}"
+            );
+        }
+    }
+
+    #[test]
+    fn schools_in_different_sections_are_stacked_vertically_not_side_by_side() {
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let schools = five_section_schools();
+        let ctx = egui::Context::default();
+        let mut state = SchoolSelectState::new();
+
+        for _ in 0..2 {
+            run_frame(&ctx, 480.0, 600.0, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+        let output = run_frame_capture(&ctx, 480.0, 600.0, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+        });
+
+        let a1 = find_text_pos(&output.shapes, "A1大学").expect("应能找到 A1大学 的文字形状");
+        let b1 = find_text_pos(&output.shapes, "B1大学").expect("应能找到 B1大学 的文字形状");
+        assert!(
+            b1.y > a1.y,
+            "B1大学 应竖排在 A1大学 下方, 而不是同一行横排: A1.y={}, B1.y={}",
+            a1.y,
+            b1.y
+        );
+        assert!(
+            (b1.x - a1.x).abs() < 1.0,
+            "同一竖排列表里 B1大学 应与 A1大学 左对齐, x 差: {}",
+            (b1.x - a1.x).abs()
+        );
+    }
+
+    #[test]
+    fn pressing_index_bar_bottom_scrolls_last_section_into_small_viewport() {
+        let s = scheme();
+        let style = SettingsStyle::resolve(false, false);
+        let schools = many_section_schools();
+        let ctx = egui::Context::default();
+        let mut state = SchoolSelectState::new();
+
+        const WIDTH: f32 = 480.0;
+        const HEIGHT: f32 = 400.0;
+        for _ in 0..2 {
+            run_frame(&ctx, WIDTH, HEIGHT, vec![], |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            });
+        }
+        assert!(state.section_offsets.len() > 20, "应造出二十组以上");
+
+        let bar_x = WIDTH - 16.0;
+        run_frame(
+            &ctx,
+            WIDTH,
+            HEIGHT,
+            vec![press_at(egui::pos2(bar_x, HEIGHT - 1.0))],
+            |ui| {
+                show_school_select(ui, &s, style, &mut state, &schools, &[]);
+            },
+        );
+        // 按住索引栏底部一帧后, 再空画两帧(第一帧消费跳转目标, 第二帧捕获
+        // 形状做断言)。
+        run_frame(&ctx, WIDTH, HEIGHT, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+        });
+
+        let last_letter = state.section_offsets.last().unwrap().0.clone();
+        let last_school_name = schools
+            .iter()
+            .rev()
+            .find(|sc| sc.sort_order_key().starts_with(&format!("{last_letter}|")))
+            .map(|sc| sc.name.clone())
+            .expect("应能找到最后一组里的学校");
+
+        let output = run_frame_capture(&ctx, WIDTH, HEIGHT, vec![], |ui| {
+            show_school_select(ui, &s, style, &mut state, &schools, &[]);
+        });
+        let header_y = find_text_pos(&output.shapes, &last_letter).map(|p| p.y);
+        let school_y = find_text_pos(&output.shapes, &last_school_name).map(|p| p.y);
+        let y = header_y
+            .or(school_y)
+            .expect("最后一组的标题或学校文字应可见");
+        assert!(
+            (0.0..=HEIGHT).contains(&y),
+            "按住索引栏底部后最后一组应落在视口内(0..={HEIGHT}): y={y}"
+        );
     }
 }
